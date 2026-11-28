@@ -25,6 +25,7 @@ export interface ConnectionHandlers {
 }
 
 export interface Connection {
+  open(): boolean;
   send(oneWayCall: KitOneWayCall): boolean;
   close(): Promise<void>;
 }
@@ -131,18 +132,20 @@ export function holdConnection(handlers: ConnectionHandlers): Connection {
   };
 
   void connect();
+  const open = () => connection !== null && connection.readyState === WebSocket.OPEN;
   return {
+    open,
     send(oneWayCall) {
-      if (connection === null || connection.readyState !== WebSocket.OPEN) return false;
-      connection.send(JSON.stringify(oneWayCall));
+      if (!open()) return false;
+      connection!.send(JSON.stringify(oneWayCall));
       return true;
     },
     close() {
       stopping = true;
-      const open = socket;
-      if (open === null) return Promise.resolve();
-      const answered = new Promise<void>((resolve) => open.addEventListener('close', () => resolve(), { once: true }));
-      open.close();
+      const held = socket;
+      if (held === null) return Promise.resolve();
+      const answered = new Promise<void>((resolve) => held.addEventListener('close', () => resolve(), { once: true }));
+      held.close();
       return Promise.race([answered, delay(CLOSE_ANSWER_MS)]);
     },
   };

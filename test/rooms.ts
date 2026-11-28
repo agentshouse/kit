@@ -1021,7 +1021,7 @@ export interface Manifest {
 }
 
 export function manifestPath(home: string, folder: string): string {
-  for (const records of ['rooms', 'conversations']) {
+  for (const records of ['rooms', 'conversations', 'sessions']) {
     const held = join(home, 'local-copies', records);
     for (const name of existsSync(held) ? readdirSync(held).filter((one) => one.endsWith('.json')) : []) {
       if ((JSON.parse(readFileSync(join(held, name), 'utf8')) as { repository?: string }).repository === folder) return join(held, `${name.slice(0, -'.json'.length)}.house`);

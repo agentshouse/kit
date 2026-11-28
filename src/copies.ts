@@ -47,10 +47,12 @@ import {
   type RoomSkillsReading,
   type RoomSkillsRecord,
 } from './skills.ts';
-import { keptName, moved as carried, present as found, removeFolder, rerooted, within } from './workspace.ts';
+import { keptName, moved as carried, physical, present as found, removeFolder, rerooted, within } from './workspace.ts';
 
 const ROOMS = 'rooms/';
 const CONVERSATIONS = 'conversations/';
+const SESSIONS = 'sessions/';
+const CLI_SESSIONS = 'cli-sessions';
 const PLACES = 'places';
 const REFUSED_CHARACTER = /[/\\:*?"<>|\p{Cc}]/gu;
 const COPY_NAME_BYTES = 240;
@@ -70,7 +72,7 @@ const UNWRITTEN = 'unwritten';
 const NOTHING_NEW = 'Nothing new from House.';
 const SCHEMA = 'settings/schema.md';
 const COPY_MOVE = 'copy-move.json';
-const RECORDS = ['rooms', 'conversations'];
+const RECORDS = ['rooms', 'conversations', 'sessions'];
 
 interface RoomFolder {
   name: string;
@@ -101,6 +103,29 @@ interface EarlierPlace extends Omit<Placed, 'copy' | 'ended' | 'removed'> {
   copies: Record<string, string>;
   ended?: Record<string, number>;
   removed?: string[];
+}
+
+export interface SessionOf {
+  cli: 'claude';
+  session: string;
+}
+
+interface SessionCopy {
+  path: string;
+  written: number;
+  told: { copy?: true };
+}
+
+interface Session extends SessionOf {
+  name?: string;
+  taking?: string;
+  rooms: Record<string, SessionCopy>;
+}
+
+export interface KeptRoom {
+  ref: string;
+  handle: string;
+  folder: string;
 }
 
 export interface KeptCopy {
@@ -574,6 +599,18 @@ function copyKey(conversation: string, room: string): string {
   return `${CONVERSATIONS}${conversation}.${room}`;
 }
 
+function sessionId({ cli, session }: SessionOf): string {
+  return `${cli}.${encodeURIComponent(session)}`;
+}
+
+function sessionCopyKey(id: string, room: string): string {
+  return `${SESSIONS}${id}.${room}`;
+}
+
+function followsApart(key: string): boolean {
+  return key.startsWith(CONVERSATIONS) || key.startsWith(SESSIONS);
+}
+
 function placeOf(conversation: string): string {
   return join(kitHome(), 'local-copies', PLACES, `${conversation}.json`);
 }
@@ -1014,6 +1051,7 @@ export class LocalCopies {
   private readonly copies = new Map<string, Held>();
   private readonly folders = new Map<string, RoomFolder>();
   private readonly places = new Map<string, Placed>();
+  private readonly sessions = new Map<string, Session>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Set<string>();
@@ -1079,6 +1117,10 @@ export class LocalCopies {
       const place = JSON.parse(text) as Placed | EarlierPlace;
       if ('copies' in place) earlierPlaces.push([name.slice(0, -'.json'.length), place]);
       else this.places.set(name.slice(0, -'.json'.length), place);
+    }
+    for (const name of (await readdir(join(home, CLI_SESSIONS)).catch(() => [])).filter((held) => held.endsWith('.json'))) {
+      const text = await readFile(join(home, CLI_SESSIONS, name), 'utf8').catch(() => null);
+      if (text !== null) this.sessions.set(name.slice(0, -'.json'.length), JSON.parse(text) as Session);
     }
     await this.manifestsHeld();
     const reckon = this.reckoning();
@@ -1226,7 +1268,7 @@ export class LocalCopies {
       if (copy !== undefined && removed !== true) found.set(copyKey(conversation, copy.room), { key: copyKey(conversation, copy.room), conversation, room: copy.room, directory: copy.path });
     }
     for (const copy of this.copies.values()) {
-      if (copy.key.startsWith(CONVERSATIONS) && !found.has(copy.key)) found.set(copy.key, { key: copy.key, conversation: null, room: copy.room_ref, directory: copy.repository });
+      if (followsApart(copy.key) && !found.has(copy.key)) found.set(copy.key, { key: copy.key, conversation: null, room: copy.room_ref, directory: copy.repository });
     }
     return [...found.values()].filter(({ key }) => this.follows(key));
   }
@@ -1374,7 +1416,7 @@ export class LocalCopies {
       ? await this.saved(key, BY_HAND, caller)
       : await this.exclusive(key, async () => {
           const answer = await this.uploaded(key, caller, true, null);
-          if (this.livingConversation(key) === null) await this.reportedOutside(key);
+          if (this.reportsOutside(key)) await this.reportedOutside(key);
           return answer;
         });
     return { refused, text };
@@ -1385,6 +1427,10 @@ export class LocalCopies {
       if (place.deleted !== true && place.copy !== undefined && copyKey(conversation, place.copy.room) === key) return conversation;
     }
     return null;
+  }
+
+  private reportsOutside(key: string): boolean {
+    return !key.startsWith(SESSIONS) && this.livingConversation(key) === null;
   }
 
   private placeHolding(key: string): Placed | undefined {
@@ -1499,7 +1545,9 @@ export class LocalCopies {
     const { added, changed, gone } = unknown.length === 0 ? { added: [], changed: [], gone: [] } : changeSet(manifest, scan);
     const refusedAlike = (path: string) => state.refused.has(path) && state.refused.get(path) === (scan.present.get(path)?.sha256 ?? null);
     const fresh = [...added, ...changed, ...gone].filter((path) => !refusedAlike(path));
-    if (known.length + fresh.length > 0) this.named(state, fresh);
+    if (known.length + fresh.length === 0) return;
+    this.named(state, fresh);
+    if (key.startsWith(SESSIONS)) await this.sessionWritten(key);
   }
 
   private named(state: Followed, paths: readonly string[]): void {
@@ -1532,7 +1580,7 @@ export class LocalCopies {
         const answer = await this.uploaded(key, caller, how.byHand, named === null ? null : [...named, ...Object.keys((copy as Copy).refused ?? {}), ...((copy as Copy).marked ?? [])]);
         if (answer.refused && !how.byHand) logged(`${copy.repository}: ${answer.text}`);
         this.refusedAt(key, state, answer.read);
-        if (this.livingConversation(key) === null) await this.reportedOutside(key);
+        if (this.reportsOutside(key)) await this.reportedOutside(key);
         if (answer.admits !== undefined && answer.admits > Date.now()) state.timer.admitted(answer.admits);
         return answer;
       });
@@ -1931,7 +1979,7 @@ export class LocalCopies {
       if (making) {
         const reached = await reach();
         if (reached === null) await mkdir(directory, { recursive: true, mode: 0o700 });
-        else await this.made(conversation, reached, directory, caller);
+        else await this.made(key, reached, directory, caller);
       }
       await this.exclusive(PLACES, () => this.used(conversation, making));
     });
@@ -2076,7 +2124,7 @@ export class LocalCopies {
       if (copy?.path === directory) return { key: copyKey(conversation, copy.room), conversation, room: copy.room };
     }
     for (const copy of this.copies.values()) {
-      if (copy.key.startsWith(CONVERSATIONS) && copy.repository === directory) return { key: copy.key, conversation: null, room: copy.room_ref };
+      if (followsApart(copy.key) && copy.repository === directory) return { key: copy.key, conversation: null, room: copy.room_ref };
     }
     return null;
   }
@@ -2084,7 +2132,7 @@ export class LocalCopies {
   private async copyAt(cwd: string): Promise<string | null> {
     const physical = await realpath(cwd).catch(() => cwd);
     const conversations = [...this.places.values()].flatMap(({ copy }) => (copy === undefined ? [] : [copy.path]));
-    const kept = [...this.copies.values()].flatMap((copy) => (copy.key.startsWith(CONVERSATIONS) ? [copy.repository] : []));
+    const kept = [...this.copies.values()].flatMap((copy) => (followsApart(copy.key) ? [copy.repository] : []));
     for (const path of [...conversations, ...kept]) {
       if (within(physical, await realpath(path).catch(() => path))) return path;
     }
@@ -2113,16 +2161,97 @@ export class LocalCopies {
     if (place.copy !== undefined) this.watched(copyKey(conversation, place.copy.room));
   }
 
-  private async made(conversation: string, room: LocalCopyRoom, directory: string, caller: Caller): Promise<void> {
+  private async made(key: string, room: LocalCopyRoom, directory: string, caller: Caller): Promise<void> {
     await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
-    if (room.level === 'keep') await this.madeKept(copyKey(conversation, room.room_ref), room, directory, caller, (folder) => rename(folder, directory));
-    else {
-      await this.forgotten(copyKey(conversation, room.room_ref));
+    if (room.level === 'keep') {
+      const placing = (folder: string) => found(directory).then((held) => (held === null ? rename(folder, directory) : this.placedIn(folder, directory, [])));
+      await this.madeKept(key, room, directory, caller, placing);
+    } else {
+      await this.forgotten(key);
       await mkdir(directory, { recursive: true, mode: 0o700 });
     }
-    const unwritten = await this.instructed(directory, room.level === 'keep' ? copyKey(conversation, room.room_ref) : null, rootOf(room.room_handle), caller);
+    const unwritten = await this.instructed(directory, room.level === 'keep' ? key : null, rootOf(room.room_handle), caller);
     if (unwritten !== null) logged(unwritten);
     this.saves.made();
+  }
+
+  async keptRooms(): Promise<KeptRoom[]> {
+    const kept = this.roomCopies().filter((copy) => this.followsNow(copy.key));
+    return Promise.all(kept.map(async (copy) => ({ ref: copy.room_ref, handle: copy.room_handle, folder: await physical(copy.repository) })));
+  }
+
+  sessionName(of: SessionOf): string | undefined {
+    return this.sessions.get(sessionId(of))?.name;
+  }
+
+  sessionCopy(of: SessionOf, room: KeptRoom, connected: boolean): Promise<string | null> {
+    const id = sessionId(of);
+    const key = sessionCopyKey(id, room.ref);
+    return this.exclusive(key, async () => {
+      const held = this.sessions.get(id)?.rooms[room.ref]?.path;
+      if (held !== undefined && this.copies.has(key) && (await exists(held)) && (await exists(manifestOf(key)))) return held;
+      if (!connected) return null;
+      try {
+        const reached = await this.reachedRoom(room.ref);
+        if (reached?.level !== 'keep') return null;
+        const path = held ?? join(copiesFolder(), await this.sessionNamed(of), reached.room_handle);
+        await this.forgotten(key);
+        await this.made(key, reached, path, this.owner);
+        await this.sessionSaved(id, (session) => ({
+          ...session,
+          rooms: { ...session.rooms, [room.ref]: { path, written: Date.now(), told: session.rooms[room.ref]?.told ?? {} } },
+        }));
+        return path;
+      } catch (error) {
+        logged(`${rootOf(room.handle)}: no copy for the session ${of.session}, so its call runs as written: ${error instanceof NotReady ? NOT_READY : houseCause(error)}`);
+        return null;
+      }
+    });
+  }
+
+  private sessionNamed(of: SessionOf): Promise<string> {
+    const id = sessionId(of);
+    return this.exclusive(`${CLI_SESSIONS}/${id}`, async () => {
+      const { name, taking = operationId() } = this.sessions.get(id) ?? {};
+      if (name !== undefined) return name;
+      await this.sessionSaved(id, (session) => ({ ...session, taking }), of);
+      const request = { cli: of.cli, operation_id: taking };
+      const taken = await retrying(() => this.house.act('local-copies/session-names/take', request));
+      await this.sessionSaved(id, ({ taking: _taking, ...session }) => ({ ...session, name: taken.name }));
+      return taken.name;
+    });
+  }
+
+  async sessionTold(of: SessionOf, rooms: readonly string[], listening: () => boolean): Promise<{ ref: string; path: string }[]> {
+    const id = sessionId(of);
+    const untold = rooms.filter((ref) => this.sessions.get(id)?.rooms[ref]?.told.copy === undefined);
+    if (untold.length === 0 || !listening()) return [];
+    const told: { ref: string; path: string }[] = [];
+    await this.sessionSaved(id, (session) => {
+      const copies = { ...session.rooms };
+      for (const ref of untold) {
+        const copy = copies[ref]!;
+        if (copy.told.copy === true) continue;
+        told.push({ ref, path: copy.path });
+        copies[ref] = { ...copy, told: { ...copy.told, copy: true } };
+      }
+      return { ...session, rooms: copies };
+    });
+    return told;
+  }
+
+  private async sessionWritten(key: string): Promise<void> {
+    const held = [...this.sessions].flatMap(([id, session]) => Object.keys(session.rooms).flatMap((ref) => (sessionCopyKey(id, ref) === key ? [{ id, ref }] : [])))[0];
+    if (held === undefined) return;
+    await this.sessionSaved(held.id, (session) => ({ ...session, rooms: { ...session.rooms, [held.ref]: { ...session.rooms[held.ref]!, written: Date.now() } } }));
+  }
+
+  private sessionSaved(id: string, next: (session: Session) => Session, of?: SessionOf): Promise<void> {
+    return this.exclusive(`${CLI_SESSIONS}/${id}.json`, async () => {
+      const session = next(this.sessions.get(id) ?? { cli: of!.cli, session: of!.session, rooms: {} });
+      this.sessions.set(id, session);
+      await keptFile(join(kitHome(), 'local-copies', CLI_SESSIONS, `${id}.json`), JSON.stringify(session));
+    });
   }
 
   private async madeKept(key: string, room: LocalCopyRoom, directory: string, caller: Caller, placing: (folder: string) => Promise<void>): Promise<void> {

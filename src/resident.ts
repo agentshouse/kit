@@ -17,12 +17,14 @@ import { KIT_RELEASE } from './clis.ts';
 import { moveEarlier } from './earlier.ts';
 import { IdleCopies } from './idle-copies.ts';
 import { foldKitIntoHouse } from './one-command.ts';
+import { placeHook } from './hook.ts';
 import { holdOwner } from './owner.ts';
 import { killDescendants } from './kill.ts';
 import { endedWaits, RunWaits } from './run-waits.ts';
 import { removeInputs, Scripts } from './scripts.ts';
 import { applySettings, enrolledRoutes, launchDirectories, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
 import { quoted } from './shell.ts';
+import { routed, SESSION_CALL_PATH, type SessionAnswer, type SessionCall } from './sessions.ts';
 import { SignIns } from './sign-in.ts';
 import { placeSkills } from './skills.ts';
 import { keepSupervisor } from './supervisor.ts';
@@ -52,7 +54,7 @@ interface Settling {
   answered(applied: Applied): void;
 }
 
-async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWaits, settling: Settling): Promise<void> {
+async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWaits, settling: Settling, connected: () => boolean): Promise<void> {
   const server = createServer(async (request, response) => {
     try {
       if (request.url === WAIT_PATH) {
@@ -60,7 +62,7 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         return;
       }
       const text = await received(request);
-      let answered: Answered | Applied;
+      let answered: Answered | Applied | SessionAnswer;
       if (request.url === '/resident') {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ pid: process.pid, release: KIT_RELEASE }));
         return;
@@ -77,6 +79,8 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
       } else if (request.url === '/copy/upload') {
         const { cwd } = JSON.parse(text) as { cwd: string };
         answered = await copies.upload(cwd, copies.owner);
+      } else if (request.url === SESSION_CALL_PATH) {
+        answered = await routed(copies, JSON.parse(text) as SessionCall, { connected, listening: () => !response.destroyed });
       } else if (request.url === '/settings') {
         const applied = await settling.settle(JSON.parse(text) as SettingsChange);
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(applied), () => settling.answered(applied));
@@ -118,6 +122,7 @@ async function started(): Promise<void> {
   await mkdir(roomsFolder(), { recursive: true, mode: 0o700 });
   await rm(join(kitHome(), 'shim'), { recursive: true, force: true });
   await installShim(codexLauncher(), 'codex-main');
+  await placeHook();
 }
 
 export async function resident(): Promise<void> {
@@ -170,7 +175,7 @@ export async function resident(): Promise<void> {
   await copies.swept();
   let connection: Connection | null = null;
   const waits = new RunWaits((oneWayCall) => connection?.send(oneWayCall) ?? false);
-  await serveOwner(lock, copies, waits, { settle, answered });
+  await serveOwner(lock, copies, waits, { settle, answered }, () => connection?.open() ?? false);
   await started().catch((error: unknown) => {
     report(error);
     process.exit(1);

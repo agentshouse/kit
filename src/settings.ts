@@ -46,7 +46,7 @@ interface Move {
 
 const FOLDERS = ['agents', 'rooms', 'conversations', 'copies'] as const;
 const RECORDS = join('local-copies', 'rooms');
-const FOLLOWED = [RECORDS, join('local-copies', 'conversations'), join('local-copies', 'places')];
+const FOLLOWED = [RECORDS, ...['conversations', 'places', 'sessions', 'cli-sessions'].map((records) => join('local-copies', records))];
 const MOVE = 'workspace-move.json';
 const WORKING = 'an Agent is working; change the workspace once its turn ends';
 const UNCHOSEN = "Kit is logged out, so it cannot tell which Agents' folders their owners chose";
