@@ -1,7 +1,7 @@
-import { readdir, realpath, rename } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { readdir, rename } from 'node:fs/promises';
+import { join } from 'node:path';
 import { claudeHome, grokHome } from './keys.ts';
-import { present, removeFolder } from './workspace.ts';
+import { physical, present, removeFolder } from './workspace.ts';
 
 const CLAUDE_FOLDER_LENGTH = 200;
 
@@ -17,15 +17,6 @@ const GROK_FOLDERS = [
   encodeURIComponent,
   (path: string) => encodeURIComponent(path).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`),
 ];
-
-async function physical(path: string): Promise<string> {
-  for (let held = path, rest = ''; ; held = dirname(held)) {
-    const found = await realpath(held).catch(() => null);
-    if (found !== null) return rest === '' ? found : join(found, rest);
-    if (dirname(held) === held) return path;
-    rest = rest === '' ? basename(held) : join(basename(held), rest);
-  }
-}
 
 async function carried(from: string, to: string): Promise<void> {
   const source = await present(from);

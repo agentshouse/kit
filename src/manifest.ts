@@ -133,7 +133,7 @@ export async function scanned(repository: string): Promise<Scan> {
   return { present, left };
 }
 
-async function workTreeOn(repository: string, name: string): Promise<string | null> {
+export async function workTreeOn(repository: string, name: string): Promise<string | null> {
   const segments = name.split('/');
   for (let count = 1; count < segments.length; count++) {
     const folder = segments.slice(0, count).join('/');

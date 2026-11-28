@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs';
-import { cp, lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 export async function present(path: string) {
   try {
@@ -79,6 +79,15 @@ export async function removeFolder(path: string): Promise<void> {
   await rmdir(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOTEMPTY' && error.code !== 'ENOENT') throw error;
   });
+}
+
+export async function physical(path: string): Promise<string> {
+  for (let held = path, rest = ''; ; held = dirname(held)) {
+    const found = await realpath(held).catch(() => null);
+    if (found !== null) return rest === '' ? found : join(found, rest);
+    if (dirname(held) === held) return path;
+    rest = rest === '' ? basename(held) : join(basename(held), rest);
+  }
 }
 
 export function within(path: string, folder: string): boolean {

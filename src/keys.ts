@@ -17,7 +17,7 @@ export interface KeySettings {
   environment?(): Promise<Record<string, string>>;
 }
 
-type Table = Record<string, unknown>;
+export type Table = Record<string, unknown>;
 
 function table(value: unknown): Table {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Table) : {};
@@ -54,7 +54,7 @@ async function readText(file: string): Promise<string | null> {
   }
 }
 
-async function replaceFile(file: string, text: string): Promise<void> {
+export async function replaceFile(file: string, text: string): Promise<void> {
   const target = await realpath(file).catch(() => file);
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}`;
@@ -62,7 +62,7 @@ async function replaceFile(file: string, text: string): Promise<void> {
   await rename(temporary, target);
 }
 
-async function jsonSettings(file: string): Promise<Table> {
+export async function jsonSettings(file: string): Promise<Table> {
   const text = await readText(file);
   if (text === null) return {};
   let settings: unknown;
@@ -167,7 +167,7 @@ export function claudeHome(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
 }
 
-function claudeSettings(): string {
+export function claudeSettings(): string {
   return join(claudeHome(), 'settings.json');
 }
 

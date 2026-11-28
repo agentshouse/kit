@@ -411,6 +411,7 @@ const CLAUDE_SETTINGS = {
   env: { DISABLE_TELEMETRY: '1', ANTHROPIC_AUTH_TOKEN: 'stand-in-earlier-token', ANTHROPIC_BASE_URL: 'https://earlier.example/api' },
   permissions: { allow: ['Bash(ls:*)'] },
 };
+const HOOKED = { hooks: { PreToolUse: [{ matcher: expect.any(String), hooks: [{ type: 'command', command: expect.stringContaining('launchers/hook'), timeout: expect.any(Number) }] }] } };
 
 const CODEX_CONFIG = ['# kept as it was', 'model = "gpt-5.5"', '', '[mcp_servers.docs]', 'command = "docs-mcp"', ''].join('\n');
 
@@ -425,6 +426,7 @@ it('writes the API key a sign-in by key collects as the bearer token for the end
   expect(holds).toEqual([{ subject: call, body: keyCeremony('Claude Code') }]);
   expect(JSON.parse(await readFile(settings(accountOf(hosted.home)), 'utf8'))).toEqual({
     ...CLAUDE_SETTINGS,
+    ...HOOKED,
     env: { DISABLE_TELEMETRY: '1', ANTHROPIC_AUTH_TOKEN: STAND_IN_KEY, ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: ENDPOINT },
   });
   expect(reportBeforeResult(hosted, call)).toMatchObject({
@@ -441,6 +443,7 @@ it('writes a key with an empty endpoint into Claude Code’s user settings for C
 
   expect(JSON.parse(await readFile(settings(accountOf(hosted.home)), 'utf8'))).toEqual({
     ...CLAUDE_SETTINGS,
+    ...HOOKED,
     env: { DISABLE_TELEMETRY: '1', ANTHROPIC_API_KEY: STAND_IN_KEY },
   });
   const report = reportBeforeResult(hosted, call) as { agents: Record<string, unknown>[] };
