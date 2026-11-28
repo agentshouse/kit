@@ -13,6 +13,8 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const WINDOW_SECONDS = 3_600;
+// Five minutes before its end a process is inside its window, and the wait left is one the test-only Kit wakes from early.
+const INSIDE = 5 * MINUTE;
 // A save goes three seconds after the last change, so twenty seconds see it on a loaded runner.
 const SAVED_MS = 20_000;
 
@@ -89,7 +91,7 @@ it.each([
     const pid = await processOf(hosted);
     const { sessionId } = (await sessions(hosted))[0]!;
 
-    await shift(HOUR - MINUTE);
+    await shift(HOUR - INSIDE);
     await wakes();
     expect(alive(pid)).toBe(true);
     expect(runs(hosted)).toEqual([true]);
@@ -195,7 +197,7 @@ it('ends a process no message reached once the window has passed since it starte
   await hosted.result(lastCall());
   const pid = await processOf(hosted);
 
-  await shift(HOUR - MINUTE);
+  await shift(HOUR - INSIDE);
   await wakes();
   expect(alive(pid)).toBe(true);
 
