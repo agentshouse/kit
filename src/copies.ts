@@ -1069,8 +1069,7 @@ export class LocalCopies {
       logged(`${path}: left where it is, since it holds work not uploaded and its conversation no longer works in it`);
       return;
     }
-    await this.forgotten(copyKey(conversation, room));
-    await rm(path, { recursive: true, force: true });
+    await this.removedHeld(conversation, room, path);
   }
 
   async swept(): Promise<void> {
