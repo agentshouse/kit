@@ -58,7 +58,6 @@ export interface Kit {
   waits: RunWaits;
   send(oneWayCall: KitOneWayCall): boolean;
   changed(): void;
-  turnEnded(stamped: Promise<void>): void;
 }
 
 type ConversationCall = Extract<KitCall, { conversation_id: string }>;
@@ -446,6 +445,11 @@ export class Conversations {
 
   turnRuns(): boolean {
     return this.saveHolds() || [...this.conversations.values()].some(({ activity }) => activity.turn !== 'ended');
+  }
+
+  holdsProcess(id: string): boolean {
+    const conversation = this.conversations.get(id);
+    return conversation !== undefined && (conversation.running !== null || conversation.launch !== null);
   }
 
   runsIn(directory: string): boolean {
@@ -1079,12 +1083,18 @@ export class Conversations {
   }
 
   private exited(conversation: Conversation, running: Running, cause: string): void {
+    const quiet = idle(conversation.activity);
     this.detach(conversation, running);
     if (conversation.turn !== null) {
       this.end(conversation, conversation.turn, exitedWith(running, cause));
     }
     this.next(conversation);
     this.changed(conversation);
+    if (quiet) this.idleRun(conversation);
+  }
+
+  private idleRun(conversation: Conversation): void {
+    if (conversation.place?.copy === true) this.kit.copies.idleRun(conversation.id, (id) => this.holdsProcess(id)).catch(logged);
   }
 
   private detach(conversation: Conversation, running: Running): void {
@@ -1108,11 +1118,13 @@ export class Conversations {
 
   private tellActivity(conversation: Conversation, again: boolean): void {
     const turn = conversation.turn;
+    const was = conversation.activity;
     conversation.activity = activityOf({
       turns: conversation.turns.size,
       asking: turn === null || turn.questions === 0 ? null : { secret: turn.secrets > 0 },
       work: conversation.running?.work ?? null,
     });
+    if (idle(conversation.activity) && !idle(was)) this.idleRun(conversation);
     const activity = JSON.stringify(conversation.activity);
     if (!again && activity === conversation.reported) return;
     conversation.reported = this.kit.send({ type: 'activity', conversation_id: conversation.id, ...conversation.activity }) ? activity : null;
@@ -1220,8 +1232,7 @@ export class Conversations {
       ...(failed === null ? {} : { failed: failed.failure }),
     }));
     void this.deliver(conversation, 'turns/end', body).catch(logged);
-    const stamped = conversation.place?.copy === true ? this.kit.copies.turnEnded(conversation.place.directory) : Promise.resolve();
-    this.kit.turnEnded(stamped.catch(logged));
+    if (conversation.place?.copy === true) this.kit.copies.turnEnded(conversation.place.directory).catch(logged);
     this.notSaved(conversation, turn);
     this.next(conversation);
     this.changed(conversation);

@@ -44,7 +44,7 @@ interface Move {
   kept?: string[];
 }
 
-const FOLDERS = ['agents', 'rooms', 'conversations'] as const;
+const FOLDERS = ['agents', 'rooms', 'conversations', 'copies'] as const;
 const RECORDS = join('local-copies', 'rooms');
 const FOLLOWED = [RECORDS, join('local-copies', 'conversations'), join('local-copies', 'places')];
 const MOVE = 'workspace-move.json';
@@ -175,7 +175,7 @@ export async function houseRoot(): Promise<string | null> {
 
 function chosenFolders(routes: readonly DesiredAgentRoute[], from: string): string[] {
   const agents = join(from, 'agents');
-  const roots = [agents, join(from, 'rooms'), join(from, 'conversations'), join(from, RECORDS)];
+  const roots = [agents, ...FOLDERS.filter((name) => name !== 'agents').map((name) => join(from, name)), join(from, RECORDS)];
   return routes
     .filter(({ agent_id, working_directory }) => resolve(working_directory) !== join(agents, agent_id))
     .map(({ working_directory }) => resolve(working_directory))
@@ -264,7 +264,7 @@ async function appliedHere(change: SettingsChange): Promise<Applied> {
   const lock = await holdOwner();
   try {
     await resumeWorkspaceMove();
-    const copies = new LocalCopies(house, launchDirectories, { caller: conversationCaller, changed: () => undefined });
+    const copies = new LocalCopies(house, launchDirectories, { caller: conversationCaller, changed: () => undefined, made: () => undefined });
     await copies.load();
     await moveIntoHouse(copies);
     return await applySettings(change, IDLE, copies);

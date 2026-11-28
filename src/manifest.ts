@@ -59,8 +59,8 @@ export async function holding(repository: string, name: string, sha256: string):
   return (await hashed(join(repository, name)))?.sha256 === sha256;
 }
 
-export async function readManifest(repository: string): Promise<Manifest> {
-  return JSON.parse(await readFile(join(repository, MANIFEST), 'utf8')) as Manifest;
+export async function readManifest(file: string): Promise<Manifest> {
+  return JSON.parse(await readFile(file, 'utf8')) as Manifest;
 }
 
 export async function placed(staging: string, target: string, content: Buffer | string): Promise<void> {
@@ -70,11 +70,18 @@ export async function placed(staging: string, target: string, content: Buffer | 
   await rename(temporary, target);
 }
 
-export async function writeManifest(repository: string, staging: string, manifest: Manifest): Promise<void> {
+export async function writeManifest(file: string, manifest: Manifest): Promise<void> {
   const files = Object.fromEntries(Object.entries(manifest.files).sort(([left], [right]) => (left < right ? -1 : 1)));
   const kit = manifest.kit === undefined ? {} : { kit: manifest.kit };
   const skills = manifest.skills === undefined ? {} : { skills: manifest.skills };
-  await placed(staging, join(repository, MANIFEST), `${JSON.stringify({ room_ref: manifest.room_ref, files, ...kit, ...skills })}\n`);
+  await keptFile(file, `${JSON.stringify({ room_ref: manifest.room_ref, files, ...kit, ...skills })}\n`);
+}
+
+export async function keptFile(file: string, content: string): Promise<void> {
+  const temporary = `${file}.${randomUUID()}`;
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(temporary, content, { mode: 0o600 });
+  await rename(temporary, file);
 }
 
 export async function removed(repository: string, name: string): Promise<void> {

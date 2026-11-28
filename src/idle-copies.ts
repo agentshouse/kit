@@ -10,12 +10,14 @@ function logged(error: unknown): void {
 export class IdleCopies {
   private readonly copies: LocalCopies;
   private readonly runsIn: (directory: string) => boolean;
+  private readonly holds: (conversation: string) => boolean;
   private readonly changed: () => void;
   private looking = false;
 
-  constructor(copies: LocalCopies, runsIn: (directory: string) => boolean, changed: () => void) {
+  constructor(copies: LocalCopies, runsIn: (directory: string) => boolean, holds: (conversation: string) => boolean, changed: () => void) {
     this.copies = copies;
     this.runsIn = runsIn;
+    this.holds = holds;
     this.changed = changed;
   }
 
@@ -23,11 +25,11 @@ export class IdleCopies {
     return !this.looking;
   }
 
-  look(after: Promise<void> = Promise.resolve()): void {
+  look(): void {
     if (this.looking) return;
     this.looking = true;
-    void after
-      .then(() => this.copies.removedIdle(Date.now() - IDLE_COPY_MS, this.runsIn))
+    void this.copies
+      .removedIdle(Date.now() - IDLE_COPY_MS, this.runsIn, this.holds)
       .catch(logged)
       .finally(() => {
         this.looking = false;

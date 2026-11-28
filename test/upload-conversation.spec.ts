@@ -6,7 +6,7 @@ import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { until, type Received } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
-import { house, OVERLOADED, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { house, manifestAt, OVERLOADED, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 interface Shelled {
   sh: string;
@@ -42,7 +42,7 @@ interface Copied {
 async function opened(hosted: Hosted, room: Room, index: number): Promise<string> {
   hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name: `Plan ${index}` });
   await hosted.result(lastCall());
-  return join(hosted.workspace, 'conversations', room.handle, `Plan ${index}`);
+  return join(hosted.workspace, 'copies', `Plan ${index}`, room.handle);
 }
 
 async function copied(routes = [{}], opening = true): Promise<Copied> {
@@ -96,7 +96,7 @@ it('uploads a move from a conversation and writes the links House rewrote, which
   expect(moved).toMatchObject({ status: 0, stdout: 'House accepted 1 file of rooms/notebook.\n' });
   expect(rooms.edits().map(changesOf)).toEqual([[{ op: 'move', path: 'rooms/notebook/a.md', to: 'rooms/notebook/b.md', base: alpha }]]);
   expect(await readFile(join(copy, 'index.md'), 'utf8')).toBe('See [alpha](b.md).\n');
-  expect(JSON.parse(await readFile(join(copy, '.house'), 'utf8')).files['index.md'].revision).toBe(room.revision('index.md'));
+  expect((await manifestAt(hosted.home, copy)).files['index.md'].revision).toBe(room.revision('index.md'));
 });
 
 it("sends a conversation's upload a handle rename met between building and sending once more under the handle its refusal's current_path names, and it lands once", async () => {
@@ -261,5 +261,5 @@ it("writes the Room's current instructions back into a conversation's upload Hou
   ]);
   expect(room.proposals).toEqual([{ proposal: 'p-1', content: 'Keep notes short.\nDate every note.\n', base: current }]);
   expect(await readFile(join(copy, 'settings', 'instructions.md'), 'utf8')).toBe('Keep notes short.\n');
-  expect(JSON.parse(await readFile(join(copy, '.house'), 'utf8')).files['settings/instructions.md'].revision).toBe(current);
+  expect((await manifestAt(hosted.home, copy)).files['settings/instructions.md'].revision).toBe(current);
 });

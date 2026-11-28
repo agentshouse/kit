@@ -1,6 +1,7 @@
 import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +24,6 @@ const DOCUMENT = /\.md$/i;
 const REVISION = /^v_(\d+)\.1\.x$/;
 const REFERENCE = /^(?:v_\d+\.1\.x|at_\d+\.x)$/;
 
-export const MANIFEST = '.house';
 
 interface Stored {
   content: string;
@@ -267,10 +267,12 @@ export class Room {
   private built: { position: number; entries: object[] } | null = null;
 
   readonly workspace: string;
+  readonly home: string;
 
-  constructor(handle: string, workspace: string) {
+  constructor(handle: string, workspace: string, home: string) {
     this.handle = handle;
     this.workspace = workspace;
+    this.home = home;
   }
 
   get root(): string {
@@ -704,7 +706,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     partBytes: STAGED_PART_BYTES,
     beforeEdit: null,
     room: (handle) => {
-      const room = new Room(handle, hosted.workspace);
+      const room = new Room(handle, hosted.workspace, hosted.home);
       rooms.push(room);
       onTestFinished(async () => {
         stop(hosted.kit.pid);
@@ -1011,6 +1013,27 @@ export interface ManifestEntry {
   conflicted?: true;
 }
 
-export async function manifestOf(room: Room): Promise<{ room_ref: string; files: Record<string, ManifestEntry> }> {
-  return JSON.parse(await readFile(join(room.repository, MANIFEST), 'utf8')) as { room_ref: string; files: Record<string, ManifestEntry> };
+export interface Manifest {
+  room_ref: string;
+  files: Record<string, ManifestEntry>;
+  kit?: string[];
+  skills?: { sources: Record<string, string>; digest: string };
+}
+
+export function manifestPath(home: string, folder: string): string {
+  for (const records of ['rooms', 'conversations']) {
+    const held = join(home, 'local-copies', records);
+    for (const name of existsSync(held) ? readdirSync(held).filter((one) => one.endsWith('.json')) : []) {
+      if ((JSON.parse(readFileSync(join(held, name), 'utf8')) as { repository?: string }).repository === folder) return join(held, `${name.slice(0, -'.json'.length)}.house`);
+    }
+  }
+  throw new Error(`Kit records no copy at ${folder}`);
+}
+
+export async function manifestAt(home: string, folder: string): Promise<Manifest> {
+  return JSON.parse(await readFile(manifestPath(home, folder), 'utf8')) as Manifest;
+}
+
+export function manifestOf(room: Room): Promise<Manifest> {
+  return manifestAt(room.home, room.repository);
 }

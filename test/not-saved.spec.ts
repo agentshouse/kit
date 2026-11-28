@@ -129,7 +129,7 @@ it("reports a file house upload leaves refused in a deleted conversation's copy 
   await rooms.download([notes]);
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
   await hosted.result(lastCall());
-  const copy = join(hosted.workspace, 'conversations', 'notebook', 'Plan');
+  const copy = join(hosted.workspace, 'copies', 'Plan', 'notebook');
   hosted.call({ kind: 'message', conversation_id: 'conversation-1', agent_id: 'agent-1', text: '@sh mkdir -p capture && echo held > capture/x.md', first: false });
   await until(() => hosted.unsaved.find((received) => received.path === '/kit/turns/not-saved/report'));
   hosted.call({ kind: 'kill', conversation_id: 'conversation-1', agent_id: 'agent-1', deleted: true });

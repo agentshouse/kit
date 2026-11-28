@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -7,18 +7,18 @@ import { settle, until, type Received } from './double.ts';
 import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
 import { clocked, HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
 import { stop } from './kit.ts';
-import { house, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const INSTRUCTIONS = 'Write dates as YYYY-MM-DD.\n';
 const HOUR = 60 * 60_000;
-const MADE = ['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md'];
+const MADE = ['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md'];
 // Four seconds outlast the three a save waits after the last change, so a save nothing started has not come by then.
 const NO_SAVE_MS = 4_000;
 
 type Copy = { kind: 'none' } | { kind: 'new' } | { kind: 'existing'; path: string };
 
 function copyOf(hosted: Hosted, handle: string, name: string): string {
-  return join(hosted.workspace, 'conversations', handle, name);
+  return join(hosted.workspace, 'copies', name, handle);
 }
 
 async function held(folder: string): Promise<string[]> {
@@ -140,7 +140,8 @@ it("starts a Run with no copy in its Agent's launch directory, one with a new co
   expect(await readFile(join(made, 'AGENTS.md'), 'utf8')).toBe(INSTRUCTIONS);
   expect((await opening(hosted, 'session/new', 2)).cwd).toBe(made);
   expect((await opening(hosted, 'session/new', 3)).cwd).toBe(notes.repository);
-  expect(await readdir(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['imp-1']);
+  expect(await readdir(join(hosted.workspace, 'copies'))).toEqual(['imp-1']);
+  await absent(join(hosted.workspace, 'conversations'));
   expect(await opened(hosted, 5, notes, 'rev-4', { kind: 'existing', path: bare })).toEqual({ refused: `${bare} holds no Local copy of a Room` });
   expect(await opened(hosted, 6, notes, 'rev-5', { kind: 'existing', path: garden.repository })).toEqual({
     refused: `${garden.repository} is a Local copy of another Room`,
@@ -178,9 +179,9 @@ it("makes a Run's new copy follow its Room as every copy, downloading at a notic
   expect(notes.files.get('b.md')!.content).toBe('earlier\n');
 });
 
-it("keeps a copy a Run given it as existing had a turn in within 24 hours, removes it once no turn ran in it for 24 hours and makes it again from a fresh download at that Run's next turn, never removes a Room's folder, and reckons a Run's copy holding work after its download", async () => {
+it("keeps a Run's copy another Run given it as existing had a turn in within 24 hours, removes it once no turn ran in it for 24 hours when it makes a new copy and makes it again from a fresh download at that Run's next turn, never removes a Room's folder, and reckons a Run's copy holding work after its download", async () => {
   const clock = await clocked();
-  const { hosted, rooms, notes } = await staged([{}, {}, {}, {}], clock.hosting);
+  const { hosted, rooms, notes } = await staged([{}, {}, {}, {}, {}, {}], clock.hosting);
   const imp = copyOf(hosted, 'notebook', 'imp-1');
   const worked = copyOf(hosted, 'notebook', 'cha-1');
   const sessions = [
@@ -201,15 +202,15 @@ it("keeps a copy a Run given it as existing had a turn in within 24 hours, remov
   expect(await killed(hosted, 2)).toEqual({});
   await clock.shift(25 * HOUR);
   const fetched = downloads(hosted);
-  await turn(hosted, 3, '@say looking', resumed(3));
+  await session(hosted, 5, notes, 'look-1');
 
-  expect(await held(imp)).toEqual(MADE);
   await shows(join(worked, 'a.md'), 'one\ntwo\nthree, from House\n');
+  expect(await held(imp)).toEqual(MADE);
   expect(await readFile(join(worked, 'plan.md'), 'utf8')).toBe('Plant beans\nmine\n');
   expect(downloads(hosted)).toBeGreaterThan(fetched);
 
   await clock.shift(46 * HOUR);
-  await turn(hosted, 3, '@say looking again', resumed(3));
+  await session(hosted, 6, notes, 'look-2');
   await until(() => (existsSync(imp) ? undefined : true));
 
   expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('one\ntwo\nthree\n');
@@ -217,8 +218,52 @@ it("keeps a copy a Run given it as existing had a turn in within 24 hours, remov
 
   await turn(hosted, 2, '@say back', resumed(2));
 
-  expect((await opening(hosted, 'session/resume', 2)).cwd).toBe(imp);
+  expect((await opening(hosted, 'session/resume', 1)).cwd).toBe(imp);
   expect(await readFile(join(imp, 'a.md'), 'utf8')).toBe('one\ntwo\nthree, from House\n');
+});
+
+it("keeps a Run's new copy while its process runs, removes it once the Run is idle, its process has ended and its save has ended with nothing left to upload, and makes it again at the Run's next message, keeps one holding work until a look at a new copy finds it clean, and leaves the folder a Run with no copy or an existing one works in", async () => {
+  const { hosted, rooms, notes } = await staged([{}, {}, {}, {}, {}]);
+  const imp = copyOf(hosted, 'notebook', 'imp-1');
+  const worked = copyOf(hosted, 'notebook', 'cha-1');
+  const made = await session(hosted, 1, notes, 'imp-1', { kind: 'new' });
+  await session(hosted, 2, notes, 'rev-1', { kind: 'none' });
+  await session(hosted, 3, notes, 'rev-2', { kind: 'existing', path: notes.repository });
+  await session(hosted, 4, notes, 'cha-1', { kind: 'new' });
+  rooms.denied.add('conversation-4');
+
+  await turn(hosted, 1, '@sh echo mine >> plan.md');
+  await until(() => (notes.files.get('plan.md')!.content === 'Plant beans\nmine\n' ? true : undefined));
+  await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
+  expect(await held(imp)).toEqual(MADE);
+  expect(await killed(hosted, 1)).toEqual({});
+  await until(() => (existsSync(imp) ? undefined : true));
+  await absent(join(hosted.workspace, 'copies', 'imp-1'));
+  for (const index of [2, 3]) {
+    await turn(hosted, index, '@say first');
+    expect(await killed(hosted, index)).toEqual({});
+  }
+  await turn(hosted, 4, '@sh echo mine > b.md');
+  expect(await killed(hosted, 4)).toEqual({});
+  await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
+
+  expect(existsSync(hosted.workingDirectory)).toBe(true);
+  expect(await held(notes.repository)).toEqual(MADE);
+  expect(await readFile(join(worked, 'b.md'), 'utf8')).toBe('mine\n');
+  await turn(hosted, 1, '@sh echo again >> plan.md', { provider_session_id: made });
+  expect((await opening(hosted, 'session/resume', 0)).cwd).toBe(imp);
+  await until(() => (notes.files.get('plan.md')!.content === 'Plant beans\nmine\nagain\n' ? true : undefined));
+  expect(await killed(hosted, 1)).toEqual({});
+  await until(() => (existsSync(imp) ? undefined : true));
+
+  rooms.denied.delete('conversation-4');
+  expect(await house(hosted, worked, 'upload')).toMatchObject({ status: 0, stderr: '' });
+  await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
+  expect(existsSync(worked)).toBe(true);
+  await session(hosted, 5, notes, 'look-1');
+
+  await until(() => (existsSync(worked) ? undefined : true));
+  expect(notes.files.get('b.md')!.content).toBe('mine\n');
 });
 
 it("removes a deleted conversation's copy only once no other living conversation works in it, keeping it while a Run given it as existing lives and naming it at that Run's deletion where it holds work", async () => {
@@ -270,7 +315,7 @@ it("writes each document a house update changed and each attachment write of a f
   expect(await readFile(join(imp, 'plan.md'), 'utf8')).toBe('Plant beans here\n');
   expect(await readFile(join(imp, 'table.csv'), 'utf8')).toBe('a,b,c\n');
   await absent(join(imp, 'new.csv'));
-  const entries = JSON.parse(await readFile(join(imp, '.house'), 'utf8')) as { files: Record<string, { revision: string }> };
+  const entries = (await manifestAt(hosted.home, imp)) as { files: Record<string, { revision: string }> };
   for (const path of ['a.md', 'new.md', 'table.csv']) expect(entries.files[path]!.revision).toBe(notes.revision(path));
   expect(entries.files['plan.md']!.revision).toBe(plan.revision);
   expect(entries.files).not.toHaveProperty('new.csv');
@@ -308,7 +353,7 @@ it("says House accepted a house update whose write into a Run's copy failed and 
   rooms.refusesReads = [
     { status: 503, body: { error: { code: 'house_unavailable', message: 'house_unavailable: House is unavailable; call again shortly', retryable: true } } },
   ];
-  const entries = async () => (JSON.parse(await readFile(join(imp, '.house'), 'utf8')) as { files: Record<string, { revision: string }> }).files;
+  const entries = async () => ((await manifestAt(hosted.home, imp)) as { files: Record<string, { revision: string }> }).files;
 
   const updated = await house(
     hosted,
@@ -382,13 +427,13 @@ it("moves and deletes with a house update each file unchanged since its entry, w
   const refused = await house(hosted, notes.repository, 'update', JSON.stringify({ changes: [{ ...changes[1], base: read }] }));
 
   expect(refused.status).toBe(1);
-  expect(await held(notes.repository)).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'b.md', 'c.md', 'plan.md']);
+  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'b.md', 'c.md', 'plan.md']);
 
   const answered = await house(hosted, notes.repository, 'update', JSON.stringify({ changes }));
 
   expect(answered).toMatchObject({ status: 0, stderr: '' });
   expect(answered.stdout).toContain('rooms/notebook/b.md: changed here, so House accepted the update and local integration is pending; the next save sends this file as it is\n');
-  expect(await held(notes.repository)).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'b.md', 'c.md', 'done.md']);
+  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'b.md', 'c.md', 'done.md']);
   expect(await readFile(join(notes.repository, 'done.md'), 'utf8')).toBe('Plant beans\n');
   expect(await readFile(join(notes.repository, 'b.md'), 'utf8')).toBe('bee, mine\n');
   expect(await readFile(join(notes.repository, 'c.md'), 'utf8')).toBe('zero\none\ntwo\nthree\n');
@@ -403,6 +448,7 @@ it("keeps a Room's folder a Run works in through the Room's handle change, so th
   const imp = copyOf(hosted, 'notebook', 'imp-1');
   const folder = notes.repository;
   await session(hosted, 1, notes, 'imp-1', { kind: 'new' });
+  await mkdir(join(imp, 'tools', '.git'), { recursive: true });
   const worked = await session(hosted, 2, notes, 'rev-1', { kind: 'existing', path: folder });
   await turn(hosted, 2, '@say first');
   expect(await killed(hosted, 2)).toEqual({});
@@ -413,7 +459,7 @@ it("keeps a Room's folder a Run works in through the Room's handle change, so th
   await turn(hosted, 2, '@say again', { provider_session_id: worked });
 
   expect(await readFile(join(imp, 'a.md'), 'utf8')).toBe('one\n');
-  expect(JSON.parse(await readFile(join(imp, '.house'), 'utf8')).files['a.md'].revision).toBe(notes.revision('a.md'));
+  expect((await manifestAt(hosted.home, imp)).files['a.md'].revision).toBe(notes.revision('a.md'));
   expect((await opening(hosted, 'session/resume', 0)).cwd).toBe(folder);
   expect(await held(folder)).toEqual(MADE);
 
@@ -426,23 +472,19 @@ it("keeps a Room's folder a Run works in through the Room's handle change, so th
   await absent(folder);
 });
 
-it("counts a linked attachment another folder of the Room wrote in place and uploaded as House's in a Run's copy, which reckoning downloads into first, so that copy goes once no turn ran in it for 24 hours", async () => {
-  const clock = await clocked();
-  const { hosted, rooms, notes } = await staged([{}, {}], clock.hosting);
+it("counts a linked attachment another folder of the Room wrote in place and uploaded as House's in a Run's copy, which reckoning downloads into first, so that copy goes once the Run is idle and its process has ended", async () => {
+  const { hosted, rooms, notes } = await staged([{}]);
   notes.upload('table.csv', Buffer.from('a,b\n'));
   await rooms.download([notes], '--with-attachments');
   const imp = copyOf(hosted, 'notebook', 'imp-1');
   await session(hosted, 1, notes, 'imp-1', { kind: 'new' });
-  await session(hosted, 2, notes, 'rev-1', { kind: 'none' });
-  await turn(hosted, 1, '@say first');
-  expect(await killed(hosted, 1)).toEqual({});
   await writeFile(join(notes.repository, 'table.csv'), 'a,b,c\n');
   expect(await house(hosted, notes.repository, 'upload')).toMatchObject({ status: 0, stderr: '' });
   expect(await readFile(join(imp, 'table.csv'), 'utf8')).toBe('a,b,c\n');
   const fetched = downloads(hosted);
 
-  await clock.shift(25 * HOUR);
-  await turn(hosted, 2, '@say looking');
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
   await until(() => (existsSync(imp) ? undefined : true));
 
   expect(downloads(hosted)).toBeGreaterThan(fetched);

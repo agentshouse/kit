@@ -1,6 +1,5 @@
-import { stat } from 'node:fs/promises';
 import { request } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { text as textOf } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import {
@@ -15,9 +14,9 @@ import {
   type UploadParts,
   type Way,
 } from './files.ts';
-import { DEFAULT_MAX_SIZE, UPDATE_PATH } from './copies.ts';
+import { DEFAULT_MAX_SIZE, recordedCopyHolds, UPDATE_PATH } from './copies.ts';
 import { ownerSocket } from './home.ts';
-import { fileDigest, MANIFEST } from './manifest.ts';
+import { fileDigest } from './manifest.ts';
 import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 import { proxyUnlessRelayed } from './relay.ts';
@@ -413,16 +412,9 @@ function toolText(result: ToolResult): string {
   return text;
 }
 
-async function inLocalCopy(cwd: string): Promise<boolean> {
-  for (let folder = cwd; ; folder = dirname(folder)) {
-    if ((await stat(join(folder, MANIFEST)).catch(() => null))?.isFile() === true) return true;
-    if (dirname(folder) === folder) return false;
-  }
-}
-
 async function update(args: Record<string, unknown>): Promise<string> {
   const cwd = process.cwd();
-  const through = socketPath ?? ((await inLocalCopy(cwd)) ? ownerSocket() : undefined);
+  const through = socketPath ?? ((await recordedCopyHolds(cwd)) ? ownerSocket() : undefined);
   if (through === undefined) return called('update', args);
   const answer = JSON.parse(await bridged(UPDATE_PATH, { message: rpc('tools/call', { name: 'update', arguments: args }), cwd }, through)) as {
     result?: ToolResult;

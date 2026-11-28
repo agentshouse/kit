@@ -7,7 +7,7 @@ import { stringify } from 'yaml';
 import { until, type Received } from './double.ts';
 import { hostKit, lastCall, opened, type Hosted, type McpCall } from './environment.ts';
 import { uploadTool } from './store.ts';
-import { fileCalls, house, MANIFEST, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { fileCalls, house, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const REDRAWN = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66]);
@@ -48,7 +48,7 @@ async function copied(): Promise<{ hosted: Hosted; rooms: Rooms; room: Room }> {
 async function copyState(hosted: Hosted, room: Room): Promise<string[]> {
   return [
     await readFile(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`), 'utf8'),
-    await readFile(join(room.repository, MANIFEST), 'utf8'),
+    await readFile(manifestPath(hosted.home, room.repository), 'utf8'),
     (await readdir(room.repository, { recursive: true })).sort().join('\n'),
   ];
 }
@@ -241,7 +241,7 @@ it('copies and downloads a Room holding attachments with no byte read, recording
   ] as const) {
     const local = (await readdir(copy.repository, { recursive: true })).filter((path) => /\.(jpg|pdf)$/.test(path));
     expect(local).toEqual([]);
-    const { files } = JSON.parse(await readFile(join(copy.repository, MANIFEST), 'utf8')) as { files: Record<string, { skipped?: true }> };
+    const { files } = JSON.parse(await readFile(manifestPath(hosted.home, copy.repository), 'utf8')) as { files: Record<string, { skipped?: true }> };
     expect(Object.entries(files).filter(([, entry]) => entry.skipped).map(([path]) => path).sort()).toEqual([...skipped]);
   }
   expect(hosted.store.requests).toEqual([]);

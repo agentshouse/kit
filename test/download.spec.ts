@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
 import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
-import { digest, house, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { digest, house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 
@@ -86,7 +86,7 @@ it('copies every Room it may sync as a plain folder as soon as it connects, and 
   await hosted.restart();
 
   await until(() => [notes, design].every((room) => existsSync(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`))));
-  expect((await readdir(notes.repository)).sort()).toEqual(['.house', 'a.md']);
+  expect((await readdir(notes.repository)).sort()).toEqual(['a.md']);
   expect(await manifestOf(design)).toEqual({ room_ref: design.ref, files: { 'brief.md': { revision: design.revision('brief.md'), sha256: digest('Brief\n'), bytes: 6 } } });
   expect(enumerations(hosted)).toEqual([]);
   await writeFile(join(notes.repository, 'a.md'), 'a, local\n');
@@ -113,7 +113,7 @@ it("keeps a copied Room's documents at its root beside capture/ and collaboratio
 
   expect(await rooms.download([room])).toMatchObject({ status: 0, stdout: `${room.root}: copied to ${room.repository}\n` });
 
-  expect((await readdir(room.repository)).sort()).toEqual(['.house', 'ROOM.md', 'archive', 'capture', 'plans']);
+  expect((await readdir(room.repository)).sort()).toEqual(['ROOM.md', 'archive', 'capture', 'plans']);
   expect(await text(room, 'capture/mail/inbox/_provenance/one.md')).toBe('source: s_mail\n');
   const { files } = await manifestOf(room);
   expect(Object.entries(files).filter(([, entry]) => entry.read_only === true).map(([path]) => path).sort()).toEqual([
@@ -341,7 +341,7 @@ it('reads a Room whole again when its grant changed or House no longer holds its
   expect(enumerations(hosted)).toContainEqual({ prefixes: [notes.root, expired.root], positions: [at(notes, 3), at(expired, 3)] });
 });
 
-it("renames a copy's folder with the handle House names, every file in it, unuploaded and conflicted ones included, and builds its paths with that handle", async () => {
+it("renames a copy's folder with the handle House names, every file in it, unuploaded and conflicted ones included, keeping its record and its manifest in Kit home, and builds its paths with that handle", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -366,6 +366,8 @@ it("renames a copy's folder with the handle House names, every file in it, unupl
   expect(await text(room, 'draft.md')).toBe('draft, not uploaded\n');
   expect(await text(room, 'c.md')).toBe(conflicted);
   expect((await manifestOf(room)).files['c.md']).toMatchObject({ conflicted: true });
+  expect(manifestPath(hosted.home, room.repository)).toBe(join(hosted.home, 'local-copies', 'rooms', `${room.ref}.house`));
+  expect(existsSync(join(room.repository, '.house'))).toBe(false);
   await writeFile(join(room.repository, 'c.md'), 'c, resolved\n');
   expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'House accepted 2 files of rooms/renamed-notes.\n' });
 });
