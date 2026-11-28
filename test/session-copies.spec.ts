@@ -407,6 +407,33 @@ it('lets a call through where House refuses the copy or its name, and asks for t
   expect(new Set(takes.map((take) => (take.body as { operation_id: string }).operation_id)).size).toBe(1);
 });
 
+it('keeps the notice for the next call where Claude Code gave up on the hook while the copy was made', async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let asked = 0;
+  hosted.house.route('POST', '/kit/local-copies/session-names/take', async () => {
+    asked++;
+    await held;
+    return { body: { name: 'claude-4' } };
+  });
+  const event = { session_id: stage.session, cwd: '/', permission_mode: 'default', hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: join(notes.repository, 'plan.md') } };
+  const child = spawn(join(hosted.home, 'launchers', 'hook'), [], { env: { PATH: process.env.PATH, HOME: accountOf(hosted.home) } });
+  child.stdin.end(JSON.stringify(event));
+  await until(() => asked === 1);
+  child.kill('SIGKILL');
+  await new Promise((resolve) => child.on('close', resolve));
+  release();
+  await until(() => lstat(join(copyOf(stage, notes), 'plan.md')).catch(() => undefined));
+
+  expect(await hooked(stage, 'Read', event.tool_input)).toEqual({
+    hookEventName: 'PreToolUse',
+    updatedInput: { file_path: join(copyOf(stage, notes), 'plan.md') },
+    additionalContext: notice(notes, copyOf(stage, notes)),
+  });
+});
+
 it('answers allow only where the permission mode would have run the call in the working folder without asking', async () => {
   const stage = await staged();
   const { hosted, notes } = stage;

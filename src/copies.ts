@@ -1547,7 +1547,7 @@ export class LocalCopies {
     const fresh = [...added, ...changed, ...gone].filter((path) => !refusedAlike(path));
     if (known.length + fresh.length === 0) return;
     this.named(state, fresh);
-    if (key.startsWith(SESSIONS)) await this.sessionWritten(key);
+    if (key.startsWith(SESSIONS)) await this.sessionWritten(key.slice(SESSIONS.length, -`.${copy.room_ref}`.length), copy.room_ref);
   }
 
   private named(state: Followed, paths: readonly string[]): void {
@@ -2240,10 +2240,9 @@ export class LocalCopies {
     return told;
   }
 
-  private async sessionWritten(key: string): Promise<void> {
-    const held = [...this.sessions].flatMap(([id, session]) => Object.keys(session.rooms).flatMap((ref) => (sessionCopyKey(id, ref) === key ? [{ id, ref }] : [])))[0];
-    if (held === undefined) return;
-    await this.sessionSaved(held.id, (session) => ({ ...session, rooms: { ...session.rooms, [held.ref]: { ...session.rooms[held.ref]!, written: Date.now() } } }));
+  private async sessionWritten(id: string, room: string): Promise<void> {
+    if (this.sessions.get(id)?.rooms[room] === undefined) return;
+    await this.sessionSaved(id, (session) => ({ ...session, rooms: { ...session.rooms, [room]: { ...session.rooms[room]!, written: Date.now() } } }));
   }
 
   private sessionSaved(id: string, next: (session: Session) => Session, of?: SessionOf): Promise<void> {
