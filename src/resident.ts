@@ -212,7 +212,7 @@ export async function resident(): Promise<void> {
     send: (oneWayCall) => connection?.send(oneWayCall) ?? false,
     changed,
   });
-  const idleCopies = new IdleCopies(copies, (directory) => conversations.runsIn(directory), conversations, changed);
+  const idleCopies = new IdleCopies(copies, (directory) => conversations.runsIn(directory), changed);
   const signIns = new SignIns(house, agents, calls);
   const update = new KitUpdate(calls);
   takeUnservedRelease((release) => logged(update.takeRefused(release)));

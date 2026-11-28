@@ -316,7 +316,6 @@ interface Running {
   bridge: Bridge;
   sessionId: string;
   killed: boolean;
-  turned: boolean;
   reader: Reader;
   work: Work;
 }
@@ -446,24 +445,6 @@ export class Conversations {
 
   turnRuns(): boolean {
     return this.saveHolds() || [...this.conversations.values()].some(({ activity }) => activity.turn !== 'ended');
-  }
-
-  endIdle(id: string): Promise<boolean> {
-    const conversation = this.conversations.get(id);
-    if (conversation === undefined) return Promise.resolve(true);
-    const ended = conversation.queue.then(async () => {
-      const quiet = conversation.sending === null && conversation.turns.size === 0 && conversation.waiting.length === 0 && idle(conversation.activity);
-      if (!quiet || conversation.launch !== null || conversation.running?.turned === false) return false;
-      await this.kill(conversation);
-      return !this.holdsProcess(id);
-    });
-    conversation.queue = ended.catch(() => undefined);
-    return ended;
-  }
-
-  holdsProcess(id: string): boolean {
-    const conversation = this.conversations.get(id);
-    return conversation !== undefined && (conversation.running !== null || conversation.launch !== null);
   }
 
   runsIn(directory: string): boolean {
@@ -1046,7 +1027,7 @@ export class Conversations {
         await step(unopened(NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== conversation.session) conversation.state = QUIET;
-      const running: Running = { adapter, bridging, bridge, sessionId: opened.sessionId, killed: false, turned: false, reader, work };
+      const running: Running = { adapter, bridging, bridge, sessionId: opened.sessionId, killed: false, reader, work };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       conversation.running = running;
       conversation.session = running.sessionId;
@@ -1097,12 +1078,18 @@ export class Conversations {
   }
 
   private exited(conversation: Conversation, running: Running, cause: string): void {
+    const quiet = idle(conversation.activity);
     this.detach(conversation, running);
     if (conversation.turn !== null) {
       this.end(conversation, conversation.turn, exitedWith(running, cause));
     }
     this.next(conversation);
     this.changed(conversation);
+    if (quiet) this.idleRun(conversation);
+  }
+
+  private idleRun(conversation: Conversation): void {
+    if (conversation.place?.copy === true) this.kit.copies.idleRun(conversation.id, (directory) => this.runsIn(directory)).catch(logged);
   }
 
   private detach(conversation: Conversation, running: Running): void {
@@ -1132,7 +1119,7 @@ export class Conversations {
       asking: turn === null || turn.questions === 0 ? null : { secret: turn.secrets > 0 },
       work: conversation.running?.work ?? null,
     });
-    if (idle(conversation.activity) && !idle(was) && conversation.place?.copy === true) this.kit.copies.idleRun(conversation.id, this).catch(logged);
+    if (idle(conversation.activity) && !idle(was)) this.idleRun(conversation);
     const activity = JSON.stringify(conversation.activity);
     if (!again && activity === conversation.reported) return;
     conversation.reported = this.kit.send({ type: 'activity', conversation_id: conversation.id, ...conversation.activity }) ? activity : null;
@@ -1229,7 +1216,6 @@ export class Conversations {
     if (conversation.turn === turn) conversation.reader?.closeTurn();
     if (notice !== null) turn.content.add({ type: 'notice', kind: 'error', text: notice });
     turn.ended = true;
-    if (conversation.running !== null) conversation.running.turned = true;
     conversation.turns.delete(turn);
     if (conversation.turn === turn) conversation.turn = null;
     const tokens = conversation.tokens;

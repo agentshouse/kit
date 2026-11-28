@@ -222,7 +222,7 @@ it("keeps a Run's copy another Run given it as existing had a turn in within 24 
   expect(await readFile(join(imp, 'a.md'), 'utf8')).toBe('one\ntwo\nthree, from House\n');
 });
 
-it("removes a Run's new copy once the Run goes idle and its save has ended with nothing left to upload, ending its idle process, and makes it again at the Run's next message, keeps one holding work until a look at a new copy finds it clean, and leaves the folder a Run with no copy or an existing one works in", async () => {
+it("keeps a Run's new copy while its process runs, removes it once the Run is idle, its process has ended and its save has ended with nothing left to upload, and makes it again at the Run's next message, keeps one holding work until a look at a new copy finds it clean, and leaves the folder a Run with no copy or an existing one works in", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}, {}, {}, {}]);
   const imp = copyOf(hosted, 'notebook', 'imp-1');
   const worked = copyOf(hosted, 'notebook', 'cha-1');
@@ -233,11 +233,18 @@ it("removes a Run's new copy once the Run goes idle and its save has ended with 
   rooms.denied.add('conversation-4');
 
   await turn(hosted, 1, '@sh echo mine >> plan.md');
+  await until(() => (notes.files.get('plan.md')!.content === 'Plant beans\nmine\n' ? true : undefined));
+  await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
+  expect(await held(imp)).toEqual(MADE);
+  expect(await killed(hosted, 1)).toEqual({});
   await until(() => (existsSync(imp) ? undefined : true));
   await absent(join(hosted.workspace, 'copies', 'imp-1'));
-  expect(notes.files.get('plan.md')!.content).toBe('Plant beans\nmine\n');
-  for (const index of [2, 3]) await turn(hosted, index, '@say first');
+  for (const index of [2, 3]) {
+    await turn(hosted, index, '@say first');
+    expect(await killed(hosted, index)).toEqual({});
+  }
   await turn(hosted, 4, '@sh echo mine > b.md');
+  expect(await killed(hosted, 4)).toEqual({});
   await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
 
   expect(existsSync(hosted.workingDirectory)).toBe(true);
@@ -246,6 +253,7 @@ it("removes a Run's new copy once the Run goes idle and its save has ended with 
   await turn(hosted, 1, '@sh echo again >> plan.md', { provider_session_id: made });
   expect((await opening(hosted, 'session/resume', 0)).cwd).toBe(imp);
   await until(() => (notes.files.get('plan.md')!.content === 'Plant beans\nmine\nagain\n' ? true : undefined));
+  expect(await killed(hosted, 1)).toEqual({});
   await until(() => (existsSync(imp) ? undefined : true));
 
   rooms.denied.delete('conversation-4');
@@ -464,7 +472,7 @@ it("keeps a Room's folder a Run works in through the Room's handle change, so th
   await absent(folder);
 });
 
-it("counts a linked attachment another folder of the Room wrote in place and uploaded as House's in a Run's copy, which reckoning downloads into first, so that copy goes once the Run goes idle", async () => {
+it("counts a linked attachment another folder of the Room wrote in place and uploaded as House's in a Run's copy, which reckoning downloads into first, so that copy goes once the Run is idle and its process has ended", async () => {
   const { hosted, rooms, notes } = await staged([{}]);
   notes.upload('table.csv', Buffer.from('a,b\n'));
   await rooms.download([notes], '--with-attachments');
@@ -476,6 +484,7 @@ it("counts a linked attachment another folder of the Room wrote in place and upl
   const fetched = downloads(hosted);
 
   await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
   await until(() => (existsSync(imp) ? undefined : true));
 
   expect(downloads(hosted)).toBeGreaterThan(fetched);

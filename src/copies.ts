@@ -360,11 +360,6 @@ export interface Saves {
   made(): void;
 }
 
-export interface RunProcesses {
-  endIdle(conversation: string): Promise<boolean>;
-  holdsProcess(conversation: string): boolean;
-}
-
 type Uploaded = Answered & { admits?: number; read?: ReadonlyMap<string, string> };
 
 interface Saving {
@@ -1875,12 +1870,12 @@ export class LocalCopies {
     return [...this.places].some(([other, place]) => other !== conversation && place.deleted !== true && place.session === directory);
   }
 
-  async removedIdle(before: number, runsIn: (directory: string) => boolean, runs: RunProcesses): Promise<void> {
+  async removedIdle(before: number, runsIn: (directory: string) => boolean): Promise<void> {
     const reckon = this.reckoning();
     for (const [conversation, { copy, run }] of [...this.places]) {
       if (copy === undefined || !madeUnderCopies(copy.path)) continue;
       if (run?.copy === 'new' && this.places.get(conversation)?.removed !== true && !this.workedInBeside(conversation, copy.path)) {
-        await this.removedRun(conversation, copy, runs, reckon);
+        await this.removedRun(conversation, copy, runsIn, reckon);
         continue;
       }
       const { room, path } = copy;
@@ -1899,24 +1894,27 @@ export class LocalCopies {
     }
   }
 
-  async idleRun(conversation: string, runs: RunProcesses): Promise<void> {
+  async idleRun(conversation: string, runsIn: (directory: string) => boolean): Promise<void> {
     const place = this.places.get(conversation);
-    if (place?.copy === undefined || place.run?.copy !== 'new' || place.removed === true || !madeUnderCopies(place.copy.path) || this.workedInBeside(conversation, place.copy.path)) return;
+    if (
+      place?.copy === undefined ||
+      place.run?.copy !== 'new' ||
+      place.removed === true ||
+      !madeUnderCopies(place.copy.path) ||
+      this.workedInBeside(conversation, place.copy.path) ||
+      runsIn(place.copy.path)
+    )
+      return;
     await this.settled(copyKey(conversation, place.copy.room));
-    await this.removedRun(conversation, place.copy, runs, this.reckoning());
+    await this.removedRun(conversation, place.copy, runsIn, this.reckoning());
   }
 
-  private async removedRun(conversation: string, { room, path }: { room: string; path: string }, runs: RunProcesses, reckon: Reckoning): Promise<void> {
-    const key = copyKey(conversation, room);
-    const due = async () => {
+  private removedRun(conversation: string, { room, path }: { room: string; path: string }, runsIn: (directory: string) => boolean, reckon: Reckoning): Promise<void> {
+    return this.exclusive(copyKey(conversation, room), async () => {
       const current = this.places.get(conversation);
-      if (current?.copy?.path !== path || current.removed === true || this.workedInBeside(conversation, path) || !(await exists(path))) return false;
+      if (current?.copy?.path !== path || current.removed === true || this.workedInBeside(conversation, path) || runsIn(path) || !(await exists(path))) return;
       await reckon(conversation, room, path);
-      return !(await this.holdsWork(conversation, room, path));
-    };
-    if (!(await this.exclusive(key, due)) || !(await runs.endIdle(conversation))) return;
-    await this.exclusive(key, async () => {
-      if (runs.holdsProcess(conversation) || !(await due())) return;
+      if (runsIn(path) || (await this.holdsWork(conversation, room, path))) return;
       await this.removedHeld(conversation, room, path);
     });
   }
