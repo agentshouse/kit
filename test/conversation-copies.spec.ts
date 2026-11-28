@@ -170,33 +170,30 @@ async function shows(path: string, text: string): Promise<void> {
   await until(async () => ((await readFile(path, 'utf8').catch(() => null)) === text ? true : undefined));
 }
 
-interface PlaceRecord {
-  copy: { room: string; path: string };
-  session: string;
-  ended: number;
-}
-
 function placeOf(hosted: Hosted, index: number): string {
   return join(hosted.home, 'local-copies', 'places', `conversation-${index}.json`);
 }
 
-async function placeRecord(hosted: Hosted, index: number): Promise<PlaceRecord> {
-  return JSON.parse(await readFile(placeOf(hosted, index), 'utf8')) as PlaceRecord;
+async function placeRecord(hosted: Hosted, index: number): Promise<unknown> {
+  return JSON.parse(await readFile(placeOf(hosted, index), 'utf8')) as unknown;
 }
 
 function copyRecordOf(hosted: Hosted, index: number, room: Room): string {
   return join(hosted.home, 'local-copies', 'conversations', `conversation-${index}.${room.ref}.json`);
 }
 
-async function movedInto(hosted: Hosted, from: number, into: number, room: Room): Promise<void> {
-  const [kept, moved] = [await placeRecord(hosted, into), await placeRecord(hosted, from)];
-  const copies = { [kept.copy.room]: kept.copy.path, [moved.copy.room]: moved.copy.path };
-  const ended = { [kept.copy.room]: kept.ended, [moved.copy.room]: moved.ended };
-  await writeFile(placeOf(hosted, into), JSON.stringify({ copies, session: kept.session, ended }));
+async function repositoryOf(hosted: Hosted, index: number, room: Room): Promise<string> {
+  return (JSON.parse(await readFile(copyRecordOf(hosted, index, room), 'utf8')) as { repository: string }).repository;
+}
+
+async function movedInto(hosted: Hosted, into: number, room: Room, from: number, other: Room, ended: number): Promise<void> {
+  const [kept, moved] = [await repositoryOf(hosted, into, room), await repositoryOf(hosted, from, other)];
+  const copies = { [room.ref]: kept, [other.ref]: moved };
+  await writeFile(placeOf(hosted, into), JSON.stringify({ copies, session: kept, ended: { [room.ref]: ended, [other.ref]: ended } }));
   await rm(placeOf(hosted, from));
-  const copy = JSON.parse(await readFile(copyRecordOf(hosted, from, room), 'utf8')) as Record<string, unknown>;
-  await writeFile(copyRecordOf(hosted, into, room), JSON.stringify({ ...copy, key: `conversations/conversation-${into}.${room.ref}` }));
-  await rm(copyRecordOf(hosted, from, room));
+  const copy = JSON.parse(await readFile(copyRecordOf(hosted, from, other), 'utf8')) as Record<string, unknown>;
+  await writeFile(copyRecordOf(hosted, into, other), JSON.stringify({ ...copy, key: `conversations/conversation-${into}.${other.ref}` }));
+  await rm(copyRecordOf(hosted, from, other));
 }
 
 async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
@@ -763,19 +760,22 @@ it("keeps at its first start the copy its session opened in of a conversation's 
   for (const [index, room, name] of [[1, notes, 'Plan'], [2, garden, 'Plan'], [3, notes, 'Beds'], [4, garden, 'Beds']] as const) {
     await opened(hosted, room, name, `conversation-${index}`, `agent-${index}`);
   }
-  const [plan, beds] = [await placeRecord(hosted, 1), await placeRecord(hosted, 3)];
-  const [clean, working] = [copyOf(hosted, 'garden', 'Plan'), copyOf(hosted, 'garden', 'Beds')];
+  const [plan, beds, clean, working] = [copyOf(hosted, 'notebook', 'Plan'), copyOf(hosted, 'notebook', 'Beds'), copyOf(hosted, 'garden', 'Plan'), copyOf(hosted, 'garden', 'Beds')];
+  const ended = Date.now();
 
   await hosted.restart(async () => {
-    await movedInto(hosted, 2, 1, garden);
-    await movedInto(hosted, 4, 3, garden);
+    await movedInto(hosted, 1, notes, 2, garden, ended);
+    await movedInto(hosted, 3, notes, 4, garden, ended);
     await writeFile(join(working, 'beds.md'), 'Three beds\n');
   });
 
-  expect(await placeRecord(hosted, 1)).toEqual(plan);
+  const one = [
+    { copy: { room: notes.ref, path: plan }, session: plan, ended },
+    { copy: { room: notes.ref, path: beds }, session: beds, ended },
+  ];
+  expect([await placeRecord(hosted, 1), await placeRecord(hosted, 3)]).toEqual(one);
   await absent(clean);
   await absent(copyRecordOf(hosted, 1, garden));
-  expect(await placeRecord(hosted, 3)).toEqual(beds);
   expect(await readFile(join(working, 'beds.md'), 'utf8')).toBe('Three beds\n');
   expect(hosted.kit.stderr()).toContain(`kit: ${working}: left where it is, since it holds work not uploaded and its conversation no longer works in it\n`);
   expect(hosted.kit.stderr()).not.toContain(clean);
@@ -785,7 +785,7 @@ it("keeps at its first start the copy its session opened in of a conversation's 
   await hosted.restart();
 
   expect(await Promise.all([1, 3].map(async (index) => (await stat(placeOf(hosted, index))).mtimeMs))).toEqual(written);
-  expect([await placeRecord(hosted, 1), await placeRecord(hosted, 3)]).toEqual([plan, beds]);
+  expect([await placeRecord(hosted, 1), await placeRecord(hosted, 3)]).toEqual(one);
   expect(await readFile(join(working, 'beds.md'), 'utf8')).toBe('Three beds\n');
   expect(hosted.kit.stderr()).not.toContain(working);
 });
