@@ -73,7 +73,8 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         const { cwd } = JSON.parse(text) as { cwd: string };
         answered = await copies.upload(cwd, copies.owner);
       } else if (request.url === SESSION_CALL_PATH) {
-        answered = await routed(copies, JSON.parse(text) as SessionCall, { connected, listening: () => !response.destroyed });
+        const { conversation: _conversation, ...call } = JSON.parse(text) as SessionCall;
+        answered = await routed(copies, call, { connected, listening: () => !response.destroyed });
       } else if (request.url === '/settings') {
         const applied = await settling.settle(JSON.parse(text) as SettingsChange);
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(applied), () => settling.answered(applied));
@@ -208,6 +209,7 @@ export async function resident(): Promise<void> {
     calls,
     waits,
     send: (oneWayCall) => connection?.send(oneWayCall) ?? false,
+    connected: () => connection?.open() ?? false,
     changed,
   });
   const idleCopies = new IdleCopies(copies, (directory) => conversations.runsIn(directory), (conversation) => conversations.holdsProcess(conversation), changed);

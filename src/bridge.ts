@@ -19,6 +19,7 @@ import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, stopsPush, type Refusal } from './refusals.ts';
 import { relayed } from './relay.ts';
 import type { RunWaits } from './run-waits.ts';
+import { routed, SESSION_CALL_PATH, type SessionCall } from './sessions.ts';
 import { WAIT_PATH } from './agent-run.ts';
 
 export interface Bridge {
@@ -105,12 +106,12 @@ function conversationHolder(conversationId: string, path: string | null): Holder
   };
 }
 
-export async function openBridge(copies: LocalCopies, waits: RunWaits, conversationId: string): Promise<Bridge> {
-  return bridgeFor(copies, waits, conversationHolder(conversationId, [dirname(process.execPath), await loginPath()].join(delimiter)));
+export async function openBridge(copies: LocalCopies, waits: RunWaits, conversationId: string, connected: () => boolean): Promise<Bridge> {
+  return bridgeFor(copies, waits, conversationHolder(conversationId, [dirname(process.execPath), await loginPath()].join(delimiter)), connected);
 }
 
 export function openRunBridge(copies: LocalCopies, waits: RunWaits, run: string): Promise<Bridge> {
-  return bridgeFor(copies, waits, { key: `function-run:${run}`, conversation: null, named: { [FUNCTION_RUN_META_KEY]: run }, git: {}, path: null });
+  return bridgeFor(copies, waits, { key: `function-run:${run}`, conversation: null, named: { [FUNCTION_RUN_META_KEY]: run }, git: {}, path: null }, null);
 }
 
 export async function conversationCaller(conversationId: string): Promise<Caller> {
@@ -209,7 +210,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
   return { caller, forward };
 }
 
-async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): Promise<Bridge> {
+async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, connected: (() => boolean) | null): Promise<Bridge> {
   const { path } = holder;
   const { house: origin, credential } = (await readEnrolment())!;
 
@@ -244,6 +245,13 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
       }
       if (path === WAIT_PATH) {
         await waits.serve(holder.conversation, request, response);
+        return;
+      }
+      if (path === SESSION_CALL_PATH) {
+        const call = JSON.parse(await received(request)) as SessionCall;
+        const { conversation } = holder;
+        const answer = conversation === null || connected === null ? {} : await routed(copies, { ...call, conversation }, { connected, listening: () => !response.destroyed });
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
         return;
       }
       const answered = await local(path, await received(request));
