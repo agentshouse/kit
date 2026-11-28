@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
@@ -259,4 +260,29 @@ it("waits while a save of the process's copy is due or runs, ends it once that s
   await until(() => !alive(pid));
   expect(notes.files.get('plan.md')!.content).toBe('Plant beans\nagain\n');
   expect(notes.files.has('capture/x.md')).toBe(false);
+});
+
+it("removes a Run's copy once the idle end ends its idle process, and the Run's next message resumes its session in the copy made again", { timeout: 60_000 }, async () => {
+  const { hosted, shift } = await staged();
+  const rooms = serveRooms(hosted);
+  const notes = rooms.room('notebook');
+  notes.put('plan.md', 'Plant beans\n');
+  rooms.answered = [notes];
+  await rooms.download([notes]);
+  hosted.idleEnd(WINDOW_SECONDS);
+  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'imp-1', run: { name: 'imp-1', copy: { kind: 'new' }, repository: null } });
+  await hosted.result(lastCall());
+  await said(hosted, '@sh echo mine >> plan.md');
+  await until(() => notes.files.get('plan.md')!.content === 'Plant beans\nmine\n', SAVED_MS);
+  const { pid, params, sessionId } = (await sessions(hosted)).at(-1)!;
+  await wakes();
+  expect(existsSync(params.cwd)).toBe(true);
+
+  await shift(HOUR + MINUTE);
+
+  await until(() => !alive(pid));
+  await until(() => !existsSync(params.cwd));
+  await said(hosted, '@say again');
+  expect((await sessions(hosted)).at(-1)).toMatchObject({ method: 'session/resume', params: { cwd: params.cwd, sessionId } });
+  expect(await readFile(join(params.cwd, 'plan.md'), 'utf8')).toBe('Plant beans\nmine\n');
 });
