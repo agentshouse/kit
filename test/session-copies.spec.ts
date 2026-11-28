@@ -836,8 +836,10 @@ it("sends a House-started session's call into its own Room's folder to its conve
   const { hosted, rooms, notes, design, takes, session } = stage;
   const ledger = rooms.room('ledger');
   ledger.put('r1.md', 'One\n');
-  rooms.answered = [notes, design, ledger];
-  await rooms.download([notes, design, ledger]);
+  const archive = rooms.room('archive');
+  archive.put('a.md', 'Old\n');
+  rooms.answered = [notes, design, ledger, archive];
+  await rooms.download([notes, design, ledger, archive]);
   const { copy, event } = await opened(stage, notes, 'Plan');
   const besides = (room: Room) => join(hosted.workspace, 'copies', 'Plan', room.handle);
 
@@ -875,6 +877,23 @@ it("sends a House-started session's call into its own Room's folder to its conve
   await until(() => (design.files.get('brief.md')!.content === 'Brief, from the conversation\n' ? true : undefined), SAVED_MS);
   expect(labelled(rooms, 'conversation-1')).toHaveLength(1);
   expect(doorSaves(hosted)).toEqual([]);
+
+  const release = await disconnected(stage);
+  const next = { ...event, session: 'next' };
+  expect(await hooked(stage, 'Read', { file_path: join(design.repository, 'brief.md') }, next)).toEqual({
+    hookEventName: 'PreToolUse',
+    updatedInput: { file_path: join(besides(design), 'brief.md') },
+    additionalContext: notice(design, besides(design)),
+  });
+  expect(await hooked(stage, 'Read', { file_path: join(archive.repository, 'a.md') }, next)).toBeNull();
+  await absent(besides(archive));
+  expect(await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md') }, next)).toEqual({ hookEventName: 'PreToolUse', updatedInput: { file_path: join(copy, 'plan.md') } });
+  expect((await sessionRecords(hosted)).map((record) => (record.rooms as Record<string, { path: string }>)[design.ref]!.path)).toEqual([besides(design), besides(design)]);
+  expect((await readdir(join(hosted.home, 'local-copies', 'sessions'))).filter((name) => name.includes(design.ref))).toEqual([
+    `house.conversation-1.${design.ref}.house`,
+    `house.conversation-1.${design.ref}.json`,
+  ]);
+  release();
 });
 
 it("holds the idle report while a save of a House-started session's copy of another Room is due or runs, and tells that session of a file refused in its conversation's copy beside the turn's Not saved", async () => {

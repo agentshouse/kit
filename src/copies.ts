@@ -2391,8 +2391,7 @@ export class LocalCopies {
 
   private sessionSaved(id: string, next: (session: Session) => Session, of?: SessionOf): Promise<void> {
     return this.exclusive(`${CLI_SESSIONS}/${id}.json`, async () => {
-      const begun = { cli: of!.cli, session: of!.session, ...(of?.conversation === undefined ? {} : { conversation: of.conversation }), rooms: {} };
-      const session = next(this.sessions.get(id) ?? begun);
+      const session = next(this.sessions.get(id) ?? { cli: of!.cli, session: of!.session, ...(of!.conversation === undefined ? {} : { conversation: of!.conversation }), rooms: {} });
       this.sessions.set(id, session);
       await keptFile(join(kitHome(), 'local-copies', CLI_SESSIONS, `${id}.json`), JSON.stringify(session));
     });
