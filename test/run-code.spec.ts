@@ -92,7 +92,7 @@ async function staged(routes: RouteOverrides[], hosting: Hosting = {}): Promise<
 }
 
 function copyOf(hosted: Hosted, name: string): string {
-  return join(hosted.workspace, 'conversations', 'notebook', name);
+  return join(hosted.workspace, 'copies', name, 'notebook');
 }
 
 async function opened(

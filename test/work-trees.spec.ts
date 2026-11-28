@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { expect, it } from 'vitest';
 import { GIT_IDENTITY, hostKit, lastCall, type Hosted } from './environment.ts';
 import { filesUnder } from './kit.ts';
-import { house, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { house, manifestAt, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const OTHER_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 2]);
@@ -32,8 +32,8 @@ async function tree(folder: string): Promise<Record<string, string>> {
   return Object.fromEntries(await Promise.all(files.map(async (file) => [relative(folder, file), (await readFile(file)).toString('base64')] as const)));
 }
 
-async function paths(folder: string): Promise<string[]> {
-  return Object.keys((JSON.parse(await readFile(join(folder, '.house'), 'utf8')) as { files: Record<string, unknown> }).files).sort();
+async function paths(hosted: Hosted, folder: string): Promise<string[]> {
+  return Object.keys((await manifestAt(hosted.home, folder)).files).sort();
 }
 
 async function staged(): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
@@ -80,7 +80,7 @@ async function leavesBoth(hosted: Hosted, notes: Room, folder: string): Promise<
   ]);
   expect([...notes.files.keys()].sort()).toEqual(['a.md', 'new.md', 'plan.md']);
   expect(notes.binaries.size).toBe(0);
-  expect(await paths(folder)).toEqual(['a.md', 'new.md', 'plan.md']);
+  expect(await paths(hosted, folder)).toEqual(['a.md', 'new.md', 'plan.md']);
 
   notes.put('a.md', 'one\ntwo\n');
   notes.put('app/README.md', "House's app\n");
@@ -92,7 +92,7 @@ async function leavesBoth(hosted: Hosted, notes: Room, folder: string): Promise<
   expect(await readFile(join(folder, 'a.md'), 'utf8')).toBe('one\ntwo\n');
   expect(await tree(join(folder, 'app'))).toEqual(app);
   expect(await tree(join(folder, 'docs', 'site'))).toEqual(site);
-  expect(await paths(folder)).toEqual(['a.md', 'new.md', 'plan.md']);
+  expect(await paths(hosted, folder)).toEqual(['a.md', 'new.md', 'plan.md']);
   expect(await house(hosted, folder, 'upload')).toEqual({
     status: 0,
     stdout: ['Nothing to upload: rooms/notebook matches House.', leftOut('app'), leftOut('docs/site'), ''].join('\n'),
@@ -105,7 +105,7 @@ it("uploads a conversation's copy holding a clone with a .git folder and its wor
   const { hosted, notes } = await staged();
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
   expect(await hosted.result(lastCall())).toMatchObject({ provider_session_id: expect.any(String) });
-  const copy = join(hosted.workspace, 'conversations', 'notebook', 'Plan');
+  const copy = join(hosted.workspace, 'copies', 'Plan', 'notebook');
 
   await leavesBoth(hosted, notes, copy);
 

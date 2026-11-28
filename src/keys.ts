@@ -163,8 +163,12 @@ async function editToml(file: string, edits: TomlEdit[]): Promise<() => Promise<
   return () => replaceFile(file, edited.endsWith('\n') ? edited : `${edited}\n`);
 }
 
+export function claudeHome(): string {
+  return process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+}
+
 function claudeSettings(): string {
-  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json');
+  return join(claudeHome(), 'settings.json');
 }
 
 export const CLAUDE_KEY: KeySettings = {
@@ -246,11 +250,15 @@ interface HeldKey {
 
 const GROK_HELD_KEY = 'grok-key.json';
 
+export function grokHome(): string {
+  return process.env.GROK_HOME || join(homedir(), '.grok');
+}
+
 export const GROK_KEY: KeySettings = {
   read: quietly(async () => {
     const held = await readHome<HeldKey>(GROK_HELD_KEY);
     if (held?.endpoint !== undefined) return keyed(true, held.endpoint, 'api.x.ai');
-    const config = await tomlSettings(join(process.env.GROK_HOME || join(homedir(), '.grok'), 'config.toml'));
+    const config = await tomlSettings(join(grokHome(), 'config.toml'));
     return keyed(held !== null, table(config.endpoints).models_base_url, 'api.x.ai');
   }),
   write: (key, endpoint) => writeHome(GROK_HELD_KEY, { key, ...(endpoint === null ? {} : { endpoint }) } satisfies HeldKey),

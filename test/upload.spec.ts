@@ -42,7 +42,7 @@ async function copied(setup: (room: Room) => void = () => {}): Promise<{ hosted:
 it('uploads an edit, a new file and a deletion found by hash with the revisions the manifest holds, and an absent skipped attachment uploads nothing', async () => {
   const { hosted, room } = await copied((room) => room.upload('cover.jpg', JPEG));
   const [plan, old] = [room.revision('plan.md'), room.revision('old.md')];
-  expect((await readdir(room.repository)).sort()).toEqual(['.house', 'old.md', 'plan.md']);
+  expect((await readdir(room.repository)).sort()).toEqual(['old.md', 'plan.md']);
   expect((await manifestOf(room)).files['cover.jpg']).toEqual({ revision: room.revision('cover.jpg'), sha256: digest(JPEG), bytes: JPEG.length, skipped: true });
   await writeFile(join(room.repository, 'plan.md'), 'one\ntwo\nthree\nfour\n');
   await writeFile(join(room.repository, 'new.md'), 'new\n');

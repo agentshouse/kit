@@ -7,7 +7,7 @@ import { settle, until, type Received } from './double.ts';
 import { hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
 import { alive, stop, temporaryDirectory } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
-import { house, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { house, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const PLACED = '0.2.1-c000000000002';
 const PROTECTED = 'protected_path: rooms/notebook/capture/x.md is not writable';
@@ -43,7 +43,7 @@ async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): P
 }
 
 function copyOf(hosted: Hosted, name: string): string {
-  return join(hosted.workspace, 'conversations', 'notebook', name);
+  return join(hosted.workspace, 'copies', name, 'notebook');
 }
 
 async function opened(hosted: Hosted, index: number, room: Room, name: string, copy?: Copy): Promise<void> {
@@ -263,12 +263,13 @@ it('downloads every folder at each connection and then saves what differs, sends
   expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('Plant corn\n');
 
   const saves = doorSaves(hosted).length;
-  await rm(join(notes.repository, '.house'));
+  const manifest = manifestPath(hosted.home, notes.repository);
+  await rm(manifest);
   await writeFile(join(notes.repository, 'plan.md'), 'gone\n');
   await quiet(NO_SAVE_MS);
   expect(doorSaves(hosted)).toHaveLength(saves);
   noticed(hosted, notes);
-  await until(async () => ((await readFile(join(notes.repository, '.house'), 'utf8').catch(() => null)) === null ? undefined : true));
+  await until(async () => ((await readFile(manifest, 'utf8').catch(() => null)) === null ? undefined : true));
   expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('Plant corn\n');
   expect(await readFile(join(`${notes.repository} (kept)`, 'plan.md'), 'utf8')).toBe('gone\n');
 

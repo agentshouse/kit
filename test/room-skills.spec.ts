@@ -7,7 +7,7 @@ import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit } from './kit.ts';
-import { house, manifestOf, serveRooms, upload, type Room, type RoomSkill, type Rooms } from './rooms.ts';
+import { house, manifestOf, manifestPath, serveRooms, upload, type Room, type RoomSkill, type Rooms } from './rooms.ts';
 
 const SKILL_SET = fileURLToPath(new URL('../node_modules/@agentshouse/skills/set/', import.meta.url));
 const [FIRST, SECOND] = listSkills().map((skill) => skill.name) as [string, string];
@@ -112,7 +112,7 @@ async function opened(hosted: Hosted, index: number, room: Room, name: string, c
 }
 
 function copyOf(hosted: Hosted, handle: string, name: string): string {
-  return join(hosted.workspace, 'conversations', handle, name);
+  return join(hosted.workspace, 'copies', name, handle);
 }
 
 async function reconnected(hosted: Hosted): Promise<void> {
@@ -291,11 +291,11 @@ it("rewrites the skills at the notice naming the Private Room once the member's 
 
   expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
 
-  const manifest = JSON.parse(await readFile(join(notes.repository, '.house'), 'utf8')) as { skills: { sources: Record<string, string>; digest: string } };
+  const manifest = (await manifestOf(notes)) as { skills: { sources: Record<string, string>; digest: string } };
   const { sources, digest } = manifest.skills;
   expect(sources[SECOND]).toMatch(/^house:[0-9a-f]{64}$/u);
   const earlierRelease = { ...manifest.skills, sources: { ...sources, [SECOND]: 'house:an earlier package' }, digest: 'an earlier package' };
-  await writeFile(join(notes.repository, '.house'), JSON.stringify({ ...manifest, skills: earlierRelease }));
+  await writeFile(manifestPath(hosted.home, notes.repository), JSON.stringify({ ...manifest, skills: earlierRelease }));
   await writeFile(join(notes.repository, '.agents', 'skills', SECOND, 'SKILL.md'), 'edited here\n');
 
   await hosted.restart();

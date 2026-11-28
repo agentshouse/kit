@@ -91,7 +91,7 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
   const downloaded = await house(hosted, '/', 'download');
 
   expect(downloaded).toEqual({ status: 0, stdout: 'Nothing new from House.\n', stderr: '' });
-  expect((await readdir(repository)).sort()).toEqual(['.git', '.house', 'behind.md', 'capture', 'memo.md', 'photo.jpg', 'plan.md']);
+  expect((await readdir(repository)).sort()).toEqual(['.git', 'behind.md', 'capture', 'memo.md', 'photo.jpg', 'plan.md']);
   expect(await readFile(join(repository, 'plan.md'), 'utf8')).toBe('one\ntwo\nmine, not pushed\n');
   expect(await readFile(join(repository, 'memo.md'), 'utf8')).toBe('memo, from House\n');
   expect(await readFile(join(repository, 'behind.md'), 'utf8')).toBe('behind, second\n');

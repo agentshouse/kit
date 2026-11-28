@@ -2,14 +2,14 @@ import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
 import { agentInstructions, GUIDE } from '@agentshouse/skills';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until, type Received } from './double.ts';
 import { clocked, hostKit, lastCall, MOVED_CLOCK, shelled, type Hosted, type Hosting, type McpCall, type RouteOverrides } from './environment.ts';
-import { alive, filesUnder, temporaryDirectory } from './kit.ts';
+import { accountOf, alive, filesUnder, temporaryDirectory } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
-import { digest, house, manifestOf, roomRootReads, serveRooms, upload, type ManifestEntry, type Room, type Rooms } from './rooms.ts';
+import { digest, house, manifestAt as manifestFrom, manifestOf, roomRootReads, serveRooms, upload, type ManifestEntry, type Room, type Rooms } from './rooms.ts';
 
 const INSTRUCTIONS = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\n';
 const OWN_RULES = 'Keep the work in its Room.\n';
@@ -25,15 +25,15 @@ const LIMITED = "limit_reached: you reached today's Write limit; try again at 20
 const PAST_DEFAULT_SIZE = 10_000_001;
 
 function copyOf(hosted: Hosted, handle: string, name: string): string {
-  return join(hosted.workspace, 'conversations', handle, name);
+  return join(hosted.workspace, 'copies', name, handle);
 }
 
 async function held(folder: string): Promise<string[]> {
   return (await readdir(folder)).sort();
 }
 
-async function manifestAt(copy: string): Promise<Record<string, unknown>> {
-  return JSON.parse(await readFile(join(copy, '.house'), 'utf8')) as Record<string, unknown>;
+async function manifestAt(hosted: Hosted, copy: string): Promise<Record<string, unknown>> {
+  return (await manifestFrom(hosted.home, copy)) as unknown as Record<string, unknown>;
 }
 
 async function absent(path: string): Promise<void> {
@@ -116,7 +116,7 @@ async function conflicted(hosted: Hosted, rooms: Rooms, marked: number, other: n
   await savedBy(rooms, other, theirs + 1);
   told(hosted, marked, "@sh sed -i 's/beans/corn/' plan.md");
   await savedBy(rooms, marked, ours + 1);
-  await until(async () => ((await entriesOf(copy))['plan.md']!.conflicted === true ? true : undefined));
+  await until(async () => ((await entriesOf(hosted, copy))['plan.md']!.conflicted === true ? true : undefined));
   expect(await readFile(join(copy, 'plan.md'), 'utf8')).toContain('<<<<<<<');
 }
 
@@ -146,8 +146,8 @@ async function replaced(path: string, content: Buffer): Promise<void> {
   await rename(`${path}.new`, path);
 }
 
-async function entriesOf(copy: string): Promise<Record<string, ManifestEntry>> {
-  return ((await manifestAt(copy)) as { files: Record<string, ManifestEntry> }).files;
+async function entriesOf(hosted: Hosted, copy: string): Promise<Record<string, ManifestEntry>> {
+  return ((await manifestAt(hosted, copy)) as { files: Record<string, ManifestEntry> }).files;
 }
 
 function storeReads(hosted: Hosted): string[] {
@@ -195,6 +195,33 @@ async function movedInto(hosted: Hosted, into: number, room: Room, from: number,
   const copy = JSON.parse(await readFile(copyRecordOf(hosted, from, other), 'utf8')) as Record<string, unknown>;
   await writeFile(copyRecordOf(hosted, into, other), JSON.stringify({ ...copy, key: `conversations/conversation-${into}.${other.ref}` }));
   await rm(copyRecordOf(hosted, from, other));
+  await rename(copyRecordOf(hosted, from, other).replace(/\.json$/u, '.house'), copyRecordOf(hosted, into, other).replace(/\.json$/u, '.house'));
+}
+
+function earlierCopyOf(hosted: Hosted, handle: string, name: string): string {
+  return join(hosted.workspace, 'conversations', handle, name);
+}
+
+function claudeSessions(hosted: Hosted, cwd: string): string {
+  return join(accountOf(hosted.home), '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+}
+
+function grokSessions(hosted: Hosted, cwd: string): string {
+  return join(accountOf(hosted.home), '.grok', 'sessions', encodeURIComponent(cwd));
+}
+
+async function laidOutEarlier(hosted: Hosted, room: Room, index: number, name: string, place: (held: Record<string, unknown>) => Record<string, unknown> | null): Promise<string> {
+  const [from, to] = [copyOf(hosted, room.handle, name), earlierCopyOf(hosted, room.handle, name)];
+  await mkdir(dirname(to), { recursive: true });
+  await rename(from, to);
+  await rm(dirname(from), { recursive: true });
+  await rename(copyRecordOf(hosted, index, room).replace(/\.json$/u, '.house'), join(to, '.house'));
+  const copy = JSON.parse(await readFile(copyRecordOf(hosted, index, room), 'utf8')) as Record<string, unknown>;
+  await writeFile(copyRecordOf(hosted, index, room), JSON.stringify({ ...copy, repository: to }));
+  const earlier = place({ ...((await placeRecord(hosted, index)) as Record<string, unknown>), copy: { room: room.ref, path: to }, session: to });
+  if (earlier === null) await rm(placeOf(hosted, index));
+  else await writeFile(placeOf(hosted, index), JSON.stringify(earlier));
+  return to;
 }
 
 async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
@@ -209,7 +236,7 @@ async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): P
   return { hosted, rooms, notes };
 }
 
-it("makes a conversation's copy from House's state linking each attachment the Room's folder holds unchanged, numbers a second copy of one name, keeps its path through renames and makes it again where a person deleted it", async () => {
+it("makes a conversation's copy at copies/<name>/<handle> from House's state linking each attachment the Room's folder holds unchanged, keeping its manifest in Kit home, numbers a second copy of one name, keeps its path through renames, makes it again where a person deleted it and makes nothing under conversations/", async () => {
   const hosted = await hostKit([{}, { kind: 'claude-agent-acp' }]);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -227,21 +254,21 @@ it("makes a conversation's copy from House's state linking each attachment the R
   const session = await opened(hosted, notes, 'Plan: Q3 / Q4.');
 
   expect(await cwdOf(hosted, 'session/new', 0)).toBe(copy);
-  expect(await held(copy)).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'kept.jpg']);
+  expect(await held(copy)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'kept.jpg']);
   expect(await readFile(join(copy, 'a.md'), 'utf8')).toBe('one\n');
   expect(await readFile(join(copy, 'kept.jpg'), 'utf8')).toBe('kept bytes');
   const folders = await inode(join(notes.repository, 'kept.jpg'));
   expect(await inode(join(copy, 'kept.jpg'))).toEqual(folders);
   expect(await readFile(join(copy, 'AGENTS.md'), 'utf8')).toBe(INSTRUCTIONS);
   expect(await readFile(join(copy, 'CLAUDE.md'), 'utf8')).toBe(IMPORTED);
-  const manifest = JSON.parse(await readFile(join(copy, '.house'), 'utf8')) as { kit: string[]; files: Record<string, { skipped?: true }> };
+  const manifest = (await manifestAt(hosted, copy)) as { kit: string[]; files: Record<string, { skipped?: true }> };
   expect(manifest.kit).toEqual(['AGENTS.md', 'CLAUDE.md']);
   expect(Object.keys(manifest.files).sort()).toEqual(['a.md', 'changed.jpg', 'kept.jpg', 'unbrought.jpg']);
   expect([manifest.files['kept.jpg']!.skipped, manifest.files['changed.jpg']!.skipped, manifest.files['unbrought.jpg']!.skipped]).toEqual([undefined, true, true]);
   expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('changed here\n');
 
   await opened(hosted, notes, 'Plan: Q3 / Q4.', 'conversation-2', 'agent-2');
-  expect(await cwdOf(hosted, 'session/new', 1)).toBe(`${copy} 2`);
+  expect(await cwdOf(hosted, 'session/new', 1)).toBe(copyOf(hosted, 'notebook', 'Plan- Q3 - Q4- 2'));
 
   notes.rehandle('notes-2');
   await opened(hosted, notes, 'Renamed');
@@ -253,10 +280,11 @@ it("makes a conversation's copy from House's state linking each attachment the R
   said(hosted, '@say again', { provider_session_id: session });
 
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(copy);
-  expect(await held(copy)).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'kept.jpg']);
+  expect(await held(copy)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'kept.jpg']);
   expect(await inode(join(copy, 'kept.jpg'))).toEqual(folders);
   expect(await readFile(join(copy, 'a.md'), 'utf8')).toBe('one\n');
-  expect(await held(join(hosted.workspace, 'conversations'))).toEqual(['notebook']);
+  expect(await held(join(hosted.workspace, 'copies'))).toEqual(['Plan- Q3 - Q4-', 'Plan- Q3 - Q4- 2']);
+  await absent(join(hosted.workspace, 'conversations'));
 });
 
 it("makes the copy of a conversation its owner renamed before its first session at the conversation's own name, which its open carries, and opens its Claude Code session with that name", async () => {
@@ -265,7 +293,7 @@ it("makes the copy of a conversation its owner renamed before its first session 
   await opened(hosted, notes, 'studio-3');
 
   expect(await cwdOf(hosted, 'session/new', 0)).toBe(copyOf(hosted, 'notebook', 'studio-3'));
-  expect(await held(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['studio-3']);
+  expect(await held(join(hosted.workspace, 'copies', 'studio-3'))).toEqual(['notebook']);
   expect((await logged(hosted, 'session/new'))[0]!.params).toMatchObject({ _meta: { claudeCode: { options: { extraArgs: { name: 'studio-3' } } } } });
 });
 
@@ -366,12 +394,12 @@ it("takes a change of the Environment's rights in the copy's Room at House's not
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
   await settle();
-  expect((await entriesOf(copy))['a.md']!.read_only).toBeUndefined();
+  expect((await entriesOf(hosted, copy))['a.md']!.read_only).toBeUndefined();
 
   notes.write = [];
   noticed(hosted, notes);
 
-  await until(async () => ((await entriesOf(copy))['a.md']!.read_only === true ? true : undefined));
+  await until(async () => ((await entriesOf(hosted, copy))['a.md']!.read_only === true ? true : undefined));
   await until(async () => ((await manifestOf(notes)).files['a.md']!.read_only === true ? true : undefined));
   await settle();
   const asked = roomAsks(hosted);
@@ -484,7 +512,7 @@ it("brings back the whole text House merged where its update answer cuts that te
   const [saved] = await edited(rooms, 1);
   const merged = notes.revision('a.md');
   const files = await until(async () => {
-    const { files } = (await manifestAt(copy)) as { files: Record<string, { revision: string }> };
+    const { files } = (await manifestAt(hosted, copy)) as { files: Record<string, { revision: string }> };
     return files['a.md']!.revision === merged ? files : undefined;
   });
 
@@ -668,31 +696,32 @@ it("runs a conversation in a Room held at the Open level in a copy holding the t
 
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
-  expect(await manifestAt(copy)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
+  expect(await manifestAt(hosted, copy)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
   rooms.answered = [];
   rooms.open = [];
   noticed(hosted, notes);
   said(hosted, '@say unreached');
   await turned(hosted, 2);
 
-  await until(async () => (await held(copy)).length === 3 && !('kit' in (await manifestAt(copy))));
-  expect(await held(copy)).toEqual(['.house', 'a.md', 'plan.md']);
-  expect(await manifestAt(copy)).not.toHaveProperty('kit');
+  await until(async () => (await held(copy)).length === 2 && !('kit' in (await manifestAt(hosted, copy))));
+  expect(await held(copy)).toEqual(['a.md', 'plan.md']);
+  expect(await manifestAt(hosted, copy)).not.toHaveProperty('kit');
   await rooms.download([]);
   expect(await held(copyOf(hosted, 'garden', 'Beds'))).toEqual([]);
 });
 
-it('moves the conversations folder with the workspace and its records, so the next turn runs in the copy at its new path, and refuses a root holding a conversations folder', async () => {
+it('moves the copies folder with the workspace and its records, keeping each manifest in Kit home, so the next turn runs in the copy at its new path, and refuses a root holding a copies folder', async () => {
   const { hosted, notes } = await staged();
   const session = await opened(hosted, notes, 'Plan');
   said(hosted, '@say first');
   await turned(hosted, 1);
+  const manifest = await manifestAt(hosted, copyOf(hosted, 'notebook', 'Plan'));
   const taken = join(await temporaryDirectory(), 'taken');
-  await mkdir(join(taken, 'conversations'), { recursive: true });
+  await mkdir(join(taken, 'copies'), { recursive: true });
   const refusal = 'settings-refused';
   hosted.call({ input_id: refusal, conversation_id: null, agent_id: null, provider_session_id: null, kind: 'settings', workspace: taken });
-  expect(await hosted.result(refusal)).toEqual({ refused: `${taken} already holds ${join(taken, 'conversations')}` });
-  expect(await held(taken)).toEqual(['conversations']);
+  expect(await hosted.result(refusal)).toEqual({ refused: `${taken} already holds ${join(taken, 'copies')}` });
+  expect(await held(taken)).toEqual(['copies']);
   const workspace = join(await temporaryDirectory(), 'workspace');
   onTestFinished(() => rm(workspace, { recursive: true, force: true }));
 
@@ -701,11 +730,13 @@ it('moves the conversations folder with the workspace and its records, so the ne
   await hosted.restart();
   said(hosted, '@say moved', { provider_session_id: session });
 
-  const moved = join(workspace, 'conversations', 'notebook', 'Plan');
+  const moved = join(workspace, 'copies', 'Plan', 'notebook');
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(moved);
   expect((await stat(moved)).isDirectory()).toBe(true);
-  await absent(join(hosted.workspace, 'conversations'));
+  await absent(join(hosted.workspace, 'copies'));
   expect(await readFile(join(moved, 'plan.md'), 'utf8')).toBe('Plant beans\n');
+  expect(await manifestAt(hosted, moved)).toEqual(manifest);
+  expect(await held(moved)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
   await turned(hosted, 2);
 });
 
@@ -722,7 +753,7 @@ it("removes on a deletion's kill a copy whose every file matches its manifest an
   const kept = await Promise.all([2, 3, 4, 5].map((index) => contents(copy(index))));
 
   expect(await killed(hosted, 1)).toEqual({});
-  expect(await held(copy(1))).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  expect(await held(copy(1))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
 
   expect(await killed(hosted, 1, true)).toEqual({});
   await absent(copy(1));
@@ -800,6 +831,87 @@ it("keeps at its first start the copy its session opened in of a conversation's 
   expect(hosted.kit.stderr()).not.toContain(working);
 });
 
+it("moves at its first start on this release each manifest its records name into Kit home and each living conversation's copy, a Run's included, followed or not, from conversations/<handle>/<name> to copies/<name>/<handle> with the sessions its CLIs keep for it, leaves a deleted conversation's kept copy and one whose target is taken where they are, naming the taken one in its log, resumes the moved conversation in its new copy and does nothing at the next start", async () => {
+  const { hosted, rooms, notes } = await staged([{}, {}, {}, {}]);
+  const sessions: string[] = [];
+  for (const [index, name] of [[1, 'Plan'], [2, 'imp-1'], [3, 'Gone'], [4, 'Taken']] as const) sessions.push(await opened(hosted, notes, name, `conversation-${index}`, `agent-${index}`));
+  said(hosted, '@say first');
+  await turned(hosted, 1);
+  const [plan, imp, gone, taken] = ['Plan', 'imp-1', 'Gone', 'Taken'].map((name) => copyOf(hosted, 'notebook', name)) as [string, string, string, string];
+  const manifests = new Map<string, string>();
+  for (const copy of [plan, imp, gone, taken]) manifests.set(copy, JSON.stringify(await manifestAt(hosted, copy)));
+  const roomManifest = JSON.stringify(await manifestOf(notes));
+  const earlier = { plan: earlierCopyOf(hosted, 'notebook', 'Plan'), gone: earlierCopyOf(hosted, 'notebook', 'Gone'), taken: earlierCopyOf(hosted, 'notebook', 'Taken') };
+  const stray = join(taken, 'stray.md');
+
+  await hosted.restart(async () => {
+    await laidOutEarlier(hosted, notes, 1, 'Plan', (place) => place);
+    await laidOutEarlier(hosted, notes, 2, 'imp-1', (place) => ({ ...place, run: { copy: 'new' } }));
+    await laidOutEarlier(hosted, notes, 3, 'Gone', () => null);
+    await laidOutEarlier(hosted, notes, 4, 'Taken', (place) => place);
+    await rename(join(hosted.home, 'local-copies', 'rooms', `${notes.ref}.house`), join(notes.repository, '.house'));
+    await mkdir(taken, { recursive: true });
+    await writeFile(stray, 'stray\n');
+    await mkdir(claudeSessions(hosted, earlier.plan), { recursive: true });
+    await writeFile(join(claudeSessions(hosted, earlier.plan), `${sessions[0]}.jsonl`), 'transcript\n');
+    await mkdir(join(grokSessions(hosted, earlier.plan), sessions[0]!), { recursive: true });
+    await writeFile(join(grokSessions(hosted, earlier.plan), sessions[0]!, 'chat_history.jsonl'), 'history\n');
+  });
+
+  for (const copy of [plan, imp]) {
+    expect(await held(copy)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+    expect(JSON.stringify(await manifestAt(hosted, copy))).toBe(manifests.get(copy));
+  }
+  expect(await placeRecord(hosted, 1)).toMatchObject({ copy: { room: notes.ref, path: plan }, session: plan });
+  expect(await placeRecord(hosted, 2)).toMatchObject({ copy: { room: notes.ref, path: imp }, session: imp, run: { copy: 'new' } });
+  expect(await repositoryOf(hosted, 3, notes)).toBe(earlier.gone);
+  expect(await held(earlier.gone)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  expect(JSON.stringify(await manifestAt(hosted, earlier.gone))).toBe(manifests.get(gone));
+  expect(await placeRecord(hosted, 4)).toMatchObject({ copy: { room: notes.ref, path: earlier.taken }, session: earlier.taken });
+  expect(await held(earlier.taken)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  expect(JSON.stringify(await manifestAt(hosted, earlier.taken))).toBe(manifests.get(taken));
+  expect(await readFile(stray, 'utf8')).toBe('stray\n');
+  expect(hosted.kit.stderr()).toContain(`kit: ${earlier.taken}: left where it is, since ${taken} already holds a folder\n`);
+  expect(await held(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['Gone', 'Taken']);
+  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  expect(JSON.stringify(await manifestOf(notes))).toBe(roomManifest);
+  expect(await readFile(join(claudeSessions(hosted, plan), `${sessions[0]}.jsonl`), 'utf8')).toBe('transcript\n');
+  expect(await readFile(join(grokSessions(hosted, plan), sessions[0]!, 'chat_history.jsonl'), 'utf8')).toBe('history\n');
+  await absent(claudeSessions(hosted, earlier.plan));
+  await absent(grokSessions(hosted, earlier.plan));
+  await absent(join(hosted.home, 'copy-move.json'));
+  const records = async () => Promise.all([1, 2, 4].map(async (index) => (await stat(placeOf(hosted, index))).mtimeMs));
+  const written = await records();
+
+  await hosted.restart();
+
+  expect(await records()).toEqual(written);
+  expect(await held(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['Gone', 'Taken']);
+  expect(await held(plan)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  told(hosted, 1, '@say again', { provider_session_id: sessions[0] });
+  expect(await cwdOf(hosted, 'session/resume', 0)).toBe(plan);
+  await turned(hosted, 2);
+  expect(rooms.edits()).toEqual([]);
+});
+
+it("removes conversations/ once the step leaves nothing in it, and finds the moved copy by its folder for house upload and house download with no file in it", async () => {
+  const { hosted, notes } = await staged();
+  await opened(hosted, notes, 'Plan');
+  const plan = copyOf(hosted, 'notebook', 'Plan');
+
+  await hosted.restart(async () => {
+    await laidOutEarlier(hosted, notes, 1, 'Plan', (place) => place);
+  });
+
+  await absent(join(hosted.workspace, 'conversations'));
+  expect(await held(plan)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  notes.put('a.md', 'one\ntwo\nthree, from House\n');
+  expect(await house(hosted, plan, 'download')).toMatchObject({ status: 0, stdout: 'rooms/notebook: 1 file updated from House\n' });
+  await writeFile(join(plan, 'b.md'), 'mine\n');
+  expect(await house(hosted, plan, 'upload')).toMatchObject({ status: 0, stderr: '' });
+  await until(() => (notes.files.get('b.md')?.content === 'mine\n' ? true : undefined));
+});
+
 it("makes the copy of the Room an open names where the conversation's record holds another Room's, as one House moved before it stopped moving conversations does, removing that copy where nothing is left to upload and leaving one holding work where it is, naming it in its log", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}]);
   const garden = rooms.room('garden');
@@ -826,7 +938,7 @@ it("makes the copy of the Room an open names where the conversation's record hol
   expect(hosted.kit.stderr()).not.toContain(copy(1));
 });
 
-it("removes a clean copy idle for 24 hours at the next turn's end, even one ending while another turn runs, and nothing while nothing happens, keeps one used within them and one holding a changed file House refused, a conflicted file or a pending batch however long idle, notifying nobody, then makes the removed copy again at its path for the next turn, which resumes its session there, while a new conversation of its name takes another path", async () => {
+it("removes a clean copy idle for 24 hours once it makes a new copy and not at a turn's end or at going idle, keeps one used within them and one holding a changed file House refused, a conflicted file or a pending batch however long idle, notifying nobody, then makes the removed copy again at its path for the next turn, which resumes its session there, while a new conversation of its name takes another path", async () => {
   const clock = await clocked();
   const { hosted, rooms, notes } = await staged([{}, {}, {}, {}, {}, {}, {}], clock.hosting);
   const sessions: string[] = [];
@@ -841,81 +953,59 @@ it("removes a clean copy idle for 24 hours at the next turn's end, even one endi
   await pending(hosted, rooms, 4);
   await conflicted(hosted, rooms, 5, 6);
   for (const index of [1, 2, 3, 4, 5, 6]) expect(await killed(hosted, index)).toEqual({});
-
-  await clock.shift(20 * HOUR);
-  const turns = ended(hosted).length;
-  told(hosted, 2, '@say later', { provider_session_id: sessions[1] });
-  expect(await hosted.result(lastCall())).toEqual({});
-  await turned(hosted, turns + 1);
-  expect(await killed(hosted, 2)).toEqual({});
-  await settle();
-  expect(await held(copy(1))).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
-  const results = hosted.results.length;
   for (const index of [3, 4, 5]) await house(hosted, copy(index), 'download');
   const kept = await Promise.all([3, 4, 5].map((index) => contents(copy(index))));
+  const results = hosted.results.length;
 
   await clock.shift(25 * HOUR);
-  await new Promise((resolve) => setTimeout(resolve, 2000));
-  expect(await held(copy(1))).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
-
-  const before = ended(hosted).length;
-  const prompts = (await logged(hosted, 'session/prompt')).length;
-  told(hosted, 2, '@gate held', { provider_session_id: sessions[1] });
-  await prompt(hosted, prompts);
-  expect(await held(copy(1))).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  const turns = ended(hosted).length;
+  told(hosted, 2, '@say later', { provider_session_id: sessions[1] });
+  await turned(hosted, turns + 1);
+  expect(await killed(hosted, 2)).toEqual({});
   told(hosted, 6, '@say again', { provider_session_id: sessions[5] });
-  await turned(hosted, before + 1);
-  await until(async () => !existsSync(copy(1)));
-  expect(ended(hosted)).toHaveLength(before + 1);
-  await writeFile(join(hosted.home, 'held'), '');
-  await turned(hosted, before + 2);
-  await settle();
-
-  expect(await held(copy(2))).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
-  for (const [at, index] of [3, 4, 5].entries()) expect(await contents(copy(index))).toEqual(kept[at]);
-  expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toEqual([]);
+  await turned(hosted, turns + 2);
+  expect(await killed(hosted, 6)).toEqual({});
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(await held(copy(1))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
 
   await opened(hosted, notes, 'Plan 1', 'conversation-7', 'agent-7');
-  expect(await cwdOf(hosted, 'session/new', 6)).toBe(`${copy(1)} 2`);
+
+  expect(await cwdOf(hosted, 'session/new', 6)).toBe(copyOf(hosted, 'notebook', 'Plan 1 2'));
+  await until(async () => !existsSync(copy(1)));
+  await absent(join(hosted.workspace, 'copies', 'Plan 1'));
+  expect(await held(copy(2))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  for (const [at, index] of [3, 4, 5].entries()) expect(await contents(copy(index))).toEqual(kept[at]);
+  expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toEqual([]);
   told(hosted, 1, '@say again', { provider_session_id: sessions[0] });
 
-  expect(await cwdOf(hosted, 'session/resume', 3)).toBe(copy(1));
-  expect(await held(copy(1))).toEqual(['.house', 'AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
+  expect(await cwdOf(hosted, 'session/resume', 2)).toBe(copy(1));
+  expect(await held(copy(1))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
   expect(await readFile(join(copy(1), 'plan.md'), 'utf8')).toBe('Plant peas\n');
 });
 
-it("removes an idle copy at the Kit's start, reporting a Sandbox idle only once that removal has ended, and nothing while the idle report stands and nothing happens", async () => {
+it('looks for no copy to remove at its start, reporting a Sandbox idle with a clean copy idle for 24 hours still in place, and removes that copy once it makes a new one', async () => {
   const clock = await clocked();
-  const { hosted, rooms, notes } = await staged([{}], { ...clock.hosting, environment: { ...clock.hosting.environment, HOUSE_KIT_SANDBOX: '1' } });
-  for (let index = 0; index < 400; index++) notes.put(`notes/${index}.md`, `note ${index}\n`);
-  await rooms.download([notes]);
+  const { hosted, notes } = await staged([{}, {}], { ...clock.hosting, environment: { ...clock.hosting.environment, HOUSE_KIT_SANDBOX: '1' } });
   await opened(hosted, notes, 'Plan');
   const copy = copyOf(hosted, 'notebook', 'Plan');
   said(hosted, '@say first');
   await turned(hosted, 1);
-  const idled = hosted.idles.length;
   expect(await killed(hosted, 1)).toEqual({});
-  await until(() => hosted.idles.length > idled);
 
   await clock.shift(25 * HOUR);
-  await new Promise((resolve) => setTimeout(resolve, 2000));
-  expect(existsSync(join(copy, 'notes', '399.md'))).toBe(true);
-
-  const seen: boolean[] = [];
-  hosted.house.route('POST', '/kit/kits/report-idle', (request) => {
-    seen.push(existsSync(copy));
-    hosted.idles.push(request);
-    return { body: {} };
-  });
   await hosted.restart();
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(await held(copy)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
 
-  expect(seen[0]).toBe(false);
+  await opened(hosted, notes, 'Other', 'conversation-2', 'agent-2');
+
+  await until(async () => !existsSync(copy));
 });
 
-it('removes an idle copy once the Kit goes idle after a call, and runs the next turn of a conversation whose Kit ended halfway through that removal in a whole copy made again from House, whose save deletes nothing', async () => {
+it('runs the next turn of a conversation whose Kit ended halfway through removing its idle copy, which making a new copy began, in a whole copy made again from House, whose save deletes nothing', async () => {
   const clock = await clocked();
   const halted = join(await temporaryDirectory(), 'halted-removal');
-  const { hosted, rooms, notes } = await staged([{}], { environment: { ...clock.hosting.environment, KIT_HALTED_REMOVAL: halted }, node: [...MOVED_CLOCK, ...HALTED_REMOVAL] });
+  const { hosted, rooms, notes } = await staged([{}, {}], { environment: { ...clock.hosting.environment, KIT_HALTED_REMOVAL: halted }, node: [...MOVED_CLOCK, ...HALTED_REMOVAL] });
   const session = await opened(hosted, notes, 'Plan');
   const copy = copyOf(hosted, 'notebook', 'Plan');
   said(hosted, '@say first');
@@ -924,7 +1014,7 @@ it('removes an idle copy once the Kit goes idle after a call, and runs the next 
   await writeFile(halted, join(copy, 'a.md'));
 
   await clock.shift(25 * HOUR);
-  hosted.call({ kind: 'kill', conversation_id: 'conversation-1', agent_id: 'agent-1' });
+  hosted.call({ kind: 'open', conversation_id: 'conversation-2', agent_id: 'agent-2', room_ref: notes.ref, name: 'Other' });
   await hosted.kit.exited;
   await absent(join(copy, 'a.md'));
   expect(await readFile(join(copy, 'plan.md'), 'utf8')).toBe('Plant beans\n');
@@ -961,11 +1051,11 @@ it("links into a conversation's copy at its making an attachment only another co
   await opened(hosted, notes, 'Second', 'conversation-2', 'agent-2');
 
   const second = copyOf(hosted, 'notebook', 'Second');
-  expect(await held(second)).toEqual(['.house', 'a.md', 'elsewhere.jpg', 'kept.jpg']);
+  expect(await held(second)).toEqual(['a.md', 'elsewhere.jpg', 'kept.jpg']);
   expect(await inode(join(second, 'kept.jpg'))).toEqual(await inode(join(notes.repository, 'kept.jpg')));
   expect(await inode(join(second, 'elsewhere.jpg'))).toEqual(await inode(join(first, 'elsewhere.jpg')));
   expect(await readFile(join(second, 'elsewhere.jpg'), 'utf8')).toBe('elsewhere bytes');
-  const files = await entriesOf(second);
+  const files = await entriesOf(hosted, second);
   expect([files['kept.jpg']!.skipped, files['elsewhere.jpg']!.skipped]).toEqual([undefined, undefined]);
   for (const path of ['changed.jpg', 'older.jpg', 'unbrought.jpg']) {
     expect(files[path]).toEqual({ revision: notes.revision(path), sha256: digest(notes.binaries.get(path)!.bytes), bytes: notes.binaries.get(path)!.bytes.length, skipped: true });
@@ -984,19 +1074,19 @@ it('leaves an attachment its manifest entry, copying nothing in its place, where
 
   await opened(hosted, notes, 'Plan');
 
-  expect(await held(copy)).toEqual(['.house', 'a.md']);
-  expect((await entriesOf(copy))['photo.jpg']).toMatchObject({ skipped: true });
+  expect(await held(copy)).toEqual(['a.md']);
+  expect((await entriesOf(hosted, copy))['photo.jpg']).toMatchObject({ skipped: true });
   const fetched = fetchedBytes(hosted);
   expect(await house(hosted, copy, 'download', '--with-attachments')).toMatchObject({ status: 0, stdout: `${notes.root}: 1 file updated from House\n` });
   expect(await readFile(join(copy, 'photo.jpg'), 'utf8')).toBe('photo bytes');
   expect(await inode(join(copy, 'photo.jpg'))).not.toEqual(await inode(join(notes.repository, 'photo.jpg')));
   expect(fetchedBytes(hosted)).toBe(fetched + 1);
-  expect((await entriesOf(copy))['photo.jpg']).not.toHaveProperty('skipped');
+  expect((await entriesOf(hosted, copy))['photo.jpg']).not.toHaveProperty('skipped');
 });
 
-it("removes an idle copy holding only linked attachments and manifest entries as one with nothing left to upload, and leaves the Room's folder's file and every other copy's link whole", async () => {
+it("removes an idle copy holding only linked attachments and manifest entries as one with nothing left to upload once it makes a new copy, and leaves the Room's folder's file and every other copy's link whole", async () => {
   const clock = await clocked();
-  const hosted = await hostKit([{}, {}], clock.hosting);
+  const hosted = await hostKit([{}, {}, {}], clock.hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
@@ -1010,20 +1100,19 @@ it("removes an idle copy holding only linked attachments and manifest entries as
   const results = hosted.results.length;
 
   await clock.shift(25 * HOUR);
-  told(hosted, 2, '@say later');
-  await turned(hosted, 1);
+  await opened(hosted, notes, 'Plan 3', 'conversation-3', 'agent-3');
   await until(async () => !existsSync(copy(1)));
 
   expect(await readFile(join(notes.repository, 'photo.jpg'), 'utf8')).toBe('photo bytes');
   expect(await readFile(join(copy(2), 'photo.jpg'), 'utf8')).toBe('photo bytes');
   expect(await inode(join(copy(2), 'photo.jpg'))).toEqual(await inode(join(notes.repository, 'photo.jpg')));
-  expect((await stat(join(notes.repository, 'photo.jpg'))).nlink).toBe(2);
+  expect((await stat(join(notes.repository, 'photo.jpg'))).nlink).toBe(3);
   expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toEqual([]);
 });
 
-it("removes a copy whose linked attachment another folder wrote in place and uploaded, on its conversation's deletion and when idle, after its download and notifying nobody, and keeps one holding a change of its own", async () => {
+it("removes a copy whose linked attachment another folder wrote in place and uploaded, on its conversation's deletion and when idle at the making of a new copy, after its download and notifying nobody, and keeps one holding a change of its own", async () => {
   const clock = await clocked();
-  const hosted = await hostKit([{}, {}, {}], clock.hosting);
+  const hosted = await hostKit([{}, {}, {}, {}], clock.hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
@@ -1044,7 +1133,7 @@ it("removes a copy whose linked attachment another folder wrote in place and upl
   expect(await readFile(join(copy(3), 'photo.jpg'), 'utf8')).toBe('own bytes');
   expect(await killed(hosted, 2)).toEqual({});
   await clock.shift(25 * HOUR);
-  await hosted.restart();
+  await opened(hosted, notes, 'Plan 4', 'conversation-4', 'agent-4');
   await until(async () => !existsSync(copy(2)));
 
   expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toHaveLength(1);
@@ -1088,7 +1177,7 @@ it("keeps House's bytes in every other folder when a copy replaces a linked atta
   expect(existsSync(join(notes.repository, 'removed.jpg'))).toBe(false);
   expect(await readFile(join(notes.repository, 'replaced.jpg'), 'utf8')).toBe('replaced here');
   for (const name of ['brought', 'moved', 'removed', 'replaced']) expect(await readFile(join(copy, `${name}.jpg`), 'utf8')).toBe(`${name} bytes`);
-  expect((await entriesOf(copy))['brought.jpg']).toEqual({ revision: revisions.brought, sha256: digest('brought bytes'), bytes: 13 });
+  expect((await entriesOf(hosted, copy))['brought.jpg']).toEqual({ revision: revisions.brought, sha256: digest('brought bytes'), bytes: 13 });
 });
 
 it("brings a held attachment another writer changed down at its new revision, linked from a folder holding it and otherwise downloaded through info's link and checked, whatever its size, records that revision and names it in the answer, removes no file, keeps one changed here, does the same with a read-only one whatever its file holds, and leaves one the copy does not hold on House", async () => {
@@ -1156,7 +1245,7 @@ it("with --with-attachments links what a folder holds unchanged and downloads th
   notes.upload('extra.jpg', bytes('extra bytes'));
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
-  expect(await held(copy)).toEqual(['.house', 'a.md', 'big.bin', 'small.jpg']);
+  expect(await held(copy)).toEqual(['a.md', 'big.bin', 'small.jpg']);
   notes.upload('small.jpg', bytes('small, from House'));
   notes.upload('big.bin', Buffer.alloc(MEGABYTE_AND_ONE, 2));
   notes.upload('huge.bin', Buffer.alloc(MEGABYTE_AND_ONE, 3));
@@ -1170,30 +1259,30 @@ it("with --with-attachments links what a folder holds unchanged and downloads th
     stderr: '',
   });
 
-  expect(await held(copy)).toEqual(['.house', 'a.md', 'big.bin', 'extra.jpg', 'far.jpg', 'small.jpg']);
+  expect(await held(copy)).toEqual(['a.md', 'big.bin', 'extra.jpg', 'far.jpg', 'small.jpg']);
   expect(await inode(join(copy, 'small.jpg'))).toEqual(await inode(join(notes.repository, 'small.jpg')));
   expect(await inode(join(copy, 'extra.jpg'))).toEqual(await inode(join(notes.repository, 'extra.jpg')));
   expect(await inode(join(copy, 'big.bin'))).toEqual(await inode(join(notes.repository, 'big.bin')));
   expect(await readFile(join(copy, 'far.jpg'), 'utf8')).toBe('far bytes');
   expect(fetchedBytes(hosted)).toBe(fetched + 1);
-  expect((await entriesOf(copy))['big.bin']).toEqual({ revision: notes.revision('big.bin'), sha256: digest(Buffer.alloc(MEGABYTE_AND_ONE, 2)), bytes: MEGABYTE_AND_ONE });
-  expect((await entriesOf(copy))['huge.bin']).toEqual({ revision: notes.revision('huge.bin'), sha256: digest(Buffer.alloc(MEGABYTE_AND_ONE, 3)), bytes: MEGABYTE_AND_ONE, skipped: true });
+  expect((await entriesOf(hosted, copy))['big.bin']).toEqual({ revision: notes.revision('big.bin'), sha256: digest(Buffer.alloc(MEGABYTE_AND_ONE, 2)), bytes: MEGABYTE_AND_ONE });
+  expect((await entriesOf(hosted, copy))['huge.bin']).toEqual({ revision: notes.revision('huge.bin'), sha256: digest(Buffer.alloc(MEGABYTE_AND_ONE, 3)), bytes: MEGABYTE_AND_ONE, skipped: true });
 
   const wanted = { path: 'rooms/notebook/huge.bin', file: join(copy, 'huge.bin') };
   expect(await house(hosted, copy, 'download', JSON.stringify(wanted))).toMatchObject({ status: 0 });
   expect(await house(hosted, copy, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-  expect((await entriesOf(copy))['huge.bin']).not.toHaveProperty('skipped');
+  expect((await entriesOf(hosted, copy))['huge.bin']).not.toHaveProperty('skipped');
   const sent = notes.batches.length;
   expect(await house(hosted, copy, 'upload')).toMatchObject({ status: 0, stdout: `Nothing to upload: ${notes.root} matches House.\n` });
   expect(notes.batches).toHaveLength(sent);
 
   notes.upload('capture/shot.jpg', bytes('shot bytes'));
   expect(await house(hosted, copy, 'download')).toMatchObject({ status: 0 });
-  expect((await entriesOf(copy))['capture/shot.jpg']).toMatchObject({ read_only: true, skipped: true });
+  expect((await entriesOf(hosted, copy))['capture/shot.jpg']).toMatchObject({ read_only: true, skipped: true });
   const shot = { path: 'rooms/notebook/capture/shot.jpg', file: join(copy, 'capture/shot.jpg') };
   expect(await house(hosted, copy, 'download', JSON.stringify(shot))).toMatchObject({ status: 0 });
   expect(await house(hosted, copy, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-  expect((await entriesOf(copy))['capture/shot.jpg']).not.toHaveProperty('skipped');
+  expect((await entriesOf(hosted, copy))['capture/shot.jpg']).not.toHaveProperty('skipped');
   notes.upload('capture/shot.jpg', bytes('shot, from House'));
 
   expect(await house(hosted, copy, 'download')).toEqual({
@@ -1203,5 +1292,5 @@ it("with --with-attachments links what a folder holds unchanged and downloads th
   });
 
   expect(await readFile(join(copy, 'capture/shot.jpg'), 'utf8')).toBe('shot, from House');
-  expect((await entriesOf(copy))['capture/shot.jpg']).toEqual({ revision: notes.revision('capture/shot.jpg'), sha256: digest('shot, from House'), bytes: 16, read_only: true });
+  expect((await entriesOf(hosted, copy))['capture/shot.jpg']).toEqual({ revision: notes.revision('capture/shot.jpg'), sha256: digest('shot, from House'), bytes: 16, read_only: true });
 });

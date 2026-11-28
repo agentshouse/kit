@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, type Hosted } from './environment.ts';
 import { temporaryHome } from './kit.ts';
-import { house, MANIFEST, manifestOf, serveRooms, upload, type ManifestEntry, type Room } from './rooms.ts';
+import { house, manifestOf, manifestPath, serveRooms, upload, type ManifestEntry, type Room } from './rooms.ts';
 
 const COLLECTING = fileURLToPath(new URL('./collecting.ts', import.meta.url));
 const FORMER_BUNDLE_BYTES = 512 * 1024 * 1024;
@@ -22,7 +22,7 @@ function record(hosted: Hosted, room: Room): string {
 }
 
 function tracked(room: Room, repository = room.repository): string[] {
-  const { files } = JSON.parse(readFileSync(join(repository, MANIFEST), 'utf8')) as { files: Record<string, ManifestEntry> };
+  const { files } = JSON.parse(readFileSync(manifestPath(room.home, repository), 'utf8')) as { files: Record<string, ManifestEntry> };
   return Object.entries(files)
     .filter(([, entry]) => entry.read_only === undefined && entry.skipped === undefined)
     .map(([path]) => path)

@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, type Hosted } from './environment.ts';
 import { accountOf, runKit, stop, temporaryDirectory } from './kit.ts';
-import { house, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const KIT = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -57,7 +57,7 @@ async function copied(rooms: Rooms): Promise<{ notes: Room; design: Room }> {
   await writeFile(join(notes.repository, 'c.md'), CONFLICTED);
   const manifest = await manifestOf(notes);
   manifest.files['c.md'] = { ...manifest.files['c.md']!, conflicted: true };
-  await writeFile(join(notes.repository, '.house'), `${JSON.stringify(manifest)}\n`);
+  await writeFile(manifestPath(notes.home, notes.repository), `${JSON.stringify(manifest)}\n`);
   await writeFile(join(design.repository, 'draft.md'), 'draft\n');
   return { notes, design };
 }
@@ -110,7 +110,7 @@ it("moves an earlier workspace in Kit home to ~/house at its first start, each c
   expect(JSON.parse(await readFile(recordOf(hosted, notes), 'utf8'))).toMatchObject({ repository: notes.repository });
   expect(JSON.parse(await readFile(recordOf(hosted, design), 'utf8'))).toMatchObject({ repository: kept });
   expect(await settings(hosted)).toMatchObject({ workspace: hosted.workspace });
-  expect((await readdir(join(hosted.home, 'local-copies', 'rooms'))).sort()).toEqual([`${design.ref}.json`, `${notes.ref}.json`].sort());
+  expect((await readdir(join(hosted.home, 'local-copies', 'rooms'))).sort()).toEqual([`${design.ref}.house`, `${design.ref}.json`, `${notes.ref}.house`, `${notes.ref}.json`].sort());
   await absent(join(hosted.home, 'agents'));
   await absent(join(hosted.home, 'rooms'));
 

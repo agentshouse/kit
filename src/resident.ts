@@ -129,7 +129,7 @@ export async function resident(): Promise<void> {
   const forgotten = await forgetRecordedRelay();
   if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
-  const copies = new LocalCopies(house, launchDirectories, { caller: conversationCaller, changed: () => changed() });
+  const copies = new LocalCopies(house, launchDirectories, { caller: conversationCaller, changed: () => changed(), made: () => idleCopies.look() });
   await copies.load();
   const moved = await moveIntoHouse(copies);
   if (moved !== null) restart(moved);
@@ -191,13 +191,7 @@ export async function resident(): Promise<void> {
   };
   const working = () => !calls.idle() || !conversations.stoppable() || !agents.idle();
   const idle = () => !working() && idleCopies.idle();
-  let worked = false;
   const changed = () => {
-    if (working()) worked = true;
-    else if (worked) {
-      worked = false;
-      idleCopies.look();
-    }
     if (!idle()) {
       reported = false;
     } else if (update.placedRelease() !== null && conversations.idle() && process.env.HOUSE_KIT_SANDBOX !== '1') {
@@ -217,9 +211,8 @@ export async function resident(): Promise<void> {
     waits,
     send: (oneWayCall) => connection?.send(oneWayCall) ?? false,
     changed,
-    turnEnded: (stamped) => idleCopies.look(stamped),
   });
-  const idleCopies = new IdleCopies(copies, (directory) => conversations.runsIn(directory), changed);
+  const idleCopies = new IdleCopies(copies, (directory) => conversations.runsIn(directory), conversations, changed);
   const signIns = new SignIns(house, agents, calls);
   const update = new KitUpdate(calls);
   takeUnservedRelease((release) => logged(update.takeRefused(release)));
@@ -247,7 +240,6 @@ export async function resident(): Promise<void> {
     .catch(report);
   logged(agents.refresh());
   agents.updateClis();
-  idleCopies.look();
   connection = holdConnection({
     opened: () => {
       conversations.opened();

@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { until, type Received } from './double.ts';
 import { hostKit, lastCall, type Hosted, type McpCall } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
-import { digest, fileCalls, house, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { digest, fileCalls, house, manifestAt, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const FAST_TIMEOUTS = fileURLToPath(new URL('./fast-timeouts.ts', import.meta.url));
 
@@ -71,7 +71,7 @@ async function ran(hosted: Hosted, line: string): Promise<Shelled> {
 async function openedIn(hosted: Hosted, room: Room, name: string): Promise<string> {
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: room.ref, name });
   await hosted.result(lastCall());
-  return join(hosted.workspace, 'conversations', room.handle, name);
+  return join(hosted.workspace, 'copies', name, room.handle);
 }
 
 async function copied(setup: (room: Room) => void = () => {}, node?: string[]): Promise<{ hosted: Hosted; rooms: Rooms; room: Room }> {
@@ -151,7 +151,7 @@ it("uploads a document and an attachment under the Kit credential naming the con
     [credential, 'conversation-1'],
   ]);
   expect(await readFile(join(copy, 'photo.jpg'))).toEqual(REDRAWN);
-  expect(JSON.parse(await readFile(join(copy, '.house'), 'utf8')).files['photo.jpg']).toEqual({
+  expect((await manifestAt(hosted.home, copy)).files['photo.jpg']).toEqual({
     revision: room.binaries.get('photo.jpg')!.revision,
     sha256: digest(REDRAWN),
     bytes: REDRAWN.length,
@@ -178,7 +178,7 @@ it("uploads nothing, no delete and no bytes, from a conversation's copy holding 
 
   expect(batches(hosted).at(-1)!.changes).toEqual([part('other.bin', REDRAWN, 'application/octet-stream', kept['other.bin']!.revision)]);
   expect(room.binaries.get('entry.pdf')).toEqual(kept['entry.pdf']);
-  const { files } = JSON.parse(await readFile(join(copy, '.house'), 'utf8')) as { files: Record<string, unknown> };
+  const { files } = await manifestAt(hosted.home, copy);
   expect(files['entry.pdf']).toEqual({ revision: kept['entry.pdf']!.revision, sha256: digest(PDF), bytes: PDF.length });
   expect(await house(hosted, copy, 'upload')).toMatchObject({ stdout: 'Nothing to upload: rooms/notebook matches House.\n' });
 });

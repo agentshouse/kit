@@ -117,6 +117,10 @@ export function conversationsFolder(): string {
   return join(workspaceRoot(), 'conversations');
 }
 
+export function copiesFolder(): string {
+  return join(workspaceRoot(), 'copies');
+}
+
 export function repositoriesFolder(): string {
   return join(workspaceRoot(), 'repositories');
 }
