@@ -816,8 +816,16 @@ export class Conversations {
     let signal = killed;
     const blocks: ContentBlock[] = [];
     try {
-      const bridge = await step(unbridged, unlessAborted(this.bridged(conversation), killed));
-      const read = async (path: string) => audioOf(await step(unbridged, unlessAborted(bridge.tool('info', { path }), signal)));
+      const read = async (path: string): Promise<Address | null> => {
+        const bridging = this.bridged(conversation);
+        const bridge = await step(unbridged, unlessAborted(bridging, signal));
+        try {
+          return audioOf(await unlessAborted(bridge.tool('info', { path }), signal));
+        } catch (error) {
+          if (signal.aborted || conversation.bridge === bridging) throw new NotStarted(unbridged(error), { cause: error });
+          return read(path);
+        }
+      };
       for (const path of paths) {
         let answered = await read(path);
         if (answered === null) continue;
