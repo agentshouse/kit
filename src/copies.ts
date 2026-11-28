@@ -1056,20 +1056,21 @@ export class LocalCopies {
 
   private async oneCopy(conversation: string, { copies, ended, removed, ...held }: EarlierPlace, reckon: Reckoning): Promise<void> {
     const room = Object.keys(copies).find((ref) => copies[ref] === held.session);
-    for (const [other, path] of Object.entries(copies)) {
-      if (other === room) continue;
-      await reckon(conversation, other, path);
-      if (await this.holdsWork(conversation, other, path)) {
-        logged(`${path}: left where it is, since it holds work not uploaded and its conversation no longer works in it`);
-        continue;
-      }
-      await this.forgotten(copyKey(conversation, other));
-      await rm(path, { recursive: true, force: true });
-    }
+    for (const [other, path] of Object.entries(copies)) if (other !== room) await this.leftBehind(conversation, other, path, reckon);
     const copy = room === undefined ? {} : { copy: { room, path: copies[room]! } };
     const last = room === undefined || ended?.[room] === undefined ? {} : { ended: ended[room] };
     const gone = room !== undefined && removed?.includes(room) === true ? { removed: true as const } : {};
     await this.savePlace(conversation, { ...held, ...copy, ...last, ...gone });
+  }
+
+  private async leftBehind(conversation: string, room: string, path: string, reckon: Reckoning): Promise<void> {
+    await reckon(conversation, room, path);
+    if (await this.holdsWork(conversation, room, path)) {
+      logged(`${path}: left where it is, since it holds work not uploaded and its conversation no longer works in it`);
+      return;
+    }
+    await this.forgotten(copyKey(conversation, room));
+    await rm(path, { recursive: true, force: true });
   }
 
   async swept(): Promise<void> {
@@ -1672,10 +1673,16 @@ export class LocalCopies {
       await this.session(conversation, launch, run);
       return place(launch, false);
     }
+    const earlier = this.places.get(conversation)?.copy;
+    if (earlier !== undefined && earlier.room !== reached.room_ref) {
+      const { room, path } = earlier;
+      await this.exclusive(copyKey(conversation, room), () => this.leftBehind(conversation, room, path, this.reckoning()));
+    }
     const directory = await this.exclusive(PLACES, async () => {
       const recorded = this.places.get(conversation) ?? {};
-      const path = recorded.copy?.path ?? (await this.freePath(reached.room_handle, name));
-      await this.savePlace(conversation, { ...recorded, copy: { room: reached.room_ref, path }, session: path, ...(run === undefined ? {} : { run }) });
+      const { copy, ended: _ended, removed: _removed, ...unplaced } = recorded;
+      const [held, path] = copy?.room === reached.room_ref ? [recorded, copy.path] : [unplaced, await this.freePath(reached.room_handle, name)];
+      await this.savePlace(conversation, { ...held, copy: { room: reached.room_ref, path }, session: path, ...(run === undefined ? {} : { run }) });
       return path;
     });
     await this.ensured(conversation, reached.room_ref, directory, caller, () => Promise.resolve(reached));
