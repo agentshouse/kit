@@ -1062,7 +1062,7 @@ export class LocalCopies {
   private readonly places = new Map<string, Placed>();
   private readonly sessions = new Map<string, Session>();
   private readonly making = new Map<string, Promise<string | null>>();
-  private readonly leftUnsaved = new Set<string>();
+  private readonly leftUnsaved = new Map<string, Unsaved[] | null>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Set<string>();
@@ -1119,7 +1119,7 @@ export class LocalCopies {
         if (text === null) continue;
         const copy = JSON.parse(text) as Held;
         this.copies.set(copy.key, 'pending' in copy && copy.pending !== undefined && namesNoRoomPath(copy.pending) ? without(copy) : copy);
-        if (!earlier(copy) && (copy.refused !== undefined || copy.marked !== undefined)) this.leftUnsaved.add(copy.key);
+        if (!earlier(copy) && (copy.refused !== undefined || copy.marked !== undefined)) this.leftUnsaved.set(copy.key, null);
       }
     }
     const earlierPlaces: [string, EarlierPlace][] = [];
@@ -1434,17 +1434,17 @@ export class LocalCopies {
       ? await this.saved(key, BY_HAND, caller)
       : await this.exclusive(key, async () => {
           const answer = await this.uploaded(key, caller, true, null);
-          this.noted(key, answer);
+          await this.noted(key, answer);
           if (this.reportsOutside(key)) await this.reportedOutside(key);
           return answer;
         });
     return { refused, text };
   }
 
-  private noted(key: string, answer: Answered): void {
+  private async noted(key: string, answer: Answered): Promise<void> {
     const copy = this.copies.get(key);
     const left = copy !== undefined && !earlier(copy) && (answer.refused || copy.refused !== undefined || copy.marked !== undefined);
-    if (left) this.leftUnsaved.add(key);
+    if (left) this.leftUnsaved.set(key, await this.unsavedIn(copy));
     else this.leftUnsaved.delete(key);
   }
 
@@ -1619,7 +1619,7 @@ export class LocalCopies {
         const caller = requested ?? (await this.callerOf(key));
         const answer = await this.uploaded(key, caller, how.byHand, named === null ? null : [...named, ...Object.keys((copy as Copy).refused ?? {}), ...((copy as Copy).marked ?? [])]);
         if (answer.refused && !how.byHand) logged(`${copy.repository}: ${answer.text}`);
-        this.noted(key, answer);
+        await this.noted(key, answer);
         this.refusedAt(key, state, answer.read);
         if (this.reportsOutside(key)) await this.reportedOutside(key);
         if (answer.admits !== undefined && answer.admits > Date.now()) state.timer.admitted(answer.admits);
@@ -2358,7 +2358,9 @@ export class LocalCopies {
     for (const { room, key, told } of held) {
       const copy = this.copies.get(key);
       if (copy === undefined || earlier(copy) || (!this.leftUnsaved.has(key) && Object.keys(told).length === 0)) continue;
-      const files = this.leftUnsaved.has(key) ? await this.unsavedIn(copy) : [];
+      const left = this.leftUnsaved.get(key);
+      const files = left === undefined ? [] : (left ?? (await this.unsavedIn(copy)));
+      if (left === null) this.leftUnsaved.set(key, files);
       const reasons = Object.fromEntries(files.map((file) => [file.path, file.refused ?? '']));
       if (isDeepStrictEqual(reasons, told)) continue;
       now.set(room, reasons);
