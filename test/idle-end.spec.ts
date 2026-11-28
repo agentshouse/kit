@@ -206,6 +206,34 @@ it('ends a process no message reached once the window has passed since it starte
   await until(() => !alive(pid));
 });
 
+it('keeps a process for a message whose links the Kit still reads when the window passes, and the message reaches it', async () => {
+  const { hosted, shift } = await staged();
+  hosted.idleEnd(WINDOW_SECONDS);
+  await said(hosted, '@say done');
+  const pid = await processOf(hosted);
+  const release = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  hosted.tools.info = async () => {
+    asked.resolve();
+    await release.promise;
+    return { content: [{ type: 'text', text: 'media_type: text/markdown' }] };
+  };
+
+  hosted.call({ kind: 'message', text: '@say heard\n[plan](rooms/notebook/plan.md)', first: false });
+  const message = lastCall();
+  await asked.promise;
+  await shift(HOUR + MINUTE);
+  await wakes();
+  expect(alive(pid)).toBe(true);
+  release.resolve();
+
+  expect(await hosted.result(message)).toEqual({});
+  await until(() => ended(hosted)[1]);
+  expect(outcome(ended(hosted)[1]!.body)).toEqual({ text: 'heard' });
+  expect(alive(pid)).toBe(true);
+  expect(await sessions(hosted)).toHaveLength(1);
+});
+
 it('ends with the process every process still descending from it and leaves a server its Agent left running', async () => {
   const { hosted, shift } = await staged({ prepare: (home) => writeFile(join(home, 'start-server'), '') });
   hosted.idleEnd(WINDOW_SECONDS);
