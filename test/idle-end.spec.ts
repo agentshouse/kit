@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
@@ -14,7 +14,7 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const WINDOW_SECONDS = 3_600;
-// Five minutes before its end a process is inside its window, and the wait left is one the test-only Kit wakes from early.
+// Five minutes before its end a process is inside its window, and the wait left is one the test-only Kit reads its moved clock during.
 const INSIDE = 5 * MINUTE;
 // A save goes three seconds after the last change, so twenty seconds see it on a loaded runner.
 const SAVED_MS = 20_000;
@@ -41,7 +41,7 @@ async function staged(hosting: Hosting = {}): Promise<Staged> {
   return { hosted, shift: clock.shift };
 }
 
-// A second passes three wakes of an idle end's wait, so a process an idle end would end has ended by then.
+// In a second the test-only Kit reads its moved clock ten times during an idle end's wait, so a process an idle end would end has ended by then.
 async function wakes(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, SECOND));
 }
@@ -97,15 +97,66 @@ it.each([
     expect(alive(pid)).toBe(true);
     expect(runs(hosted)).toEqual([true]);
 
+    expect(hosted.processEnds).toEqual([]);
+
     await shift(HOUR + MINUTE);
     await until(() => !alive(pid));
     await until(() => runs(hosted).at(-1) === false);
+    const conversation = (ended(hosted)[0]!.body as { conversation: string }).conversation;
+    expect((await until(() => hosted.processEnds[0])).body).toEqual({ conversation });
 
     await said(hosted, '@say again');
     expect((await sessions(hosted)).slice(1)).toEqual([expect.objectContaining({ method: 'session/resume', params: expect.objectContaining({ sessionId }) })]);
     expect(outcome(ended(hosted).at(-1)!.body)).toEqual({ text: 'again' });
+    expect(hosted.processEnds).toHaveLength(1);
   },
 );
+
+it('starts no process for the next message before House has answered the report of the end', async () => {
+  const { hosted, shift } = await staged();
+  hosted.idleEnd(WINDOW_SECONDS);
+  await said(hosted, '@say done');
+  const pid = await processOf(hosted);
+  const release = Promise.withResolvers<void>();
+  hosted.processEnded = async () => {
+    await release.promise;
+    return { body: {} };
+  };
+
+  await shift(HOUR + MINUTE);
+  await until(() => hosted.processEnds[0]);
+  expect(alive(pid)).toBe(false);
+  hosted.call({ kind: 'message', text: '@say again', first: false });
+  await wakes();
+  expect(await sessions(hosted)).toHaveLength(1);
+
+  release.resolve();
+
+  await until(() => ended(hosted)[1]);
+  expect(outcome(ended(hosted)[1]!.body)).toEqual({ text: 'again' });
+  expect(await sessions(hosted)).toHaveLength(2);
+});
+
+it('ends a process whose turn ended while its CLI still held a steer it then refused', async () => {
+  const { hosted, shift } = await staged();
+  hosted.idleEnd(WINDOW_SECONDS);
+  hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  const pid = await processOf(hosted);
+  await open(hosted, 'refuse-steering');
+  await open(hosted, 'hold-steering');
+  hosted.call({ kind: 'message', text: '@say steered', first: false, at_once: true });
+  const steer = lastCall();
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === '_session/steering'));
+  await open(hosted, 'go');
+  await until(() => ended(hosted)[0]);
+
+  await rm(join(hosted.home, 'hold-steering'));
+  expect(await hosted.result(steer)).toHaveProperty('refused');
+  await shift(HOUR + MINUTE);
+
+  await until(() => !alive(pid));
+});
 
 it.each<[string, string, (hosted: Hosted) => Promise<void>]>([
   ['running', '@gate go\n@say done', (hosted) => open(hosted, 'go')],
@@ -159,7 +210,7 @@ it('keeps a process with background work past the window and ends it once that w
 it('keeps a process whose background work ended past the window for the turn its CLI then starts to answer that work', async () => {
   const { hosted, shift } = await staged();
   hosted.idleEnd(WINDOW_SECONDS);
-  // The CLI reads idle for a second and a half between its job's end and its turn, five wakes of an idle end's wait.
+  // The CLI reads idle for a second and a half between its job's end and its turn, fifteen reads of the moved clock during an idle end's wait.
   await said(hosted, '@job job-1\n@unprompted 0 @gate go;@jobdone job-1;@hold 1500;@started;@say answered;@ended\n@say started');
   const pid = await processOf(hosted);
   await shift(2 * HOUR);

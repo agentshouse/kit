@@ -105,6 +105,8 @@ export interface Hosted {
   workingDirectory: string;
   results: Received[];
   turns: Received[];
+  processEnds: Received[];
+  processEnded: () => Answer | Promise<Answer>;
   starts: Record<string, unknown>[];
   activity: () => Answer | Promise<Answer>;
   interactions: Received[];
@@ -218,6 +220,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
   house.route('POST', '/kit/local-copies/selection/read', () => ({ body: { local_copy: { rooms: [] } } }));
   let transcribe = hosting.transcribe ?? false;
   const reports: Record<string, unknown>[] = [];
+  const processEnds: Received[] = [];
   house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: kinds, routes: resolved, transcribe } }));
   house.route('POST', '/kit/agents/report', (request) => {
     reports.push(request.body as Record<string, unknown>);
@@ -234,6 +237,10 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
   house.route('POST', '/kit/turns/end', (request) => {
     turns.push(request);
     return { body: {} };
+  });
+  house.route('POST', '/kit/processes/end', (request) => {
+    processEnds.push(request);
+    return hosted.processEnded();
   });
   house.route('POST', '/kit/turns/activity/report', (request) => {
     turns.push(request);
@@ -295,6 +302,8 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     workingDirectory,
     results,
     turns,
+    processEnds,
+    processEnded: () => ({ body: {} }),
     interactions,
     images,
     finishes,

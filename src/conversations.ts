@@ -165,7 +165,7 @@ function unopened(reason: string): (error: unknown) => string {
 
 type Starting = NonNullable<KitOneWayCallOf<'starting'>['step']>;
 
-type TurnAct = 'turns/start' | 'turns/activity/report' | 'turns/end' | 'turns/images/declare' | 'turns/not-saved/report' | 'agent_update.conversation_ask';
+type TurnAct = 'processes/end' | 'turns/start' | 'turns/activity/report' | 'turns/end' | 'turns/images/declare' | 'turns/not-saved/report' | 'agent_update.conversation_ask';
 
 // A start-up step is shown only once it has lasted a second, so a quick start shows none of them.
 const STARTING_SHOWN_AFTER_MS = 1_000;
@@ -524,7 +524,9 @@ export class Conversations {
 
   private async endIfIdle(conversation: Conversation): Promise<void> {
     this.tellActivity(conversation, false);
-    if (this.endable(conversation)) await this.stop(conversation);
+    if (!this.endable(conversation)) return;
+    await this.stop(conversation);
+    await this.deliver(conversation, 'processes/end', { conversation: conversation.id });
   }
 
   stopped(): void {
@@ -699,6 +701,7 @@ export class Conversations {
       conversation.sending = this.steer(conversation, running, waiting);
       await conversation.sending;
       conversation.sending = null;
+      this.timeIdleEnd(conversation);
       return;
     }
     this.ahead(conversation, waiting);
