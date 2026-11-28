@@ -1487,20 +1487,14 @@ export class LocalCopies {
   }
 
   private callerOf(key: string): Promise<Caller> {
-    const conversation = this.livingConversation(key) ?? this.sessionConversation(key, true);
+    const conversation = this.livingConversation(key) ?? this.livingSessionConversation(key);
     return conversation === null ? Promise.resolve(this.owner) : this.saves.caller(conversation);
   }
 
-  private sessionConversation(key: string, living = false): string | null {
-    if (!key.startsWith(SESSIONS)) return null;
-    for (const [, session] of this.sessionsHolding(key)) {
-      const { conversation } = session;
-      if (conversation === undefined) return null;
-      if (!living) return conversation;
-      const place = this.places.get(conversation);
-      return place !== undefined && place.deleted !== true ? conversation : null;
-    }
-    return null;
+  private livingSessionConversation(key: string): string | null {
+    const conversation = key.startsWith(SESSIONS) ? this.sessionsHolding(key)[0]?.[1].conversation : undefined;
+    const place = conversation === undefined ? undefined : this.places.get(conversation);
+    return place !== undefined && place.deleted !== true ? conversation! : null;
   }
 
   private sessionsHolding(key: string): [string, Session, string][] {
