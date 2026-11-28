@@ -627,3 +627,58 @@ it('transcribes the next audio file after an interrupt whose cancel could not re
   expect(await hosted.result(lastCall())).not.toHaveProperty('refused');
   expect(posted(hosted)).toEqual([['conversation-1', lastMessage(), { path: file!.path, text: expect.stringMatching(RUSSIAN) }]]);
 });
+
+it("transcribes a message's audio when the CLI's process ends while the Kit reads the message's link", async () => {
+  const hosted = await transcribing();
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@gate exit\n@exit 0', first: false });
+  await until(() => started(hosted)[0]);
+  const sockets = (await bridgeSockets(hosted)).length;
+  const [file] = attached(hosted, [{ name: 'voice.ogg', media_type: 'audio/ogg', content: fixture('ru.ogg') }]);
+  const read = hosted.tools.info!;
+  let reads = 0;
+  hosted.tools.info = async (args, request) => {
+    if (++reads === 1) {
+      await writeFile(join(hosted.home, 'exit'), '');
+      await until(() => ended(hosted)[0]);
+    }
+    return read(args, request);
+  };
+
+  hosted.call({ kind: 'message', text: linked('listen', [file!]), first: false });
+
+  expect(await hosted.result(lastCall())).not.toHaveProperty('refused');
+  expect(await prompted(hosted, 1)).toEqual([block(linked('listen', [file!])), transcribed(file!.path, RUSSIAN)]);
+  expect(posted(hosted)).toEqual([['conversation-1', lastMessage(), { path: file!.path, text: expect.stringMatching(RUSSIAN) }]]);
+  expect(await bridgeSockets(hosted)).toHaveLength(sockets);
+});
+
+it("transcribes a message's next audio file after the CLI's process ended during the one before", async () => {
+  const hosted = await transcribing();
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@gate exit\n@exit 0', first: false });
+  await until(() => started(hosted)[0]);
+  const sockets = (await bridgeSockets(hosted)).length;
+  const files = attached(hosted, [
+    { name: 'note.ogg', media_type: 'audio/ogg', content: fixture('en.ogg') },
+    { name: 'voice.ogg', media_type: 'audio/ogg', content: fixture('ru.ogg') },
+  ]);
+  hosted.house.route('POST', '/kit/agent_update.transcript_keep', async (request) => {
+    if (hosted.transcripts.push(request) === 1) {
+      await writeFile(join(hosted.home, 'exit'), '');
+      await until(() => ended(hosted)[0]);
+    }
+    return { body: {} };
+  });
+
+  hosted.call({ kind: 'message', text: linked('listen', files), first: false });
+
+  expect(await hosted.result(lastCall())).not.toHaveProperty('refused');
+  expect(await prompted(hosted, 1)).toEqual([
+    block(linked('listen', files)),
+    transcribed(files[0]!.path, ENGLISH),
+    transcribed(files[1]!.path, RUSSIAN),
+  ]);
+  expect(infoCalls(hosted)).toEqual(files.map((file) => ({ path: file.path, long: true })));
+  expect(await bridgeSockets(hosted)).toHaveLength(sockets);
+});
