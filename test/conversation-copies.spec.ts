@@ -170,6 +170,35 @@ async function shows(path: string, text: string): Promise<void> {
   await until(async () => ((await readFile(path, 'utf8').catch(() => null)) === text ? true : undefined));
 }
 
+interface PlaceRecord {
+  copy: { room: string; path: string };
+  session: string;
+  ended: number;
+}
+
+function placeOf(hosted: Hosted, index: number): string {
+  return join(hosted.home, 'local-copies', 'places', `conversation-${index}.json`);
+}
+
+async function placeRecord(hosted: Hosted, index: number): Promise<PlaceRecord> {
+  return JSON.parse(await readFile(placeOf(hosted, index), 'utf8')) as PlaceRecord;
+}
+
+function copyRecordOf(hosted: Hosted, index: number, room: Room): string {
+  return join(hosted.home, 'local-copies', 'conversations', `conversation-${index}.${room.ref}.json`);
+}
+
+async function movedInto(hosted: Hosted, from: number, into: number, room: Room): Promise<void> {
+  const [kept, moved] = [await placeRecord(hosted, into), await placeRecord(hosted, from)];
+  const copies = { [kept.copy.room]: kept.copy.path, [moved.copy.room]: moved.copy.path };
+  const ended = { [kept.copy.room]: kept.ended, [moved.copy.room]: moved.ended };
+  await writeFile(placeOf(hosted, into), JSON.stringify({ copies, session: kept.session, ended }));
+  await rm(placeOf(hosted, from));
+  const copy = JSON.parse(await readFile(copyRecordOf(hosted, from, room), 'utf8')) as Record<string, unknown>;
+  await writeFile(copyRecordOf(hosted, into, room), JSON.stringify({ ...copy, key: `conversations/conversation-${into}.${room.ref}` }));
+  await rm(copyRecordOf(hosted, from, room));
+}
+
 async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
   const hosted = await hostKit(routes, hosting);
   const rooms = serveRooms(hosted);
@@ -595,25 +624,6 @@ it("reports a turn's end that leaves a file House refused, which the next prompt
   expect(reports(hosted)).toHaveLength(2);
 });
 
-it("resumes a warm conversation moved since its session opened in the old Room's copy after a Kit restart, and runs the next open in the new Room's copy", async () => {
-  const { hosted, rooms, notes } = await staged();
-  const garden = rooms.room('garden');
-  garden.put('beds.md', 'Two beds\n');
-  rooms.answered = [notes, garden];
-  const session = await opened(hosted, notes, 'Plan');
-  said(hosted, '@say first');
-  await turned(hosted, 1);
-
-  await hosted.restart();
-  said(hosted, '@say resumed', { provider_session_id: session });
-
-  expect(await cwdOf(hosted, 'session/resume', 0)).toBe(copyOf(hosted, 'notebook', 'Plan'));
-  await turned(hosted, 2);
-  await opened(hosted, garden, 'Plan');
-  expect(await cwdOf(hosted, 'session/new', 1)).toBe(copyOf(hosted, 'garden', 'Plan'));
-  expect(await readFile(join(copyOf(hosted, 'garden', 'Plan'), 'beds.md'), 'utf8')).toBe('Two beds\n');
-});
-
 it("opens a first prompt in a copy with House's lines, ending with the where-work-goes page, then the base instructions, taking the Room's parts from the copy's file for a CLI that reads one and after them for one that reads neither, with no read of owner-rules.md", async () => {
   const routes = [{}, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }];
   const { hosted, notes } = await staged(routes);
@@ -724,24 +734,6 @@ it("removes on a deletion's kill a copy whose every file matches its manifest an
   }
 });
 
-it('removes or keeps each copy of a conversation in two Rooms by its own state on its deletion, changing nothing outside conversations', async () => {
-  const { hosted, rooms, notes } = await staged();
-  const garden = rooms.room('garden');
-  garden.put('beds.md', 'Two beds\n');
-  rooms.answered = [notes, garden];
-  await rooms.download([notes, garden]);
-  await opened(hosted, notes, 'Plan');
-  await opened(hosted, garden, 'Plan');
-  rooms.denied.add('conversation-1');
-  await writeFile(join(copyOf(hosted, 'garden', 'Plan'), 'beds.md'), 'Three beds\n');
-  const outside = await contents(hosted.workspace, join(hosted.workspace, 'conversations'));
-
-  expect(await killed(hosted, 1, true)).toEqual({ kept: [{ room_ref: garden.ref, path: copyOf(hosted, 'garden', 'Plan') }] });
-  await absent(copyOf(hosted, 'notebook', 'Plan'));
-  expect(await readFile(join(copyOf(hosted, 'garden', 'Plan'), 'beds.md'), 'utf8')).toBe('Three beds\n');
-  expect(await contents(hosted.workspace, join(hosted.workspace, 'conversations'))).toEqual(outside);
-});
-
 it("removes on a deletion's kill a clean copy of a Room no longer reached and one differing only in a read-only or Kit-marked path, and keeps one whose files match but which holds a pending batch", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}, {}]);
   notes.put('capture/log.md', 'House wrote this\n');
@@ -760,6 +752,42 @@ it("removes on a deletion's kill a clean copy of a Room no longer reached and on
   await absent(copy(2));
   expect(await killed(hosted, 3, true)).toEqual({ kept: [{ room_ref: notes.ref, path: copy(3) }] });
   expect(await readFile(join(copy(3), 'plan.md'), 'utf8')).toBe('Plant beans\n');
+});
+
+it("keeps at its first start the copy its session opened in of a conversation's record holding copies of two Rooms, removes the other where nothing is left to upload, leaves one holding work where it is, naming it in its log, and rewrites nothing at the next start", async () => {
+  const { hosted, rooms, notes } = await staged([{}, {}, {}, {}]);
+  const garden = rooms.room('garden');
+  garden.put('beds.md', 'Two beds\n');
+  rooms.answered = [notes, garden];
+  await rooms.download([notes, garden]);
+  for (const [index, room, name] of [[1, notes, 'Plan'], [2, garden, 'Plan'], [3, notes, 'Beds'], [4, garden, 'Beds']] as const) {
+    await opened(hosted, room, name, `conversation-${index}`, `agent-${index}`);
+  }
+  const [plan, beds] = [await placeRecord(hosted, 1), await placeRecord(hosted, 3)];
+  const [clean, working] = [copyOf(hosted, 'garden', 'Plan'), copyOf(hosted, 'garden', 'Beds')];
+
+  await hosted.restart(async () => {
+    await movedInto(hosted, 2, 1, garden);
+    await movedInto(hosted, 4, 3, garden);
+    await writeFile(join(working, 'beds.md'), 'Three beds\n');
+  });
+
+  expect(await placeRecord(hosted, 1)).toEqual(plan);
+  await absent(clean);
+  await absent(copyRecordOf(hosted, 1, garden));
+  expect(await placeRecord(hosted, 3)).toEqual(beds);
+  expect(await readFile(join(working, 'beds.md'), 'utf8')).toBe('Three beds\n');
+  expect(hosted.kit.stderr()).toContain(`kit: ${working}: left where it is, since it holds work not uploaded and its conversation no longer works in it\n`);
+  expect(hosted.kit.stderr()).not.toContain(clean);
+  await until(() => (garden.files.get('beds.md')?.content === 'Three beds\n' ? true : undefined));
+  const written = await Promise.all([1, 3].map(async (index) => (await stat(placeOf(hosted, index))).mtimeMs));
+
+  await hosted.restart();
+
+  expect(await Promise.all([1, 3].map(async (index) => (await stat(placeOf(hosted, index))).mtimeMs))).toEqual(written);
+  expect([await placeRecord(hosted, 1), await placeRecord(hosted, 3)]).toEqual([plan, beds]);
+  expect(await readFile(join(working, 'beds.md'), 'utf8')).toBe('Three beds\n');
+  expect(hosted.kit.stderr()).not.toContain(working);
 });
 
 it("removes a clean copy idle for 24 hours at the next turn's end, even one ending while another turn runs, and nothing while nothing happens, keeps one used within them and one holding a changed file House refused, a conflicted file or a pending batch however long idle, notifying nobody, then makes the removed copy again at its path for the next turn, which resumes its session there, while a new conversation of its name takes another path", async () => {

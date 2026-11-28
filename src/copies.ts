@@ -80,12 +80,18 @@ interface Ran {
 }
 
 interface Placed {
-  copies: Record<string, string>;
+  copy?: { room: string; path: string };
   session?: string;
-  ended?: Record<string, number>;
-  removed?: string[];
+  ended?: number;
+  removed?: true;
   run?: Ran;
   deleted?: true;
+}
+
+interface EarlierPlace extends Omit<Placed, 'copy' | 'ended' | 'removed'> {
+  copies: Record<string, string>;
+  ended?: Record<string, number>;
+  removed?: string[];
 }
 
 export interface KeptCopy {
@@ -1036,10 +1042,34 @@ export class LocalCopies {
         this.copies.set(copy.key, 'pending' in copy && copy.pending !== undefined && namesNoRoomPath(copy.pending) ? without(copy) : copy);
       }
     }
+    const earlierPlaces: [string, EarlierPlace][] = [];
     for (const name of (await readdir(join(home, PLACES)).catch(() => [])).filter((held) => held.endsWith('.json'))) {
       const text = await readFile(join(home, PLACES, name), 'utf8').catch(() => null);
-      if (text !== null) this.places.set(name.slice(0, -'.json'.length), JSON.parse(text) as Placed);
+      if (text === null) continue;
+      const place = JSON.parse(text) as Placed | EarlierPlace;
+      if ('copies' in place) earlierPlaces.push([name.slice(0, -'.json'.length), place]);
+      else this.places.set(name.slice(0, -'.json'.length), place);
     }
+    const reckon = this.reckoning();
+    for (const [conversation, place] of earlierPlaces) await this.oneCopy(conversation, place, reckon);
+  }
+
+  private async oneCopy(conversation: string, { copies, ended, removed, ...held }: EarlierPlace, reckon: Reckoning): Promise<void> {
+    const room = Object.keys(copies).find((ref) => copies[ref] === held.session);
+    for (const [other, path] of Object.entries(copies)) {
+      if (other === room) continue;
+      await reckon(conversation, other, path);
+      if (await this.holdsWork(conversation, other, path)) {
+        logged(`${path}: left where it is, since it holds work not uploaded and its conversation no longer works in it`);
+        continue;
+      }
+      await this.forgotten(copyKey(conversation, other));
+      await rm(path, { recursive: true, force: true });
+    }
+    const copy = room === undefined ? {} : { copy: { room, path: copies[room]! } };
+    const last = room === undefined || ended?.[room] === undefined ? {} : { ended: ended[room] };
+    const gone = room !== undefined && removed?.includes(room) === true ? { removed: true as const } : {};
+    await this.savePlace(conversation, { ...held, ...copy, ...last, ...gone });
   }
 
   async swept(): Promise<void> {
@@ -1111,10 +1141,8 @@ export class LocalCopies {
 
   private conversationCopies(): { key: string; conversation: string | null; room: string; directory: string }[] {
     const found = new Map<string, { key: string; conversation: string | null; room: string; directory: string }>();
-    for (const [conversation, place] of this.places) {
-      for (const [room, directory] of Object.entries(place.copies)) {
-        if (!place.removed?.includes(room)) found.set(copyKey(conversation, room), { key: copyKey(conversation, room), conversation, room, directory });
-      }
+    for (const [conversation, { copy, removed }] of this.places) {
+      if (copy !== undefined && removed !== true) found.set(copyKey(conversation, copy.room), { key: copyKey(conversation, copy.room), conversation, room: copy.room, directory: copy.path });
     }
     for (const copy of this.copies.values()) {
       if (copy.key.startsWith(CONVERSATIONS) && !found.has(copy.key)) found.set(copy.key, { key: copy.key, conversation: null, room: copy.room_ref, directory: copy.repository });
@@ -1273,13 +1301,13 @@ export class LocalCopies {
 
   private livingConversation(key: string): string | null {
     for (const [conversation, place] of this.places) {
-      if (place.deleted !== true && Object.keys(place.copies).some((room) => copyKey(conversation, room) === key)) return conversation;
+      if (place.deleted !== true && place.copy !== undefined && copyKey(conversation, place.copy.room) === key) return conversation;
     }
     return null;
   }
 
   private placeHolding(key: string): Placed | undefined {
-    for (const [conversation, place] of this.places) if (Object.keys(place.copies).some((room) => copyKey(conversation, room) === key)) return place;
+    for (const [conversation, place] of this.places) if (place.copy !== undefined && copyKey(conversation, place.copy.room) === key) return place;
     return undefined;
   }
 
@@ -1645,9 +1673,9 @@ export class LocalCopies {
       return place(launch, false);
     }
     const directory = await this.exclusive(PLACES, async () => {
-      const recorded = this.places.get(conversation) ?? { copies: {} };
-      const path = recorded.copies[reached.room_ref] ?? (await this.freePath(reached.room_handle, name));
-      await this.savePlace(conversation, { ...recorded, copies: { ...recorded.copies, [reached.room_ref]: path }, session: path, ...(run === undefined ? {} : { run }) });
+      const recorded = this.places.get(conversation) ?? {};
+      const path = recorded.copy?.path ?? (await this.freePath(reached.room_handle, name));
+      await this.savePlace(conversation, { ...recorded, copy: { room: reached.room_ref, path }, session: path, ...(run === undefined ? {} : { run }) });
       return path;
     });
     await this.ensured(conversation, reached.room_ref, directory, caller, () => Promise.resolve(reached));
@@ -1655,11 +1683,11 @@ export class LocalCopies {
   }
 
   private async placedAgain(conversation: string, caller: Caller, launch: string): Promise<Place> {
-    const held = this.places.get(conversation) ?? { copies: {} };
+    const held = this.places.get(conversation) ?? {};
     const directory = held.session ?? launch;
     const place = (copy: boolean): Place => ({ directory, copy, synced: this.followsAt(directory), name: null, code: this.places.get(conversation)?.run?.code ?? null });
-    const room = Object.keys(held.copies).find((ref) => held.copies[ref] === directory);
-    if (room !== undefined) {
+    if (held.copy?.path === directory) {
+      const { room } = held.copy;
       await this.ensured(conversation, room, directory, caller, () => this.reachedRoom(room));
       return place(true);
     }
@@ -1674,17 +1702,15 @@ export class LocalCopies {
 
   private session(conversation: string, directory: string, run: Ran | undefined): Promise<void> {
     return this.exclusive(PLACES, () =>
-      this.savePlace(conversation, { ...(this.places.get(conversation) ?? { copies: {} }), session: directory, ...(run === undefined ? {} : { run }) }),
+      this.savePlace(conversation, { ...this.places.get(conversation), session: directory, ...(run === undefined ? {} : { run }) }),
     );
   }
 
   private async existing(path: string, room: string | null, caller: Caller): Promise<string> {
     const physical = await realpath(path).catch(() => resolve(path));
     let owner: { conversation: string; room: string; path: string } | null = null;
-    for (const [conversation, place] of this.places) {
-      for (const [copied, held] of Object.entries(place.copies)) {
-        if (copied === room && (await realpath(held).catch(() => held)) === physical) owner = { conversation, room: copied, path: held };
-      }
+    for (const [conversation, { copy }] of this.places) {
+      if (copy?.room === room && (await realpath(copy.path).catch(() => copy.path)) === physical) owner = { conversation, room: copy.room, path: copy.path };
     }
     if (owner !== null) await this.ensured(owner.conversation, owner.room, owner.path, caller, () => this.reachedRoom(owner.room));
     const directory = owner?.path ?? physical;
@@ -1697,8 +1723,8 @@ export class LocalCopies {
   async turnEnded(directory: string): Promise<void> {
     const held = this.conversationCopyAt(directory);
     if (held === null || held.conversation === null) return;
-    const { conversation, room } = held;
-    await this.exclusive(PLACES, () => this.used(conversation, room, false));
+    const { conversation } = held;
+    await this.exclusive(PLACES, () => this.used(conversation, false));
   }
 
   async deleted(conversation: string): Promise<KeptCopy[]> {
@@ -1711,20 +1737,18 @@ export class LocalCopies {
   }
 
   private async deletedPlace(conversation: string, reckon: Reckoning): Promise<KeptCopy[]> {
+    const copy = this.places.get(conversation)?.copy;
+    const shared = copy !== undefined && this.workedInBeside(conversation, copy.path);
     const kept: KeptCopy[] = [];
-    const shared: Record<string, string> = {};
-    for (const [room, path] of Object.entries(this.places.get(conversation)?.copies ?? {})) {
-      if (this.workedInBeside(conversation, path)) {
-        shared[room] = path;
-        continue;
-      }
+    if (copy !== undefined && !shared) {
+      const { room, path } = copy;
       const key = copyKey(conversation, room);
       const removed = await this.exclusive(key, async () => {
-        if (!this.places.get(conversation)?.removed?.includes(room)) {
+        if (this.places.get(conversation)?.removed !== true) {
           await reckon(conversation, room, path);
           if (await this.holdsWork(conversation, room, path)) {
-            const copy = this.copies.get(key);
-            if (copy !== undefined && !this.follows(key)) await this.save({ ...copy, unfollowed: 'said' });
+            const held = this.copies.get(key);
+            if (held !== undefined && !this.follows(key)) await this.save({ ...held, unfollowed: 'said' });
             return false;
           }
         }
@@ -1735,8 +1759,8 @@ export class LocalCopies {
     }
     await this.exclusive(PLACES, async () => {
       const place = this.places.get(conversation);
-      if (place !== undefined && Object.keys(shared).length > 0) {
-        await this.savePlace(conversation, { ...place, copies: shared, deleted: true });
+      if (place !== undefined && shared) {
+        await this.savePlace(conversation, { ...place, deleted: true });
         return;
       }
       await rm(placeOf(conversation), { force: true });
@@ -1755,29 +1779,28 @@ export class LocalCopies {
 
   async removedIdle(before: number, runsIn: (directory: string) => boolean): Promise<void> {
     const reckon = this.reckoning();
-    for (const [conversation, place] of [...this.places]) {
-      for (const [room, path] of Object.entries(place.copies)) {
-        const key = copyKey(conversation, room);
-        await this.exclusive(key, async () => {
-          const current = this.places.get(conversation);
-          if (current?.copies[room] !== path || runsIn(path)) return;
-          if (current.removed?.includes(room)) {
-            await rm(path, { recursive: true, force: true });
-            return;
-          }
-          if ((current.ended?.[room] ?? 0) > before || !(await exists(path))) return;
-          await reckon(conversation, room, path);
-          if (await this.holdsWork(conversation, room, path)) return;
-          await this.removedHeld(conversation, room, path);
-        });
-      }
+    for (const [conversation, { copy }] of [...this.places]) {
+      if (copy === undefined) continue;
+      const { room, path } = copy;
+      await this.exclusive(copyKey(conversation, room), async () => {
+        const current = this.places.get(conversation);
+        if (current?.copy?.path !== path || runsIn(path)) return;
+        if (current.removed === true) {
+          await rm(path, { recursive: true, force: true });
+          return;
+        }
+        if ((current.ended ?? 0) > before || !(await exists(path))) return;
+        await reckon(conversation, room, path);
+        if (await this.holdsWork(conversation, room, path)) return;
+        await this.removedHeld(conversation, room, path);
+      });
     }
   }
 
   private ensured(conversation: string, room: string, directory: string, caller: Caller, reach: () => Promise<LocalCopyRoom | null>): Promise<void> {
     const key = copyKey(conversation, room);
     return this.exclusive(key, async () => {
-      const removed = this.places.get(conversation)?.removed?.includes(room) === true;
+      const removed = this.places.get(conversation)?.removed === true;
       if (removed) {
         await this.forgotten(key);
         await rm(directory, { recursive: true, force: true });
@@ -1788,17 +1811,16 @@ export class LocalCopies {
         if (reached === null) await mkdir(directory, { recursive: true, mode: 0o700 });
         else await this.made(conversation, reached, directory, caller);
       }
-      await this.exclusive(PLACES, () => this.used(conversation, room, making));
+      await this.exclusive(PLACES, () => this.used(conversation, making));
     });
   }
 
-  private async used(conversation: string, room: string, made: boolean): Promise<void> {
+  private async used(conversation: string, made: boolean): Promise<void> {
     const place = this.places.get(conversation);
-    if (place?.copies[room] === undefined) return;
-    const { removed = [], run, ...held } = place;
-    const still = removed.filter((one) => one !== room);
+    if (place?.copy === undefined) return;
+    const { removed: _removed, run, ...held } = place;
     const follows = run === undefined ? {} : { run: made && run.copy === 'new' ? { ...run, follows: true as const } : run };
-    await this.savePlace(conversation, { ...held, ...follows, ended: { ...held.ended, [room]: Date.now() }, ...(still.length === 0 ? {} : { removed: still }) });
+    await this.savePlace(conversation, { ...held, ...follows, ended: Date.now() });
   }
 
   private reckoning(): Reckoning {
@@ -1839,7 +1861,7 @@ export class LocalCopies {
   private async removedHeld(conversation: string, room: string, directory: string): Promise<void> {
     await this.exclusive(PLACES, async () => {
       const place = this.places.get(conversation);
-      if (place !== undefined && !place.removed?.includes(room)) await this.savePlace(conversation, { ...place, removed: [...(place.removed ?? []), room] });
+      if (place !== undefined && place.removed !== true) await this.savePlace(conversation, { ...place, removed: true });
     });
     await this.forgotten(copyKey(conversation, room));
     await rm(directory, { recursive: true, force: true });
@@ -1927,10 +1949,8 @@ export class LocalCopies {
   }
 
   private conversationCopyAt(directory: string): { key: string; conversation: string | null; room: string } | null {
-    for (const [conversation, place] of this.places) {
-      for (const [room, path] of Object.entries(place.copies)) {
-        if (path === directory) return { key: copyKey(conversation, room), conversation, room };
-      }
+    for (const [conversation, { copy }] of this.places) {
+      if (copy?.path === directory) return { key: copyKey(conversation, copy.room), conversation, room: copy.room };
     }
     for (const copy of this.copies.values()) {
       if (copy.key.startsWith(CONVERSATIONS) && copy.repository === directory) return { key: copy.key, conversation: null, room: copy.room_ref };
@@ -1940,7 +1960,7 @@ export class LocalCopies {
 
   private async copyAt(cwd: string): Promise<string | null> {
     const physical = await realpath(cwd).catch(() => cwd);
-    const conversations = [...this.places.values()].flatMap((place) => Object.values(place.copies));
+    const conversations = [...this.places.values()].flatMap(({ copy }) => (copy === undefined ? [] : [copy.path]));
     const kept = [...this.copies.values()].flatMap((copy) => (copy.key.startsWith(CONVERSATIONS) ? [copy.repository] : []));
     for (const path of [...conversations, ...kept]) {
       if (within(physical, await realpath(path).catch(() => path))) return path;
@@ -1953,7 +1973,7 @@ export class LocalCopies {
   }
 
   private async freePath(handle: string, name: string): Promise<string> {
-    const taken = new Set([...this.places.values()].flatMap((place) => Object.values(place.copies)));
+    const taken = new Set([...this.places.values()].flatMap(({ copy }) => (copy === undefined ? [] : [copy.path])));
     const folder = join(conversationsFolder(), handle);
     for (let count = 1; ; count++) {
       const path = join(folder, count === 1 ? copyName(name) : `${copyName(name)} ${count}`);
@@ -1968,7 +1988,7 @@ export class LocalCopies {
     await writeFile(temporary, JSON.stringify(place), { mode: 0o600 });
     await rename(temporary, path);
     this.places.set(conversation, place);
-    for (const room of Object.keys(place.copies)) this.watched(copyKey(conversation, room));
+    if (place.copy !== undefined) this.watched(copyKey(conversation, place.copy.room));
   }
 
   private async made(conversation: string, room: LocalCopyRoom, directory: string, caller: Caller): Promise<void> {
@@ -2239,10 +2259,8 @@ export class LocalCopies {
       const manifest = await readManifest(copy.repository).catch(() => null);
       if (manifest !== null) await this.left(copy.repository, manifest);
     }
-    for (const [conversation, place] of [...this.places]) {
-      for (const [room, path] of Object.entries(place.copies)) {
-        if (!reached.has(room)) await this.unreached(copyKey(conversation, room), path);
-      }
+    for (const [conversation, { copy }] of [...this.places]) {
+      if (copy !== undefined && !reached.has(copy.room)) await this.unreached(copyKey(conversation, copy.room), copy.path);
     }
     for (const [ref, folder] of [...this.folders]) {
       if (reached.has(ref) || folder.lost) continue;
