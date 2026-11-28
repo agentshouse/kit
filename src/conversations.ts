@@ -170,6 +170,9 @@ type TurnAct = 'turns/start' | 'turns/activity/report' | 'turns/end' | 'turns/im
 // A start-up step is shown only once it has lasted a second, so a quick start shows none of them.
 const STARTING_SHOWN_AFTER_MS = 1_000;
 
+// Claude Code lists its last background task ended before it says the turn that answers it runs, so a process ends only once it has read idle for ten seconds, far longer than that turn takes to show on a loaded computer.
+export const IDLE_SETTLED_MS = 10_000;
+
 function turnOf(conversation: Conversation, turn: Turn): { conversation: string; turn: string } {
   return { conversation: conversation.id, turn: turn.id };
 }
@@ -380,6 +383,9 @@ class Conversation {
   unsaved: { directory: string; text: string; paths: string[] } | null = null;
   activity: Activity = IDLE;
   reported: string | null = JSON.stringify(IDLE);
+  restedAt = 0;
+  idleSince = 0;
+  idleEnd: ReturnType<typeof setTimeout> | null = null;
 
   constructor(id: string) {
     this.id = id;
@@ -412,6 +418,7 @@ export class Conversations {
   private reporting = 0;
   private watched = false;
   private stopping = false;
+  private idleWindowMs: number | null = null;
 
   constructor(kit: Kit) {
     this.kit = kit;
@@ -461,10 +468,63 @@ export class Conversations {
 
   private saveHolds(): boolean {
     return [...this.conversations.values()].some(
-      (conversation) =>
-        (conversation.running !== null || conversation.launch !== null) &&
-        ((conversation.place !== null && this.kit.copies.saving(conversation.place.directory)) || this.kit.copies.sessionSaving(conversation.id)),
+      (conversation) => (conversation.running !== null || conversation.launch !== null) && this.saving(conversation),
     );
+  }
+
+  private saving(conversation: Conversation): boolean {
+    return (
+      (conversation.place !== null && this.kit.copies.saving(conversation.place.directory)) ||
+      this.kit.copies.sessionSaving(conversation.id)
+    );
+  }
+
+  idleEnd(seconds: number): void {
+    this.idleWindowMs = seconds * 1000;
+    this.timeIdleEnds();
+  }
+
+  timeIdleEnds(): void {
+    for (const conversation of this.conversations.values()) this.timeIdleEnd(conversation);
+  }
+
+  private timeIdleEnd(conversation: Conversation): void {
+    if (conversation.idleEnd !== null) clearTimeout(conversation.idleEnd);
+    conversation.idleEnd = null;
+    const left = this.idleEndIn(conversation);
+    if (left === null) return;
+    // An idle process ends when the window House handed has passed since its conversation's last turn ended.
+    conversation.idleEnd = setTimeout(() => {
+      conversation.idleEnd = null;
+      conversation.queue = conversation.queue.then(() => this.idleEndCame(conversation)).catch(logged);
+    }, Math.max(0, left));
+  }
+
+  private async idleEndCame(conversation: Conversation): Promise<void> {
+    const left = this.idleEndIn(conversation);
+    if (left !== null && left <= 0) await this.endIfIdle(conversation);
+    else this.timeIdleEnd(conversation);
+  }
+
+  private idleEndIn(conversation: Conversation): number | null {
+    if (this.idleWindowMs === null || !this.endable(conversation)) return null;
+    return Math.max(conversation.restedAt + this.idleWindowMs, conversation.idleSince + IDLE_SETTLED_MS) - Date.now();
+  }
+
+  private endable(conversation: Conversation): boolean {
+    return (
+      !this.stopping &&
+      conversation.running !== null &&
+      conversation.sending === null &&
+      conversation.waiting.length === 0 &&
+      idle(conversation.activity) &&
+      !this.saving(conversation)
+    );
+  }
+
+  private async endIfIdle(conversation: Conversation): Promise<void> {
+    this.tellActivity(conversation, false);
+    if (this.endable(conversation)) await this.stop(conversation);
   }
 
   stopped(): void {
@@ -696,6 +756,7 @@ export class Conversations {
     conversation.sending = this.send(conversation, waiting).finally(() => {
       conversation.sending = null;
       this.next(conversation);
+      this.timeIdleEnd(conversation);
     });
   }
 
@@ -1047,8 +1108,10 @@ export class Conversations {
       conversation.running = running;
       conversation.session = running.sessionId;
       conversation.options = options;
+      conversation.restedAt = conversation.idleSince = Date.now();
       this.facts(conversation);
       this.changed(conversation);
+      this.timeIdleEnd(conversation);
       void adapter.lost.then((cause) => this.exited(conversation, running, cause));
       return running.sessionId;
     } catch (error) {
@@ -1111,6 +1174,7 @@ export class Conversations {
     if (conversation.bridge === running.bridging) conversation.bridge = null;
     running.work.close();
     conversation.running = null;
+    this.timeIdleEnd(conversation);
     conversation.commands = null;
     conversation.options = null;
     conversation.subagents.clear();
@@ -1128,13 +1192,17 @@ export class Conversations {
 
   private tellActivity(conversation: Conversation, again: boolean): void {
     const turn = conversation.turn;
-    const was = conversation.activity;
+    const was = idle(conversation.activity);
     conversation.activity = activityOf({
       turns: conversation.turns.size,
       asking: turn === null || turn.questions === 0 ? null : { secret: turn.secrets > 0 },
       work: conversation.running?.work ?? null,
     });
-    if (idle(conversation.activity) && !idle(was)) this.idleRun(conversation);
+    if (idle(conversation.activity) !== was) {
+      conversation.idleSince = Date.now();
+      this.timeIdleEnd(conversation);
+      if (!was) this.idleRun(conversation);
+    }
     const activity = JSON.stringify(conversation.activity);
     if (!again && activity === conversation.reported) return;
     conversation.reported = this.kit.send({ type: 'activity', conversation_id: conversation.id, ...conversation.activity }) ? activity : null;
@@ -1231,6 +1299,7 @@ export class Conversations {
     if (conversation.turn === turn) conversation.reader?.closeTurn();
     if (notice !== null) turn.content.add({ type: 'notice', kind: 'error', text: notice });
     turn.ended = true;
+    conversation.restedAt = Date.now();
     conversation.turns.delete(turn);
     if (conversation.turn === turn) conversation.turn = null;
     const tokens = conversation.tokens;

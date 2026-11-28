@@ -402,6 +402,13 @@ async function directive(
       await turnEnded(client, sessionId);
     }, Number(delay));
   }
+  if (name === 'unprompted') {
+    const [delay, ...script] = rest;
+    // The CLI sends what its spec names the milliseconds it names after the prompt asked, in no turn of its own.
+    setTimeout(async () => {
+      for (const step of script.join(' ').split(';')) await directive(client, sessionId, step.trim());
+    }, Number(delay));
+  }
   if (name === 'ask' && !asks(sessionId, 'session/request_permission')) log({ unasked: 'session/request_permission' });
   else if (name === 'ask') {
     const response = await client.request('session/request_permission', {

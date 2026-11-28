@@ -19,7 +19,9 @@ Kit is built for macOS 27 on Apple silicon, Ubuntu 26.04 LTS on amd64 and Window
 
 Kit runs each agent CLI through the link your login shell finds and installs a missing one through that CLI's own
 installer. When it starts, Kit runs each CLI's own update command, such as `claude update`, beside your conversations.
-A running conversation keeps its version and the next one runs the new release. Whenever a CLI changes where your login
+A running conversation keeps its version and the next one runs the new release. Kit ends a conversation's CLI once it
+has been idle, with no turn and no background work, for the time your Building sets after its last turn; the next
+message resumes its session. Whenever a CLI changes where your login
 shell finds it, by that update, its own updater or a reinstall, Kit tells House its new version and models. A CLI older
 than the oldest release Kit is built for still runs, though its conversations may fail: Kit tells House its version,
 that oldest release and its update command. Kit also gives every Agent on the Environment the agent skills of

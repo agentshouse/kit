@@ -119,6 +119,7 @@ export interface Hosted {
   reports: Record<string, unknown>[];
   call(fields: Record<string, unknown>): void;
   watch(watching: boolean): void;
+  idleEnd(seconds: number): void;
   restart(stopped?: () => Promise<void>): Promise<void>;
   transcribe(on: boolean): void;
   result(callId: string): Promise<unknown>;
@@ -307,6 +308,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     starts: [],
     activity: () => ({ body: {} }),
     watch: (watching) => house.connections.at(-1)!.send({ type: 'watching', watching }),
+    idleEnd: (seconds) => house.connections.at(-1)!.send({ type: 'idle_end', seconds }),
     restart: async (stopped = async () => {}) => {
       const opened = house.connections.length;
       const idled = idles.length;
