@@ -1,10 +1,9 @@
 import { once } from 'node:events';
 import { watch } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { dirname, extname, join } from 'node:path';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { Agents } from './agents.ts';
 import { house } from './api.ts';
 import { conversationCaller, received } from './bridge.ts';
@@ -23,7 +22,7 @@ import { killDescendants } from './kill.ts';
 import { endedWaits, RunWaits } from './run-waits.ts';
 import { removeInputs, Scripts } from './scripts.ts';
 import { applySettings, enrolledRoutes, launchDirectories, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
-import { quoted } from './shell.ts';
+import { installShim } from './shell.ts';
 import { routed, SESSION_CALL_PATH, type SessionAnswer, type SessionCall } from './sessions.ts';
 import { SignIns } from './sign-in.ts';
 import { placeSkills } from './skills.ts';
@@ -41,12 +40,6 @@ function report(error: unknown): void {
 
 function logged(work: Promise<unknown>): void {
   work.catch(report);
-}
-
-async function installShim(path: string, module: string): Promise<void> {
-  const main = fileURLToPath(new URL(`./${module}${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `#!/bin/sh\nexec ${quoted(process.execPath)} ${quoted(main)} "$@"\n`, { mode: 0o755 });
 }
 
 interface Settling {

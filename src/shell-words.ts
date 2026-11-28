@@ -10,8 +10,11 @@ export interface Word {
   value: string;
   whole: boolean;
   globbed: boolean;
-  command: boolean;
   folder: Cut | null;
+  spaced: boolean;
+  role: 'command' | 'operand' | 'target';
+  of: string | null;
+  after: Word | 'start' | 'unknown';
 }
 
 export interface Commands {
@@ -25,6 +28,7 @@ interface Heredoc {
   tabs: boolean;
 }
 
+type Read = Omit<Word, 'role' | 'of' | 'after'>;
 type Expected = 'target' | 'heredoc' | 'tabbed heredoc' | 'text' | null;
 
 const REDIRECTS: Record<string, Expected> = { '<<<': 'text', '<<-': 'tabbed heredoc', '&>>': 'target', '<<': 'heredoc', '>>': 'target', '<&': 'target', '>&': 'target', '<>': 'target', '>|': 'target', '&>': 'target', '<': 'target', '>': 'target' };
@@ -32,6 +36,9 @@ const OPERATORS = [...Object.keys(REDIRECTS), ';;&', '&&', '||', ';;', ';&', '|&
 const JOINS = new Set(['&&', '||', ';', '|']);
 const ENDS_WORD = new Set([' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')']);
 const BEFORE_COMMAND = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', '!', '{']);
+const CHANGES_FOLDER = new Set(['cd', 'pushd', 'popd']);
+const PIPES = new Set(['|', '|&']);
+const ENDS_LIST = new Set([';', '\n', ';;', ';&', ';;&']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*/;
 const DESCRIPTOR = /^(?:\d+|-)$/;
@@ -44,6 +51,7 @@ export function commandsOf(source: string, home: string): Commands {
   let simple = true;
   let complete = true;
   let at = 0;
+  let after: Word['after'] = 'start';
 
   const skipped = (closer: string, escapes: boolean): void => {
     while (at < source.length && source[at] !== closer) at += escapes && source[at] === '\\' ? 2 : 1;
@@ -66,17 +74,21 @@ export function commandsOf(source: string, home: string): Commands {
     }
   };
 
-  const word = (): Omit<Word, 'command'> => {
+  const word = (): Read => {
     const start = at;
     let value = '';
     let whole = true;
     let globbed = false;
     let opaque = false;
     let folder: Cut | null = null;
+    let spaced = false;
     const add = (text: string, quote: string): void => {
+      if (/\s/.test(text)) spaced = true;
       if (!whole) return;
       value += text;
-      if (text.endsWith('/')) folder = { value: value.length, raw: at, quote };
+      if (!text.endsWith('/')) return;
+      folder = { value: value.length, raw: at, quote };
+      spaced = false;
     };
     const varies = (): void => {
       whole = false;
@@ -197,17 +209,55 @@ export function commandsOf(source: string, home: string): Commands {
       }
     }
     if (opaque) simple = false;
-    return { start, end: at, value, whole, globbed: globbed && !opaque, folder };
+    return { start, end: at, value, whole, globbed: globbed && !opaque, folder, spaced };
   };
 
   const commands = (closer: string | null): void => {
+    const outer = after;
     let starting = true;
     let expected: Expected = null;
+    let name: string | null = null;
+    let operands: Word[] = [];
+    let joined = '\n';
+    let compound: number | null = null;
+    let listed = after;
+    let settles: Word['after'] | null = null;
+    let otherwise = false;
     if (closer !== null) simple = false;
+    const changed = (operator: string): void => {
+      const [to, ...more] = operands;
+      const into = name === 'cd' && to !== undefined && more.length === 0 && to.whole && !to.value.startsWith('-') ? to : 'unknown';
+      if (compound !== null) {
+        for (const held of words.slice(compound)) held.after = 'unknown';
+        after = settles = 'unknown';
+      } else if (PIPES.has(joined) || PIPES.has(operator)) {
+        return;
+      } else if (otherwise) {
+        settles = 'unknown';
+      } else {
+        if (joined === '&&') settles = 'unknown';
+        after = into;
+      }
+    };
+    const ended = (operator: string): void => {
+      if (name !== null && CHANGES_FOLDER.has(name)) changed(operator);
+      if (operator === '||') {
+        settles ??= after;
+        after = 'unknown';
+        otherwise = true;
+      } else if (operator === '&' || ENDS_LIST.has(operator)) {
+        listed = after = operator === '&' && compound === null ? listed : (settles ?? after);
+        settles = null;
+        otherwise = false;
+      }
+      [starting, name, operands, joined] = [true, null, [], operator];
+    };
     for (;;) {
       const character = source[at];
       if (character === undefined) {
         if (closer !== null || heredocs.length > 0) complete = false;
+        ended('\n');
+        after = outer;
         return;
       }
       if (character === ' ' || character === '\t') {
@@ -222,7 +272,7 @@ export function commandsOf(source: string, home: string): Commands {
       if (character === '\n') {
         at++;
         bodies();
-        starting = true;
+        if (!starting || joined === '&' || ENDS_LIST.has(joined)) ended('\n');
         if (closer === null) plain.push([]);
         continue;
       }
@@ -232,6 +282,8 @@ export function commandsOf(source: string, home: string): Commands {
       }
       if (character === closer) {
         at++;
+        ended('\n');
+        after = outer;
         return;
       }
       const substitutes = (character === '<' || character === '>') && source[at + 1] === '(';
@@ -244,15 +296,20 @@ export function commandsOf(source: string, home: string): Commands {
       if (operator === '(') {
         at++;
         commands(')');
+        if (name !== null) {
+          [starting, name, operands] = [true, null, []];
+          compound ??= words.length;
+        }
         continue;
       }
       if (operator !== undefined) {
         at += operator.length;
-        starting = true;
+        ended(operator);
         if (!JOINS.has(operator)) simple = false;
         else if (closer === null) plain.push([]);
         continue;
       }
+      const from = after;
       const read = word();
       const redirects = source[at] === '<' || source[at] === '>';
       if (expected === 'heredoc' || expected === 'tabbed heredoc') {
@@ -262,7 +319,7 @@ export function commandsOf(source: string, home: string): Commands {
         simple = false;
       } else if (expected === 'target') {
         if (!(read.whole && DESCRIPTOR.test(read.value))) {
-          words.push({ ...read, command: false });
+          words.push({ ...read, role: 'target', of: name, after: from });
           if (read.value !== NOWHERE || !read.whole) simple = false;
         }
       } else if (redirects && read.whole && /^\d+$/.test(source.slice(read.start, read.end))) {
@@ -271,8 +328,15 @@ export function commandsOf(source: string, home: string): Commands {
         simple = false;
       } else if (starting && read.whole && BEFORE_COMMAND.has(read.value)) {
         simple = false;
+        compound ??= words.length;
       } else {
-        const held = { ...read, command: starting };
+        const held: Word = { ...read, role: starting ? 'command' : 'operand', of: name, after: from };
+        if (starting) {
+          name = read.whole ? read.value : '';
+          if (name === 'case') compound ??= words.length;
+        } else {
+          operands.push(held);
+        }
         words.push(held);
         if (closer === null) plain.at(-1)!.push(held);
         starting = false;

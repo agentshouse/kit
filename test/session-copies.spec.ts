@@ -270,7 +270,9 @@ it("points into the copy every word of a Bash command that names the Room's fold
   expect(await at('cat notebook/plan.md && ls notebook/', join(hosted.workspace, 'rooms'))).toBe(`cat ${copy}/plan.md && ls ${copy}/`);
   expect(await at(`echo Peas > ${room}/a.md 2>> ~/house/rooms/notebook/errors.md`)).toBe(`echo Peas > ${copy}/a.md 2>> ${copy}/errors.md`);
   expect(await at(`wc -l <${room}/plan.md`)).toBe(`wc -l <${copy}/plan.md`);
+  await writeFile(join(copy, 'two words.md'), 'beans\n');
   expect(await at(`sed -i s/beans/peas/ '${room}/two words.md'`)).toBe(`sed -i s/beans/peas/ '${copy}/two words.md'`);
+  expect(await at(`touch "${room}/new words.md" && echo x > "${room}/other words.md"`)).toBe(`touch '${copy}/new words.md' && echo x > '${copy}/other words.md'`);
   expect(await at(`ls ${room}/beds/*.md "$HOME/house/rooms/notebook/$name.md" ~/house/rooms/notebook/{a,b}.md`)).toBe(`ls ${copy}/beds/*.md ${copy}/"$name.md" ${copy}/{a,b}.md`);
   expect(await at(`for f in ${room}/*.md; do cat "$f"; done`)).toBe(`for f in ${copy}/*.md; do cat "$f"; done`);
   expect(await at(`text=$(cat ${room}/plan.md) && echo "$(wc -l < ${room}/plan.md) lines"`)).toBe(`text=$(cat ${copy}/plan.md) && echo "$(wc -l < ${copy}/plan.md) lines"`);
@@ -281,6 +283,10 @@ it("points into the copy every word of a Bash command that names the Room's fold
     `cat > /tmp/note.md <<'EOF'\nsee ${room}/plan.md\nEOF`,
     `cat <<-END | wc -l\n\t${room}/plan.md\n\tEND`,
     `git commit -m "Moved ${room}/plan.md to the shed"`,
+    `git commit -m "${room}/plan.md moved to the shed"`,
+    'echo "$HOME/house/rooms/notebook/plan.md is done"',
+    `echo "${room}/plan.md moved by $USER"`,
+    `echo "${room} is done"`,
     `sed -i 's#${room}/plan.md#shed#' /tmp/note.md`,
     `grep -c x <<< ${room}/plan.md`,
     `echo done # ${room}/plan.md`,
@@ -291,9 +297,81 @@ it("points into the copy every word of a Bash command that names the Room's fold
   }
   expect(await at(`cat <<EOF > ${room}/note.md\n${room}/plan.md\nEOF\ncat ${room}/note.md`)).toBe(`cat <<EOF > ${copy}/note.md\n${room}/plan.md\nEOF\ncat ${copy}/note.md`);
 
+  await mkdir(join(hosted.workspace, 'agents'), { recursive: true });
+  await writeFile(join(hosted.workspace, 'agents', 'x'), 'Outside\n');
   const inside = await at(`cat plan.md ../design/brief.md ../../agents/x ${room}/beds/north.md`, room);
-  expect(inside.split('\n')[1]).toBe(`cat plan.md ${copyOf(stage, design)}/brief.md ${hosted.workspace}/agents/x ${copy}/beds/north.md`);
+  expect(inside.split('\n')[1]).toBe(`cat plan.md ../design/brief.md ${hosted.workspace}/agents/x ${copy}/beds/north.md`);
+  expect(shell(hosted, room, inside).stdout).toBe('Plant beans\nBrief\nOutside\nBeans\n');
   expect(await readFile(join(copyOf(stage, design), 'brief.md'), 'utf8')).toBe('Brief\n');
+});
+
+it("takes a relative word of a Bash command against the folder the command's own cd left it in", async () => {
+  const stage = await staged();
+  const { hosted, notes, design } = stage;
+  const account = accountOf(hosted.home);
+  const [room, copy] = [notes.repository, copyOf(stage, notes)];
+  await hooked(stage, 'Read', { file_path: join(room, 'plan.md') });
+  await writeFile(join(copy, 'plan.md'), 'In the copy\n');
+  await mkdir(join(account, 'code', 'sub'), { recursive: true });
+  await writeFile(join(account, 'code', 'README.md'), 'Code\n');
+  const line = async (command: string, cwd = room) =>
+    (await bashed(stage, command, { cwd }))
+      .split('\n')
+      .filter((one) => !/^cd \S+ \|\| exit$/.test(one) && !one.startsWith('house_status='))
+      .join('\n');
+
+  for (const written of [
+    'cd beds && echo x > ../plan.md',
+    'cd beds && cat ../plan.md && cd ..',
+    'cd ~/code/sub && cat ../README.md',
+    'mkdir made && cd made && echo x > ../plan.md',
+    '(cd beds && cat ../plan.md); cat plan.md',
+    'cd "$folder" && cat ../../agents/x ../../../code/README.md',
+    'for f in a b; do cat ../../../code/README.md; cd beds; done',
+    'true || cd beds; cat ../../../code/README.md',
+    'f() { cd beds; }; f; cat ../../../code/README.md',
+    'case $x in a) cd beds;; esac; cat ../../../code/README.md',
+  ]) {
+    expect(await line(written)).toBe(written);
+  }
+  expect(await line('cd beds && cat ../../../../code/README.md')).toBe(`cd beds && cat ${account}/code/README.md`);
+  expect(await line('(cd beds); cat ../../../code/README.md')).toBe(`(cd beds); cat ${account}/code/README.md`);
+  expect(await line('cd beds | cat; cd beds & cat ../../../code/README.md')).toBe(`cd beds | cat; cd beds & cat ${account}/code/README.md`);
+  expect(await line('cd beds &&\n  cat ../../../../code/README.md')).toBe(`cd beds &&\n  cat ${account}/code/README.md`);
+  expect(await line('cd beds || exit 1; cat ../../../../code/README.md')).toBe(`cd beds || exit 1; cat ${account}/code/README.md`);
+  expect(await line('cd .. && cat notebook/plan.md')).toBe(`cd ${hosted.workspace}/rooms && cat ${copy}/plan.md`);
+  expect(await line('cd house/rooms && cat notebook/plan.md', account)).toBe(`cd house/rooms && cat ${copy}/plan.md`);
+  expect(await line('cd /tmp && cat house/rooms/notebook/plan.md', account)).toBe('cd /tmp && cat house/rooms/notebook/plan.md');
+  expect(await line(`cd ${room}/beds && cat ../plan.md ../../design/brief.md ../../../../code/README.md`, account)).toBe(
+    `cd ${copy}/beds && cat ../plan.md ../../design/brief.md ${account}/code/README.md`,
+  );
+  expect(await readFile(join(copyOf(stage, design), 'brief.md'), 'utf8')).toBe('Brief\n');
+
+  expect(shell(hosted, room, await bashed(stage, 'cd beds && echo x > ../plan.md && cd ..', { cwd: room }))).toEqual({ status: 0, stdout: '', cwd: room });
+  expect(await readFile(join(copy, 'plan.md'), 'utf8')).toBe('x\n');
+  await absent(join(hosted.workspace, 'rooms', 'plan.md'));
+});
+
+it('leaves as written a relative word that climbs out of every Room and names nothing there', async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const account = accountOf(hosted.home);
+  const room = notes.repository;
+  const line = async (command: string, cwd = room) => (await bashed(stage, command, { cwd })).split('\n')[1];
+
+  for (const written of [
+    'grep -rn "../ledger/r177.md" .',
+    "printf '%s\\n' '../../adrs/0221.md' >> beds/a.md",
+    'sed -i "s/../../" plan.md',
+    'grep -rn "../" .',
+    "grep -rn '..' plan.md",
+    'git commit -m "../plan.md moved to the shed"',
+  ]) {
+    expect(await line(written)).toBe(written);
+  }
+  expect(await line('ls .. && cp plan.md ../../../kept.md && echo x >> ../../../log.md')).toBe(
+    `ls ${hosted.workspace}/rooms && cp plan.md ${account}/kept.md && echo x >> ${account}/log.md`,
+  );
 });
 
 it("finds a Room's folder by its real path", async () => {
@@ -520,6 +598,57 @@ it('answers allow only where the permission mode would have run the call in the 
   await symlink('/etc', join(copyOf(stage, notes), 'linked'));
   expect(await decided('default', 'Bash', ran('cat linked/hostname'))).toBeUndefined();
   expect(await decided('default', 'Read', { file_path: join(room, 'linked', 'hostname') })).toBeUndefined();
+});
+
+it("answers no allow where one of the person's ask or deny rules may name the call", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const room = notes.repository;
+  notes.put('journal/a.md', 'Private\n');
+  await hooked(stage, 'Read', { file_path: join(room, 'plan.md') });
+  const user = join(accountOf(hosted.home), '.claude', 'settings.json');
+  const added = JSON.parse(await readFile(user, 'utf8')) as Record<string, unknown>;
+  const decided = async (tool: string, input: Record<string, unknown>, mode = 'acceptEdits') => (await hooked(stage, tool, input, { mode, cwd: room }))!.permissionDecision;
+  const read = (path: string) => decided('Read', { file_path: join(room, path) });
+  const write = (path: string) => decided('Write', { file_path: join(room, path), content: '' });
+  const ran = (command: string) => decided('Bash', { command });
+  const ruled = async (permissions: Record<string, string[]>, file = user) => {
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, JSON.stringify({ ...(file === user ? added : {}), permissions }));
+  };
+
+  for (const rule of ['~/house/rooms/notebook/journal/**', `/${room}/journal/**`, './journal/**', '/journal/**', 'journal/', 'journal/*.md', '**/a.md', 'a.*', 'A.md']) {
+    for (const list of ['ask', 'deny']) {
+      await ruled({ allow: ['Bash(git status)'], [list]: [`Read(${rule})`, 'Bash(rm *)', 'WebFetch'] });
+      expect([rule, await read('journal/a.md'), await ran('cat journal/a.md'), await decided('Grep', { pattern: 'x' }), await ran('grep -rn x .')]).toEqual([
+        rule,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect([rule, await read('plan.md'), await ran('cat plan.md'), await write('journal/a.md')]).toEqual([rule, 'allow', 'allow', 'allow']);
+    }
+  }
+  await ruled({ deny: ['Edit(beds/**)'] });
+  expect([await write('beds/north.md'), await write('plan.md'), await read('beds/north.md')]).toEqual([undefined, 'allow', 'allow']);
+  await ruled({ ask: ['Bash(cat:*)'] });
+  expect([await ran('cat plan.md'), await ran('ls | cat'), await ran('ls'), await read('plan.md')]).toEqual([undefined, undefined, 'allow', 'allow']);
+  for (const rule of ['Bash', 'Bash(*plan*)', 'Read']) {
+    await ruled({ ask: [rule] });
+    expect([rule, await ran('cat plan.md')]).toEqual([rule, undefined]);
+  }
+
+  await ruled({});
+  expect(await read('plan.md')).toBe('allow');
+  for (const name of ['settings.json', 'settings.local.json']) {
+    const file = join(room, '.claude', name);
+    await ruled({ deny: ['Read(plan.md)'] }, file);
+    expect([name, await read('plan.md'), await read('beds/north.md')]).toEqual([name, undefined, 'allow']);
+    await writeFile(file, '{ // theirs');
+    expect([name, await read('beds/north.md')]).toEqual([name, undefined]);
+    await rm(file);
+  }
 });
 
 it("saves the copy as the Environment's own upload with no conversation's label, follows the Room, and reports no file it could not save", async () => {

@@ -1,10 +1,8 @@
-import { mkdir, rename, writeFile } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { earlierPrefix, kitHome, ownerSocket } from './home.ts';
 import { claudeSettings, jsonSettings, replaceFile, type Table } from './keys.ts';
-import { quoted } from './shell.ts';
+import { installShim, quoted } from './shell.ts';
 
 const RUNS = 'exec "$h/launchers/hook"';
 const COMMAND = `h="$HOME/.agents/house"; [ ! -x "$h/bin/house" ] || [ ! -x "$h/launchers/hook" ] || ${RUNS}`;
@@ -53,16 +51,8 @@ async function addClaudeEntry(): Promise<void> {
   await replaceFile(file, text);
 }
 
-async function placeProgram(): Promise<void> {
-  const program = join(kitHome(), 'launchers', 'hook');
-  const main = fileURLToPath(new URL(`./hook-main${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
-  await mkdir(dirname(program), { recursive: true });
-  await writeFile(`${program}.new`, `#!/bin/sh\nexec ${quoted(process.execPath)} ${quoted(main)} ${quoted(ownerSocket())}\n`, { mode: 0o755 });
-  await rename(`${program}.new`, program);
-}
-
 export async function placeHook(): Promise<void> {
   if (earlierPrefix() !== null) return;
-  await placeProgram();
+  await installShim(join(kitHome(), 'launchers', 'hook'), 'hook-main', quoted(ownerSocket()));
   await addClaudeEntry().catch((error: Error) => process.stderr.write(`kit: Claude Code's hook could not be added: ${error.message}\n`));
 }

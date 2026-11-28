@@ -1,5 +1,6 @@
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
+import { mayRule, type Named } from './claude-rules.ts';
 import type { KeptRoom, LocalCopies, SessionOf } from './copies.ts';
 import { copiesFolder } from './home.ts';
 import { workTreeOn } from './manifest.ts';
@@ -35,6 +36,11 @@ interface Target {
   moved: boolean;
 }
 
+interface Place {
+  was: string;
+  now: string;
+}
+
 export const SESSION_CALL_PATH = '/session/call';
 
 const PATHS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' };
@@ -43,6 +49,8 @@ const READS = new Set(['Read', 'Glob', 'Grep']);
 const ASKS_NOTHING = 'bypassPermissions';
 const EDITS_UNASKED = 'acceptEdits';
 const READ_ONLY = new Set(['ls', 'cat', 'echo', 'pwd', 'head', 'tail', 'grep', 'wc', 'stat', 'du']);
+const TAKE_PATHS = new Set(['cd', 'mkdir', 'touch', 'cp', 'mv', 'tee', 'install']);
+const QUOTED_CLIMB = /^(['"])[./]*\1$/;
 const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
 const GLOB = /[*?[{]/;
 
@@ -52,6 +60,14 @@ function spelled(path: string): string {
 
 function climbs(path: string): boolean {
   return path === '..' || path.startsWith('../');
+}
+
+async function there(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => null)) !== null;
+}
+
+async function naming(path: string): Promise<Named> {
+  return { path, folder: (await stat(path).catch(() => null))?.isDirectory() === true };
 }
 
 class Routing {
@@ -117,6 +133,26 @@ class Routing {
   async stays(target: Target): Promise<boolean> {
     return within(await physical(target.path), await physical(target.copy));
   }
+
+  async follows({ was }: Place, named: string): Promise<boolean> {
+    const here = await physical(was);
+    const held = await this.roomHolding(here);
+    if (held === null) return false;
+    const real = await physical(resolve(was, named));
+    const outside = [real, resolve(here, named)].some((path) => climbs(relative(held.room.folder, path)));
+    return !outside && !(await this.roomHolding(real))!.tree;
+  }
+
+  async names(path: string): Promise<boolean> {
+    if (await there(path)) return true;
+    const held = await this.roomHolding(await physical(path));
+    const copy = held === null ? null : await this.copies.standingCopy(this.call, held.room.ref);
+    return copy !== null && there(`${copy}${held!.rest}`);
+  }
+
+  ruled(kind: 'read' | 'write' | 'shell', named: readonly Named[], commands: readonly string[] = []): Promise<boolean> {
+    return mayRule({ home: this.call.home, anchors: [this.call.project!, this.call.cwd], kind, named, commands });
+  }
 }
 
 async function fileCall(routing: Routing, call: SessionCall): Promise<Omit<SessionAnswer, 'told'>> {
@@ -140,7 +176,8 @@ async function fileCall(routing: Routing, call: SessionCall): Promise<Omit<Sessi
   if (Object.keys(changed).length === 0) return {};
   const unasked = READS.has(tool) ? mode !== ASKS_NOTHING : mode === EDITS_UNASKED;
   const kept = await Promise.all(named.map(async ({ from, target }) => (await routing.started(from)) && (await routing.stays(target))));
-  return { input: { ...input, ...changed }, ...(unasked && kept.every(Boolean) ? { allow: true as const } : {}) };
+  const ruled = async () => routing.ruled(READS.has(tool) ? 'read' : 'write', await Promise.all(named.map(({ from }) => naming(from))));
+  return { input: { ...input, ...changed }, ...(unasked && kept.every(Boolean) && !(await ruled()) ? { allow: true as const } : {}) };
 }
 
 function replaced(source: string, word: Word, path: string): string {
@@ -151,6 +188,7 @@ function replaced(source: string, word: Word, path: string): string {
 
 async function readsOnly(routing: Routing, call: SessionCall, { plain }: Commands, from: Target | null): Promise<boolean> {
   if (plain === null || call.mode === ASKS_NOTHING) return false;
+  const read: Named[] = [];
   for (const [command, ...operands] of plain) {
     if (!command!.whole || !READ_ONLY.has(command!.value)) return false;
     for (const operand of operands) {
@@ -164,9 +202,24 @@ async function readsOnly(routing: Routing, call: SessionCall, { plain }: Command
       if (!(await routing.started(path))) return false;
       const target = await routing.target(path);
       if (target !== null ? !(await routing.stays(target)) : from !== null && !named.startsWith('/')) return false;
+      read.push(await naming(path));
     }
   }
-  return routing.started(call.cwd);
+  return (await routing.started(call.cwd)) && !(await routing.ruled('shell', read, plain.map(([command]) => command!.value)));
+}
+
+async function meant(routing: Routing, source: string, word: Word, named: string, place: Place | null): Promise<Place> {
+  const was = resolve(place?.was ?? '/', named);
+  const now = resolve(place?.now ?? '/', named);
+  if (place !== null && place.was !== place.now && !named.startsWith('/') && (await routing.follows(place, named))) return { was, now };
+  const path = word.role === 'target' || (word.role === 'operand' && TAKE_PATHS.has(word.of!));
+  if (!path && word.spaced && !word.whole) return { was, now };
+  if (!path && /\s/.test(named) && !(await routing.names(was))) return { was, now };
+  const target = await routing.target(was);
+  if (target !== null) return { was, now: target.path };
+  if (was === now) return { was, now };
+  const climbed = !QUOTED_CLIMB.test(source.slice(word.start, word.end)) && (await there(`${place!.was}/${named}`));
+  return { was, now: path || climbed ? was : now };
 }
 
 async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<SessionAnswer, 'told'>> {
@@ -179,22 +232,18 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
   const working = await routing.target(cwd);
   const from = working?.moved ? working : null;
   const edits: { word: Word; text: string }[] = [];
+  const start: Place = { was: cwd, now: from?.path ?? cwd };
+  const places = new Map<Word, Place>();
   for (const word of read.complete ? read.words : []) {
-    if (word.command && !word.value.includes('/')) continue;
+    if (word.role === 'command' && !word.value.includes('/')) continue;
     const named = word.whole ? word.value : word.value.slice(0, word.folder?.value ?? 0);
-    if (named === '') continue;
-    const path = resolve(cwd, named);
-    const slash = named.endsWith('/') && path !== '/' ? '/' : '';
-    if (from !== null && inside !== null && !named.startsWith('/')) {
-      const real = await physical(path);
-      const stays = !climbs(relative(inside.room.folder, real)) && !climbs(relative(inside.room.folder, resolve(here, named)));
-      if (stays && !(await routing.roomHolding(real))!.tree) continue;
-      const target = await routing.target(path);
-      edits.push({ word, text: replaced(source, word, `${target?.path ?? path}${slash}`) });
-      continue;
-    }
-    const target = await routing.target(path);
-    if (target?.moved) edits.push({ word, text: replaced(source, word, `${target.path}${slash}`) });
+    const place = word.after === 'start' ? start : word.after === 'unknown' ? null : (places.get(word.after) ?? null);
+    if (named === '' || (place === null && !named.startsWith('/'))) continue;
+    const landed = await meant(routing, source, word, named, place);
+    places.set(word, landed);
+    if (landed.now === resolve(place?.now ?? '/', named)) continue;
+    const slash = named.endsWith('/') && landed.now !== '/' ? '/' : '';
+    edits.push({ word, text: replaced(source, word, `${landed.now}${slash}`) });
   }
   if (from === null && edits.length === 0) return {};
   let command = source;

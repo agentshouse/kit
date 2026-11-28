@@ -2196,7 +2196,7 @@ export class LocalCopies {
     return this.making.get(key)!;
   }
 
-  private async standingCopy(of: SessionOf, room: string): Promise<string | null> {
+  async standingCopy(of: SessionOf, room: string): Promise<string | null> {
     const id = sessionId(of);
     const key = sessionCopyKey(id, room);
     const held = this.sessions.get(id)?.rooms[room]?.path;
