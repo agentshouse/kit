@@ -5,11 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { clocked, GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type RouteOverrides } from './environment.ts';
+import { GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type RouteOverrides } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
 import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
-const HOUR = 60 * 60_000;
 const LIST = 'rooms/notebook/settings/repositories.md';
 const CLAUDE: RouteOverrides = { kind: 'claude-agent-acp' };
 const NO_COPY = "the Agent's computer could not copy this conversation's Room; try again";
@@ -352,9 +351,8 @@ it("starts each CLI in the Run's copy, told the code folder only as a path, and 
   expect(await codeOf(hosted, 'session/new', 3)).toBeUndefined();
 });
 
-it("removes no worktree and no branch where a Run's conversation is deleted or its copy goes after a day with no turn, and refuses to move the workspace while its repositories folder holds anything", async () => {
-  const clock = await clocked();
-  const { hosted, notes } = await staged([{}, {}], clock.hosting);
+it("removes no worktree and no branch where a Run's conversation is deleted or its copy goes once the Run is idle and its process has ended, and refuses to move the workspace while its repositories folder holds anything", async () => {
+  const { hosted, notes } = await staged([{}, {}]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
   listed(hosted, listing([{ url: app.url }]));
@@ -365,8 +363,6 @@ it("removes no worktree and no branch where a Run's conversation is deleted or i
 
   expect(await killed(hosted, 1, true)).toEqual({});
   expect(await killed(hosted, 2)).toEqual({});
-  await clock.shift(25 * HOUR);
-  await hosted.restart();
   await until(() => (existsSync(copyOf(hosted, 'imp-2')) ? undefined : true));
 
   expect(existsSync(copyOf(hosted, 'imp-1'))).toBe(false);
@@ -385,9 +381,8 @@ it("removes no worktree and no branch where a Run's conversation is deleted or i
   expect(await readdir(repositories(hosted))).toEqual(['app', 'app.worktrees']);
 });
 
-it("keeps a Run's code folder through an opening whose copy, gone after a day with no turn, could not be made again, so the next opening works in the same worktree with no new read and no new branch", async () => {
-  const clock = await clocked();
-  const { hosted, rooms, notes } = await staged([CLAUDE], clock.hosting);
+it("keeps a Run's code folder through an opening whose copy, gone once the Run was idle and its process had ended, could not be made again, so the next opening works in the same worktree with no new read and no new branch", async () => {
+  const { hosted, rooms, notes } = await staged([CLAUDE]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
   listed(hosted, listing([{ url: app.url }]));
@@ -395,8 +390,6 @@ it("keeps a Run's code folder through an opening whose copy, gone after a day wi
   await session(hosted, 1, notes, 'imp-1', app.url, { kind: 'new_worktree' });
   await turn(hosted, 1, '@say first');
   expect(await killed(hosted, 1)).toEqual({});
-  await clock.shift(25 * HOUR);
-  await hosted.restart();
   await until(() => (existsSync(copyOf(hosted, 'imp-1')) ? undefined : true));
 
   rooms.omitted.add(notes.ref);

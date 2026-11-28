@@ -447,6 +447,11 @@ export class Conversations {
     return this.saveHolds() || [...this.conversations.values()].some(({ activity }) => activity.turn !== 'ended');
   }
 
+  holdsProcess(id: string): boolean {
+    const conversation = this.conversations.get(id);
+    return conversation !== undefined && (conversation.running !== null || conversation.launch !== null);
+  }
+
   runsIn(directory: string): boolean {
     return [...this.conversations.values()].some(
       (conversation) => (conversation.running !== null || conversation.launch !== null) && conversation.place?.directory === directory,
@@ -1089,7 +1094,7 @@ export class Conversations {
   }
 
   private idleRun(conversation: Conversation): void {
-    if (conversation.place?.copy === true) this.kit.copies.idleRun(conversation.id, (directory) => this.runsIn(directory)).catch(logged);
+    if (conversation.place?.copy === true) this.kit.copies.idleRun(conversation.id, (id) => this.holdsProcess(id)).catch(logged);
   }
 
   private detach(conversation: Conversation, running: Running): void {

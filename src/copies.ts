@@ -1870,12 +1870,12 @@ export class LocalCopies {
     return [...this.places].some(([other, place]) => other !== conversation && place.deleted !== true && place.session === directory);
   }
 
-  async removedIdle(before: number, runsIn: (directory: string) => boolean): Promise<void> {
+  async removedIdle(before: number, runsIn: (directory: string) => boolean, holds: (conversation: string) => boolean): Promise<void> {
     const reckon = this.reckoning();
     for (const [conversation, { copy, run }] of [...this.places]) {
       if (copy === undefined || !madeUnderCopies(copy.path)) continue;
       if (run?.copy === 'new' && this.places.get(conversation)?.removed !== true && !this.workedInBeside(conversation, copy.path)) {
-        await this.removedRun(conversation, copy, runsIn, reckon);
+        await this.removedRun(conversation, copy, holds, reckon);
         continue;
       }
       const { room, path } = copy;
@@ -1894,7 +1894,7 @@ export class LocalCopies {
     }
   }
 
-  async idleRun(conversation: string, runsIn: (directory: string) => boolean): Promise<void> {
+  async idleRun(conversation: string, holds: (conversation: string) => boolean): Promise<void> {
     const place = this.places.get(conversation);
     if (
       place?.copy === undefined ||
@@ -1902,19 +1902,19 @@ export class LocalCopies {
       place.removed === true ||
       !madeUnderCopies(place.copy.path) ||
       this.workedInBeside(conversation, place.copy.path) ||
-      runsIn(place.copy.path)
+      holds(conversation)
     )
       return;
     await this.settled(copyKey(conversation, place.copy.room));
-    await this.removedRun(conversation, place.copy, runsIn, this.reckoning());
+    await this.removedRun(conversation, place.copy, holds, this.reckoning());
   }
 
-  private removedRun(conversation: string, { room, path }: { room: string; path: string }, runsIn: (directory: string) => boolean, reckon: Reckoning): Promise<void> {
+  private removedRun(conversation: string, { room, path }: { room: string; path: string }, holds: (conversation: string) => boolean, reckon: Reckoning): Promise<void> {
     return this.exclusive(copyKey(conversation, room), async () => {
       const current = this.places.get(conversation);
-      if (current?.copy?.path !== path || current.removed === true || this.workedInBeside(conversation, path) || runsIn(path) || !(await exists(path))) return;
+      if (current?.copy?.path !== path || current.removed === true || this.workedInBeside(conversation, path) || holds(conversation) || !(await exists(path))) return;
       await reckon(conversation, room, path);
-      if (runsIn(path) || (await this.holdsWork(conversation, room, path))) return;
+      if (holds(conversation) || (await this.holdsWork(conversation, room, path))) return;
       await this.removedHeld(conversation, room, path);
     });
   }
