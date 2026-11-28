@@ -40,8 +40,8 @@ export const SESSION_CALL_PATH = '/session/call';
 const PATHS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' };
 const SEARCHES = new Set(['Glob', 'Grep']);
 const READS = new Set(['Read', 'Glob', 'Grep']);
-const ASKING_MODES = new Set(['default', 'acceptEdits', 'plan', 'dontAsk']);
-const EDITING_MODE = 'acceptEdits';
+const ASKS_NOTHING = 'bypassPermissions';
+const EDITS_UNASKED = 'acceptEdits';
 const READ_ONLY = new Set(['ls', 'cat', 'echo', 'pwd', 'head', 'tail', 'grep', 'wc', 'stat', 'du']);
 const PLAIN_WORD = /^[\w@%+=:,./-]+$/;
 const GLOB = /[*?[{]/;
@@ -138,7 +138,7 @@ async function fileCall(routing: Routing, call: SessionCall): Promise<Omit<Sessi
     if (target?.moved) changed[field] = target.path;
   }
   if (Object.keys(changed).length === 0) return {};
-  const unasked = READS.has(tool) ? ASKING_MODES.has(mode) : mode === EDITING_MODE;
+  const unasked = READS.has(tool) ? mode !== ASKS_NOTHING : mode === EDITS_UNASKED;
   const kept = await Promise.all(named.map(async ({ from, target }) => (await routing.started(from)) && (await routing.stays(target))));
   return { input: { ...input, ...changed }, ...(unasked && kept.every(Boolean) ? { allow: true as const } : {}) };
 }
@@ -150,7 +150,7 @@ function replaced(source: string, word: Word, path: string): string {
 }
 
 async function readsOnly(routing: Routing, call: SessionCall, { plain }: Commands, from: Target | null): Promise<boolean> {
-  if (plain === null || !ASKING_MODES.has(call.mode)) return false;
+  if (plain === null || call.mode === ASKS_NOTHING) return false;
   for (const [command, ...operands] of plain) {
     if (!command!.whole || !READ_ONLY.has(command!.value)) return false;
     for (const operand of operands) {
@@ -199,12 +199,14 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
   if (from === null && edits.length === 0) return {};
   let command = source;
   for (const { word, text } of edits.reverse()) command = `${command.slice(0, word.start)}${text}${command.slice(word.end)}`;
+  const allow = await readsOnly(routing, call, read, from);
   if (from !== null && inside !== null) {
     await mkdir(from.path, { recursive: true });
     const back = `house_status=$? house_copy=${spelled(from.copy)}; case $PWD/ in "$house_copy"/*) cd ${spelled(inside.room.folder)}"\${PWD#"$house_copy"}" 2>/dev/null;; esac; (exit $house_status)`;
-    command = `cd ${spelled(from.path)} || exit\n${command}${read.complete ? `\n${back}` : ''}`;
+    const returns = read.complete && (allow || call.mode === ASKS_NOTHING);
+    command = returns ? `cd ${spelled(from.path)} || exit\n${command}\n${back}` : `cd ${spelled(from.path)}\n${command}`;
   }
-  return { input: { ...input, command }, ...((await readsOnly(routing, call, read, from)) ? { allow: true as const } : {}) };
+  return { input: { ...input, command }, ...(allow ? { allow: true as const } : {}) };
 }
 
 export async function routed(copies: LocalCopies, call: SessionCall, reaching: Reaching): Promise<SessionAnswer> {

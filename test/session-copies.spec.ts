@@ -2,7 +2,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
+import { catalogue } from './catalogue.ts';
 import { settle, until, type Received } from './double.ts';
 import { hostKit, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit } from './kit.ts';
@@ -198,7 +200,7 @@ it('gives each session a copy and a name of its own, and calls of one session th
 });
 
 it("links into the copy each attachment another folder of the Room holds, and writes the Room's skills", async () => {
-  const stage = await staged();
+  const stage = await staged({ skills: [], tools: { guide: catalogue(listSkills().map((skill) => skill.name), () => ({})) } });
   const { notes, rooms, hosted } = stage;
   notes.upload('photo.jpg', Buffer.from('a photo'));
   notes.skills = [{ name: 'weeding', own: true, files: { 'SKILL.md': '---\nname: weeding\ndescription: Weed.\n---\n' } }];
@@ -241,6 +243,16 @@ it("runs a Bash command whose working folder is in a Room's folder in the matchi
 
   const other = shell(hosted, notes.repository, await bashed(stage, 'cd / && true', { cwd: notes.repository }));
   expect(other).toEqual({ status: 0, stdout: '', cwd: '/' });
+});
+
+it("changes only the working folder of a Bash command Claude Code's own rules are to judge", async () => {
+  const stage = await staged();
+  const { notes } = stage;
+  const copy = copyOf(stage, notes);
+
+  for (const mode of ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto']) {
+    expect(await bashed(stage, 'touch a.md && npm test', { cwd: join(notes.repository, 'beds'), mode })).toBe(`cd ${copy}/beds\ntouch a.md && npm test`);
+  }
 });
 
 it("points into the copy every word of a Bash command that names the Room's folder, and leaves longer text as written", async () => {
@@ -407,7 +419,7 @@ it('answers allow only where the permission mode would have run the call in the 
   const edit = { file_path: join(room, 'plan.md'), old_string: 'a', new_string: 'b' };
   const ran = (command: string) => ({ command });
 
-  for (const mode of ['default', 'acceptEdits', 'plan', 'dontAsk']) {
+  for (const mode of ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto']) {
     expect(await decided(mode, 'Read', read)).toBe('allow');
     expect(await decided(mode, 'Grep', { pattern: 'beans' })).toBe('allow');
     expect(await decided(mode, 'Read', read, { cwd: hosted.workingDirectory })).toBeUndefined();
@@ -436,9 +448,9 @@ it('answers allow only where the permission mode would have run the call in the 
   expect(await decided('acceptEdits', 'Write', write)).toBe('allow');
   expect(await decided('acceptEdits', 'Edit', edit)).toBe('allow');
   expect(await decided('acceptEdits', 'Write', write, { cwd: hosted.workingDirectory })).toBeUndefined();
-  for (const mode of ['default', 'plan', 'dontAsk']) expect(await decided(mode, 'Write', write)).toBeUndefined();
-  for (const mode of ['bypassPermissions', 'auto']) {
-    for (const [tool, input] of [['Read', read], ['Write', write], ['Bash', ran('ls')], ['Bash', ran('rm plan.md')]] as const) expect(await decided(mode, tool, input)).toBeUndefined();
+  for (const mode of ['default', 'plan', 'dontAsk', 'auto']) expect(await decided(mode, 'Write', write)).toBeUndefined();
+  for (const [tool, input] of [['Read', read], ['Write', write], ['Bash', ran('ls')], ['Bash', ran('rm plan.md')]] as const) {
+    expect(await decided('bypassPermissions', tool, input)).toBeUndefined();
   }
 
   await symlink('/etc', join(copyOf(stage, notes), 'linked'));
