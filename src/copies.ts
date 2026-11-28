@@ -1052,6 +1052,7 @@ export class LocalCopies {
   private readonly folders = new Map<string, RoomFolder>();
   private readonly places = new Map<string, Placed>();
   private readonly sessions = new Map<string, Session>();
+  private readonly making = new Map<string, Promise<string | null>>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Set<string>();
@@ -2184,29 +2185,44 @@ export class LocalCopies {
     return this.sessions.get(sessionId(of))?.name;
   }
 
-  sessionCopy(of: SessionOf, room: KeptRoom, connected: boolean): Promise<string | null> {
+  async sessionCopy(of: SessionOf, room: KeptRoom, connected: boolean): Promise<string | null> {
+    const key = sessionCopyKey(sessionId(of), room.ref);
+    const standing = this.making.has(key) ? null : await this.standingCopy(of, room.ref);
+    if (standing !== null) return standing;
+    if (!this.making.has(key)) {
+      if (!connected) return null;
+      this.making.set(key, this.exclusive(key, () => this.sessionCopyMade(of, room)).finally(() => this.making.delete(key)));
+    }
+    return this.making.get(key)!;
+  }
+
+  private async standingCopy(of: SessionOf, room: string): Promise<string | null> {
+    const id = sessionId(of);
+    const key = sessionCopyKey(id, room);
+    const held = this.sessions.get(id)?.rooms[room]?.path;
+    return held !== undefined && this.copies.has(key) && (await exists(held)) && (await exists(manifestOf(key))) ? held : null;
+  }
+
+  private async sessionCopyMade(of: SessionOf, room: KeptRoom): Promise<string | null> {
     const id = sessionId(of);
     const key = sessionCopyKey(id, room.ref);
-    return this.exclusive(key, async () => {
-      const held = this.sessions.get(id)?.rooms[room.ref]?.path;
-      if (held !== undefined && this.copies.has(key) && (await exists(held)) && (await exists(manifestOf(key)))) return held;
-      if (!connected) return null;
-      try {
-        const reached = await this.reachedRoom(room.ref);
-        if (reached?.level !== 'keep') return null;
-        const path = held ?? join(copiesFolder(), await this.sessionNamed(of), reached.room_handle);
-        await this.forgotten(key);
-        await this.made(key, reached, path, this.owner);
-        await this.sessionSaved(id, (session) => ({
-          ...session,
-          rooms: { ...session.rooms, [room.ref]: { path, written: Date.now(), told: session.rooms[room.ref]?.told ?? {} } },
-        }));
-        return path;
-      } catch (error) {
-        logged(`${rootOf(room.handle)}: no copy for the session ${of.session}, so its call runs as written: ${error instanceof NotReady ? NOT_READY : houseCause(error)}`);
-        return null;
-      }
-    });
+    try {
+      const standing = await this.standingCopy(of, room.ref);
+      if (standing !== null) return standing;
+      const reached = await this.reachedRoom(room.ref);
+      if (reached?.level !== 'keep') return null;
+      const path = this.sessions.get(id)?.rooms[room.ref]?.path ?? join(copiesFolder(), await this.sessionNamed(of), reached.room_handle);
+      await this.sessionSaved(id, (session) => ({
+        ...session,
+        rooms: { ...session.rooms, [room.ref]: { path, written: Date.now(), told: session.rooms[room.ref]?.told ?? {} } },
+      }));
+      await this.forgotten(key);
+      await this.made(key, reached, path, this.owner);
+      return path;
+    } catch (error) {
+      logged(`${rootOf(room.handle)}: no copy for the session ${of.session}, so its call runs as written: ${error instanceof NotReady ? NOT_READY : houseCause(error)}`);
+      return null;
+    }
   }
 
   private sessionNamed(of: SessionOf): Promise<string> {

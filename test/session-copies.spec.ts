@@ -434,6 +434,43 @@ it('keeps the notice for the next call where Claude Code gave up on the hook whi
   });
 });
 
+it("records the copy's path before it makes the copy, and answers a call into a standing copy while the copy's save runs", async () => {
+  const stage = await staged();
+  const { hosted, rooms, notes } = stage;
+  const copy = copyOf(stage, notes);
+  const read = { file_path: join(notes.repository, 'plan.md') };
+  let letRead!: () => void;
+  const reading = new Promise<void>((resolve) => (letRead = resolve));
+  let discovering = 0;
+  hosted.house.route('POST', '/kit/door/rooms/discover', async () => {
+    discovering++;
+    await reading;
+    return { body: { bounds: { max_authored_file_bytes: 1_000_000, max_prefixes: 256 }, authorities: [notes.authority()] } };
+  });
+  const first = hooked(stage, 'Read', read);
+  await until(() => discovering > 0);
+  expect(await sessionRecords(hosted)).toMatchObject([{ name: 'claude-4', rooms: { [notes.ref]: { path: copy } } }]);
+  await absent(copy);
+  const beside = hooked(stage, 'Read', read);
+  letRead();
+  expect([await first, await beside].map((output) => output!.updatedInput)).toEqual([{ file_path: join(copy, 'plan.md') }, { file_path: join(copy, 'plan.md') }]);
+
+  let letSave!: () => void;
+  const saving = new Promise<void>((resolve) => (letSave = resolve));
+  let saves = 0;
+  hosted.house.route('POST', '/kit/door/update', async () => {
+    saves++;
+    await saving;
+    return { status: 503, body: { error: { code: 'house_unavailable', retryable: false } } };
+  });
+  await writeFile(join(copy, 'plan.md'), 'Plant peas\n');
+  await until(() => saves > 0);
+  expect(await hooked(stage, 'Read', read)).toEqual({ hookEventName: 'PreToolUse', updatedInput: { file_path: join(copy, 'plan.md') } });
+  expect(await bashed(stage, 'cat plan.md', { cwd: notes.repository })).toContain(`cd ${copy} || exit`);
+  letSave();
+  expect(rooms.edits()).toEqual([]);
+});
+
 it('answers allow only where the permission mode would have run the call in the working folder without asking', async () => {
   const stage = await staged();
   const { hosted, notes } = stage;
