@@ -30,8 +30,12 @@ export async function shellDocument(bridge: Pick<Bridge, 'tool'>, path: string):
   return document;
 }
 
+export function houseInstructions(): string {
+  return agentInstructions().join('\n');
+}
+
 function block(base: string, last: string): string {
-  return [agentInstructions().join('\n'), base, last.replace(/\n$/, '')].filter((part) => part !== '').join('\n\n');
+  return [houseInstructions(), base, last.replace(/\n$/, '')].filter((part) => part !== '').join('\n\n');
 }
 
 export function instructions(base: string): string {
