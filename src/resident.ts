@@ -128,7 +128,14 @@ export async function resident(): Promise<void> {
   const forgotten = await forgetRecordedRelay();
   if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
-  const copies = new LocalCopies(house, launchDirectories, { caller: conversationCaller, changed: () => changed(), made: () => idleCopies.look() });
+  const copies = new LocalCopies(house, launchDirectories, {
+    caller: conversationCaller,
+    changed: () => {
+      conversations.timeIdleEnds();
+      changed();
+    },
+    made: () => idleCopies.look(),
+  });
   await copies.load();
   const moved = await moveIntoHouse(copies);
   if (moved !== null) restart(moved);
@@ -267,6 +274,7 @@ export async function resident(): Promise<void> {
     },
     oneWayCall: (oneWayCall) => {
       if (oneWayCall.type === 'watching') conversations.watching(oneWayCall.watching);
+      if (oneWayCall.type === 'idle_end') conversations.idleEnd(oneWayCall.seconds);
       if (oneWayCall.type === 'run') waits.heard(oneWayCall);
       if (oneWayCall.type === 'work_available' && oneWayCall.subject === 'agents') logged(agents.refresh());
       if (oneWayCall.type === 'work_available' && oneWayCall.subject === 'rooms') {

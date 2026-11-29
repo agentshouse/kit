@@ -402,6 +402,13 @@ async function directive(
       await turnEnded(client, sessionId);
     }, Number(delay));
   }
+  if (name === 'unprompted') {
+    const [delay, ...script] = rest;
+    // The CLI sends what its spec names the milliseconds it names after the prompt asked, in no turn of its own.
+    setTimeout(async () => {
+      for (const step of script.join(' ').split(';')) await directive(client, sessionId, step.trim());
+    }, Number(delay));
+  }
   if (name === 'ask' && !asks(sessionId, 'session/request_permission')) log({ unasked: 'session/request_permission' });
   else if (name === 'ask') {
     const response = await client.request('session/request_permission', {
@@ -682,11 +689,15 @@ const app = agent({ name: 'adapter-double' })
     if (kind !== 'grok-build') throw RequestError.methodNotFound('_x.ai/session/rename');
     return { success: true };
   })
-  .onRequest('_session/steering', STEERING, ({ params, client }) => {
+  .onRequest('_session/steering', STEERING, async ({ params, client }) => {
     const text = promptText(params.prompt);
     log({ method: '_session/steering', params, text });
     if (!steers) throw RequestError.methodNotFound('_session/steering');
-    if (existsSync(join(home, 'refuse-steering'))) throw new RequestError(-32603, 'the steer was refused');
+    if (existsSync(join(home, 'refuse-steering'))) {
+      // Twenty milliseconds refuses the steer as soon as the spec stops holding it.
+      while (existsSync(join(home, 'hold-steering'))) await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new RequestError(-32603, 'the steer was refused');
+    }
     const steps = directives(text);
     if ((kind === 'codex-acp' ? turning : prompting).has(params.sessionId)) {
       void (async () => {
