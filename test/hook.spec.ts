@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { listSkills } from '@agentshouse/skills';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { serveCatalogue } from './catalogue.ts';
+import { codexTrust } from './codex-trust.ts';
 import { startHouse, until } from './double.ts';
 import { hostKit, type Hosted } from './environment.ts';
 import { accountOf, placeKit, runKit, temporaryDirectory, temporaryHome } from './kit.ts';
@@ -13,6 +14,8 @@ import { ROOTED, supervision } from './supervision.ts';
 const COMMAND = 'h="$HOME/.agents/house"; [ ! -x "$h/bin/house" ] || [ ! -x "$h/launchers/hook" ] || exec "$h/launchers/hook"';
 const ENTRY = { matcher: 'Write|Edit|NotebookEdit|Read|Glob|Grep|Bash', hooks: [{ type: 'command', command: COMMAND, timeout: 300 }] };
 const THEIRS = { matcher: 'Bash', hooks: [{ type: 'command', command: 'their-guard', timeout: 5 }] };
+const CODEX_ENTRY = { matcher: 'apply_patch|Bash', hooks: [{ type: 'command', command: COMMAND, timeout: 300 }] };
+const CODEX_HOOKS = { description: 'Mine', hooks: { PreToolUse: [THEIRS], Stop: [{ hooks: [{ type: 'command', command: 'their-stop' }] }] } };
 const PERSONS = {
   model: 'opus',
   env: { ANTHROPIC_API_KEY: 'sk-theirs' },
@@ -22,6 +25,20 @@ const PERSONS = {
 
 function settingsOf(home: string): string {
   return join(accountOf(home), '.claude', 'settings.json');
+}
+
+function codexOf(home: string, file: string): string {
+  return join(accountOf(home), '.codex', file);
+}
+
+function grokOf(home: string, file: string): string {
+  return join(accountOf(home), '.grok', 'hooks', file);
+}
+
+async function unchanged(files: string[], again: () => Promise<void>): Promise<void> {
+  const before = await Promise.all(files.map(async (file) => [await readFile(file, 'utf8'), (await stat(file)).mtimeMs]));
+  await again();
+  expect(await Promise.all(files.map(async (file) => [await readFile(file, 'utf8'), (await stat(file)).mtimeMs]))).toEqual(before);
 }
 
 async function put(file: string, text: string): Promise<void> {
@@ -82,6 +99,106 @@ it('adds the entry at installation', async () => {
 
   expect(await kit.exited).toBe(0);
   expect(await read(settingsOf(home))).toEqual({ model: 'opus', hooks: { PreToolUse: [ENTRY] } });
+  expect(await read(codexOf(home, 'hooks.json'))).toEqual({ hooks: { PreToolUse: [CODEX_ENTRY] } });
+  expect(await readFile(codexOf(home, 'config.toml'), 'utf8')).toBe(`${codexTrust(codexOf(home, 'hooks.json'), 0).join('\n')}\n`);
+  expect(await read(grokOf(home, 'house.json'))).toEqual({ hooks: { PreToolUse: [ENTRY] } });
+});
+
+it("adds its one pre-tool entry to Codex's user hooks and records Codex's trust of it in Codex's settings, beside every setting the person has, and a second start changes nothing", async () => {
+  const theirs = (home: string) => ['# kept as it was', 'model = "gpt-5.5"', '', ...codexTrust(codexOf(home, 'hooks.json'), 0, 'sha256:theirs'), ''];
+  const hosted = await hostKit([{}], {
+    prepare: async (home) => {
+      await put(codexOf(home, 'hooks.json'), JSON.stringify(CODEX_HOOKS));
+      await put(codexOf(home, 'config.toml'), theirs(home).join('\n'));
+    },
+  });
+  const [hooks, config] = [codexOf(hosted.home, 'hooks.json'), codexOf(hosted.home, 'config.toml')];
+
+  expect(await read(hooks)).toEqual({ ...CODEX_HOOKS, hooks: { ...CODEX_HOOKS.hooks, PreToolUse: [THEIRS, CODEX_ENTRY] } });
+  expect(await readFile(config, 'utf8')).toBe([...theirs(hosted.home), ...codexTrust(hooks, 1), ''].join('\n'));
+  await unchanged([hooks, config], () => hosted.restart());
+});
+
+it("writes Codex's user hooks where its own home variable puts them, keying its trust by the real path Codex takes that home at", async () => {
+  const real = await realpath(await temporaryDirectory());
+  const linked = join(await temporaryDirectory(), 'codex');
+  await symlink(real, linked);
+  const hosted = await hostKit([{}], { environment: { CODEX_HOME: linked } });
+
+  expect(await read(join(real, 'hooks.json'))).toEqual({ hooks: { PreToolUse: [CODEX_ENTRY] } });
+  expect(await readFile(join(real, 'config.toml'), 'utf8')).toBe(`${codexTrust(join(real, 'hooks.json'), 0).join('\n')}\n`);
+  await expect(stat(codexOf(hosted.home, 'hooks.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it("replaces only its own Codex entry where an earlier release wrote another, in the place it had, and records Codex's trust of the changed entry there", async () => {
+  const earlier = { matcher: 'Bash', hooks: [{ type: 'command', command: 'h="$HOME/.agents/house"; exec "$h/launchers/hook"', timeout: 10 }] };
+  const after = { matcher: 'apply_patch', hooks: [{ type: 'command', command: 'their-patch-check' }] };
+  const theirs = (home: string) => codexTrust(codexOf(home, 'hooks.json'), 2, 'sha256:theirs');
+  const hosted = await hostKit([{}], {
+    prepare: async (home) => {
+      await put(codexOf(home, 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [THEIRS, earlier, after] } }));
+      await put(codexOf(home, 'config.toml'), [...codexTrust(codexOf(home, 'hooks.json'), 1, 'sha256:earlier'), '', ...theirs(home), ''].join('\n'));
+    },
+  });
+  const hooks = codexOf(hosted.home, 'hooks.json');
+
+  expect(await read(hooks)).toEqual({ hooks: { PreToolUse: [THEIRS, CODEX_ENTRY, after] } });
+  expect(await readFile(codexOf(hosted.home, 'config.toml'), 'utf8')).toBe([...codexTrust(hooks, 1), '', ...theirs(hosted.home), ''].join('\n'));
+});
+
+it("records Codex's trust again at its entry's new place where the person's own hooks move it", async () => {
+  const hosted = await hostKit();
+  const hooks = codexOf(hosted.home, 'hooks.json');
+  await writeFile(hooks, JSON.stringify({ hooks: { PreToolUse: [THEIRS, CODEX_ENTRY] } }));
+
+  await hosted.restart();
+
+  expect(await read(hooks)).toEqual({ hooks: { PreToolUse: [THEIRS, CODEX_ENTRY] } });
+  expect(await readFile(codexOf(hosted.home, 'config.toml'), 'utf8')).toBe([...codexTrust(hooks, 0), '', ...codexTrust(hooks, 1), ''].join('\n'));
+});
+
+it("leaves Codex's user hooks that hold no JSON object as they were, records no trust, and its log says why", async () => {
+  const text = '{ "hooks": {} // theirs\n}\n';
+  const hosted = await hostKit([{}], { prepare: (home) => put(codexOf(home, 'hooks.json'), text) });
+  const hooks = codexOf(hosted.home, 'hooks.json');
+
+  expect(await until(() => hosted.kit.stderr().split('\n').find((line) => line.includes(hooks)))).toBe(`kit: Codex's hook could not be added: ${hooks} holds no JSON object`);
+  expect(await readFile(hooks, 'utf8')).toBe(text);
+  await expect(stat(codexOf(hosted.home, 'config.toml'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it("leaves Codex's settings that are no TOML as they were, and its log says why", async () => {
+  const text = 'model = \n';
+  const hosted = await hostKit([{}], { prepare: (home) => put(codexOf(home, 'config.toml'), text) });
+  const config = codexOf(hosted.home, 'config.toml');
+
+  expect(await until(() => hosted.kit.stderr().split('\n').find((line) => line.includes(config)))).toBe(`kit: Codex's hook could not be added: ${config} is not TOML`);
+  expect(await readFile(config, 'utf8')).toBe(text);
+});
+
+it("adds Grok Build's entry, the very entry it adds to Claude Code's settings, in its own file of Grok's user hooks folder, so Grok, which also reads those settings and runs identical handlers once, runs it once per call; a second start changes nothing", async () => {
+  const mine = { hooks: { PreToolUse: [{ matcher: 'run_terminal_command', hooks: [{ type: 'command', command: 'their-grok-guard' }] }] } };
+  const hosted = await hostKit([{}], {
+    prepare: async (home) => {
+      await put(settingsOf(home), JSON.stringify(PERSONS));
+      await put(grokOf(home, 'mine.json'), JSON.stringify(mine));
+    },
+  });
+  const file = grokOf(hosted.home, 'house.json');
+
+  const grok = (await read(file)) as { hooks: { PreToolUse: unknown[] } };
+  expect(grok).toEqual({ hooks: { PreToolUse: [ENTRY] } });
+  expect(((await read(settingsOf(hosted.home))) as { hooks: { PreToolUse: unknown[] } }).hooks.PreToolUse).toContainEqual(grok.hooks.PreToolUse[0]);
+  expect(await read(grokOf(hosted.home, 'mine.json'))).toEqual(mine);
+  await unchanged([file, settingsOf(hosted.home)], () => hosted.restart());
+});
+
+it("writes Grok Build's entry where Grok's own home variable puts its hooks folder", async () => {
+  const moved = await temporaryDirectory();
+  const hosted = await hostKit([{}], { environment: { GROK_HOME: moved } });
+
+  expect(await read(join(moved, 'hooks', 'house.json'))).toEqual({ hooks: { PreToolUse: [ENTRY] } });
+  await expect(stat(grokOf(hosted.home, 'house.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('replaces only its own entry where an earlier release wrote another, which it knows by its command, in the place it had', async () => {

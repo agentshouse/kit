@@ -127,7 +127,7 @@ export const CLIS: Record<string, Cli> = {
   'codex-acp': {
     name: 'Codex',
     bin: 'codex',
-    minimum: '0.165.0',
+    minimum: '0.166.0',
     install: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
     update: 'codex update',
     adapter: {

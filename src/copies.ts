@@ -109,7 +109,7 @@ interface EarlierPlace extends Omit<Placed, 'copy' | 'ended' | 'removed'> {
 }
 
 export interface SessionOf {
-  cli: 'claude';
+  cli: 'claude' | 'codex' | 'grok';
   session: string;
   conversation?: string;
 }

@@ -196,7 +196,7 @@ it("runs a conversation on a CLI below its minimum, reported with the minimum an
     },
   });
   const reported = await report(hosted, (agents) => agents.some((agent) => agent.kind === 'codex-acp'));
-  expect(reported.find((agent) => agent.kind === 'codex-acp')).toMatchObject({ kind: 'codex-acp', release: '0.150.0', minimum: '0.165.0', update: 'codex update', failure: null });
+  expect(reported.find((agent) => agent.kind === 'codex-acp')).toMatchObject({ kind: 'codex-acp', release: '0.150.0', minimum: '0.166.0', update: 'codex update', failure: null });
 
   expect(await open(hosted, 'conversation-1', 'agent-1')).toEqual({ provider_session_id: expect.any(String) });
   expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${join(userBin(hosted.home), 'codex')} 0.150.0`);

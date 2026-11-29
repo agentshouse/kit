@@ -2,7 +2,9 @@
 import { request } from 'node:http';
 import { text } from 'node:stream/consumers';
 
-interface ClaudeEvent {
+type Cli = 'claude' | 'codex' | 'grok';
+
+interface PreToolEvent {
   hook_event_name?: unknown;
   hookEventName?: unknown;
   turn_id?: unknown;
@@ -19,8 +21,15 @@ interface Answer {
   told?: string;
 }
 
-function claudes(event: ClaudeEvent): boolean {
-  return event.hook_event_name === 'PreToolUse' && event.hookEventName === undefined && event.turn_id === undefined;
+function cliOf(event: PreToolEvent): Cli | null {
+  if (event.hook_event_name !== 'PreToolUse') return null;
+  if (event.hookEventName === 'pre_tool_use') return 'grok';
+  if (event.hookEventName !== undefined) return null;
+  return event.turn_id === undefined ? 'claude' : 'codex';
+}
+
+function allows(cli: Cli, { input, allow }: Answer): boolean {
+  return cli === 'codex' ? input !== undefined : cli === 'claude' && allow === true;
 }
 
 function asked(socketPath: string, body: unknown): Promise<Answer> {
@@ -33,22 +42,24 @@ function asked(socketPath: string, body: unknown): Promise<Answer> {
   });
 }
 
-const event = JSON.parse(await text(process.stdin)) as ClaudeEvent;
-if (claudes(event)) {
-  const { input, allow, told } = await asked(process.env.HOUSE_BRIDGE ?? process.argv[2]!, {
-    cli: 'claude',
+const event = JSON.parse(await text(process.stdin)) as PreToolEvent;
+const cli = cliOf(event);
+if (cli !== null) {
+  const answer = await asked(process.env.HOUSE_BRIDGE ?? process.argv[2]!, {
+    cli,
     session: event.session_id,
     cwd: event.cwd,
     home: process.env.HOME,
     mode: event.permission_mode,
-    project: process.env.CLAUDE_PROJECT_DIR ?? null,
+    project: cli === 'claude' ? (process.env.CLAUDE_PROJECT_DIR ?? null) : null,
     tool: event.tool_name,
     input: event.tool_input,
   });
+  const { input, told } = answer;
   if (input !== undefined || told !== undefined) {
     const output = {
       hookEventName: 'PreToolUse',
-      ...(allow === true ? { permissionDecision: 'allow' } : {}),
+      ...(allows(cli, answer) ? { permissionDecision: 'allow' } : {}),
       ...(input === undefined ? {} : { updatedInput: input }),
       ...(told === undefined ? {} : { additionalContext: told }),
     };
