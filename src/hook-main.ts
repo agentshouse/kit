@@ -8,6 +8,7 @@ interface PreToolEvent {
   hook_event_name?: unknown;
   hookEventName?: unknown;
   turn_id?: unknown;
+  toolInputTruncated?: unknown;
   session_id: string;
   cwd: string;
   permission_mode: string;
@@ -19,6 +20,7 @@ interface Answer {
   input?: Record<string, unknown>;
   allow?: boolean;
   told?: string;
+  refused?: string;
 }
 
 function cliOf(event: PreToolEvent): Cli | null {
@@ -30,6 +32,17 @@ function cliOf(event: PreToolEvent): Cli | null {
 
 function allows(cli: Cli, { input, allow }: Answer): boolean {
   return cli === 'codex' ? input !== undefined : cli === 'claude' && allow === true;
+}
+
+function outputOf(cli: Cli, answer: Answer): Record<string, unknown> | null {
+  const { input, told, refused } = answer;
+  if (refused !== undefined) return { permissionDecision: 'deny', permissionDecisionReason: refused };
+  if (input === undefined && told === undefined) return null;
+  return {
+    ...(allows(cli, answer) ? { permissionDecision: 'allow' } : {}),
+    ...(input === undefined ? {} : { updatedInput: input }),
+    ...(told === undefined ? {} : { additionalContext: told }),
+  };
 }
 
 function asked(socketPath: string, body: unknown): Promise<Answer> {
@@ -54,15 +67,8 @@ if (cli !== null) {
     project: cli === 'claude' ? (process.env.CLAUDE_PROJECT_DIR ?? null) : null,
     tool: event.tool_name,
     input: event.tool_input,
+    cut: event.toolInputTruncated === true,
   });
-  const { input, told } = answer;
-  if (input !== undefined || told !== undefined) {
-    const output = {
-      hookEventName: 'PreToolUse',
-      ...(allows(cli, answer) ? { permissionDecision: 'allow' } : {}),
-      ...(input === undefined ? {} : { updatedInput: input }),
-      ...(told === undefined ? {} : { additionalContext: told }),
-    };
-    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: output })}\n`);
-  }
+  const output = outputOf(cli, answer);
+  if (output !== null) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...output } })}\n`);
 }

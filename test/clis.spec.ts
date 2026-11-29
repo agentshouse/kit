@@ -10,7 +10,7 @@ import { clocked, hostKit, lastCall, outcome, userBin, type Hosted } from './env
 import { accountOf, alive } from './kit.ts';
 
 const KINDS = Object.keys(BINS);
-const NEXT: Record<string, string> = { 'codex-acp': '0.167.0', 'claude-agent-acp': '2.1.318', 'grok-build': '1.0.48' };
+const NEXT: Record<string, string> = { 'codex-acp': '0.167.0', 'claude-agent-acp': '2.1.318', 'grok-build': '1.0.61' };
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const FAST_DEADLINES = fileURLToPath(new URL('./fast-deadlines.ts', import.meta.url));
@@ -152,7 +152,7 @@ it.each(KINDS)('gives a %s conversation its login shell PATH with Kit shims and 
 
 it.each([
   ['codex-acp', '0.167.0'],
-  ['grok-build', '1.0.48'],
+  ['grok-build', '1.0.61'],
 ])('runs a %s replaced between two conversations at its new version in the second while the first keeps its own', async (kind, next) => {
   const hosted = await hostKit([{ kind }]);
   const cli = join(userBin(hosted.home), BINS[kind]!);
@@ -188,15 +188,17 @@ it.each(KINDS)('runs a %s its official installer placed beneath the home when th
 });
 
 it("runs a conversation on a CLI below its minimum, reported with the minimum and the CLI's update command, while a CLI that did not install refuses its own", async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp' }, { kind: 'claude-agent-acp' }], {
+  const hosted = await hostKit([{ kind: 'codex-acp' }, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }], {
     prepare: async (home) => {
       placeUserCli(userBin(home), 'codex-acp', '0.150.0');
+      placeUserCli(userBin(home), 'grok-build', '1.0.58');
       await rm(join(userBin(home), 'claude'));
       await writeFile(join(home, 'install-fail'), 'claude-agent-acp\n');
     },
   });
-  const reported = await report(hosted, (agents) => agents.some((agent) => agent.kind === 'codex-acp'));
+  const reported = await report(hosted, (agents) => agents.some((agent) => agent.kind === 'codex-acp') && agents.some((agent) => agent.kind === 'grok-build'));
   expect(reported.find((agent) => agent.kind === 'codex-acp')).toMatchObject({ kind: 'codex-acp', release: '0.150.0', minimum: '0.166.0', update: 'codex update', failure: null });
+  expect(reported.find((agent) => agent.kind === 'grok-build')).toMatchObject({ kind: 'grok-build', release: '1.0.58', minimum: '1.0.59', update: 'grok update', failure: null });
 
   expect(await open(hosted, 'conversation-1', 'agent-1')).toEqual({ provider_session_id: expect.any(String) });
   expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${join(userBin(hosted.home), 'codex')} 0.150.0`);
@@ -260,13 +262,13 @@ it("reports the read of a CLI's latest link change when an earlier read of the s
   await until(async () => (await hosted.adapterLog()).some((entry) => entry.heldProbe === 'grok-older'));
 
   await offer('grok-newer');
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', '1.0.49');
+  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', '1.0.62');
   await report(hosted, (agents) => (agents[0]!.models as { model: string }[])[0]!.model === 'grok-newer');
   await rm(join(hosted.home, 'probe-hold'));
   await until(async () => (await hosted.adapterLog()).some((entry) => entry.releasedProbe === 'grok-older'));
   await settle();
 
-  expect(reported(hosted).at(-1)!.agents).toMatchObject([{ release: '1.0.49', models: [{ model: 'grok-newer', name: 'grok-newer', efforts: ['high'] }] }]);
+  expect(reported(hosted).at(-1)!.agents).toMatchObject([{ release: '1.0.62', models: [{ model: 'grok-newer', name: 'grok-newer', efforts: ['high'] }] }]);
 });
 
 it.each(KINDS)("runs a %s whose link the update command at Kit start moved at the new version in the next conversation, while the running one keeps its own and Kit runs on", async (kind) => {
@@ -481,15 +483,15 @@ it.each([
     async (home: string) => {
       await mkdir(join(home, 'physical', 'work'), { recursive: true });
       await symlink(join(home, 'physical', 'work'), join(home, 'link'));
-      placeUserCli(join(home, 'elsewhere'), 'grok-build', '1.0.49');
-      placeUserCli(join(home, 'physical', 'elsewhere'), 'grok-build', '1.0.50');
+      placeUserCli(join(home, 'elsewhere'), 'grok-build', '1.0.62');
+      placeUserCli(join(home, 'physical', 'elsewhere'), 'grok-build', '1.0.63');
       await writeFile(join(accountOf(home), '.profile'), `cd "${join(home, 'link')}"\nPATH="../elsewhere"\n`);
     },
   ],
   [
     'an empty entry in the directory it ends its profile in',
     async (home: string) => {
-      placeUserCli(join(home, 'there'), 'grok-build', '1.0.50');
+      placeUserCli(join(home, 'there'), 'grok-build', '1.0.63');
       await writeFile(join(accountOf(home), '.profile'), `cd "${join(home, 'there')}"\nPATH=":$PATH"\n`);
     },
   ],
@@ -502,7 +504,7 @@ it.each([
   });
 
   expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
-  expect((await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!.cli).toMatchObject({ release: '1.0.50' });
+  expect((await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!.cli).toMatchObject({ release: '1.0.63' });
 });
 
 it.each([
@@ -513,11 +515,11 @@ it.each([
   const [known] = await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
   await writeFile(join(hosted.home, refusal), '');
 
-  placeUserCli(userBin(hosted.home), 'grok-build', '1.0.48');
+  placeUserCli(userBin(hosted.home), 'grok-build', '1.0.61');
 
   await until(() => hosted.kit.stderr().includes(`grok-build did not offer its models: ${cause}`));
   await settle();
-  expect(reported(hosted).at(-1)!.agents).toEqual([{ ...known, release: '1.0.48' }]);
+  expect(reported(hosted).at(-1)!.agents).toEqual([{ ...known, release: '1.0.61' }]);
 });
 
 it.each(KINDS)('reports %s signed out when its sign-in check passes but its adapter refuses a session as not signed in', async (kind) => {

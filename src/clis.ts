@@ -202,7 +202,7 @@ export const CLIS: Record<string, Cli> = {
   'grok-build': {
     name: 'Grok Build',
     bin: 'grok',
-    minimum: '1.0.46',
+    minimum: '1.0.59',
     install: 'curl -fsSL https://x.ai/cli/install.sh | bash',
     update: 'grok update',
     adapter: null,

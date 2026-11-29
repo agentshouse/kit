@@ -31,6 +31,7 @@ interface Staged {
 interface Output {
   hookEventName: string;
   permissionDecision?: string;
+  permissionDecisionReason?: string;
   updatedInput?: Record<string, unknown>;
   additionalContext?: string;
 }
@@ -621,6 +622,45 @@ it.each([
     release();
   },
 );
+
+it("makes a Codex session's copy of a Room its patch names inside the session's own copies folder and tells it with no allow, which Codex takes only beside a rewrite, and leaves an update's context line that reads as a header as written", async () => {
+  const stage = await staged();
+  const { notes, design, takes } = stage;
+  const [copy, other] = [copyOf(stage, notes, 'codex-4'), copyOf(stage, design, 'codex-4')];
+  const codex: Event = { cli: 'codex', cwd: notes.repository };
+  const peas = patched('*** Update File: plan.md', '@@', ' *** Delete File: plan.md', '-Plant beans', '+Plant peas');
+
+  expect(await hooked(stage, 'apply_patch', { command: peas }, codex)).toEqual({
+    hookEventName: 'PreToolUse',
+    permissionDecision: 'allow',
+    updatedInput: { command: peas.replace('*** Update File: plan.md', `*** Update File: ${join(copy, 'plan.md')}`) },
+    additionalContext: notice(notes, copy),
+  });
+  const brief = patched(`*** Update File: ${join(other, 'brief.md')}`, '@@', '-Brief', '+Short brief');
+  expect(await hooked(stage, 'apply_patch', { command: brief }, codex)).toEqual({ hookEventName: 'PreToolUse', additionalContext: notice(design, other) });
+  expect(await readFile(join(other, 'brief.md'), 'utf8')).toBe('Brief\n');
+  expect(takes).toHaveLength(1);
+});
+
+it("sends a Grok file tool's path into the copy beside the text Grok cut from its input over 128 KiB, which Grok then runs whole, and refuses a cut command it would have to change, telling the copy in the refusal", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const [room, copy] = [notes.repository, copyOf(stage, notes, 'grok-4')];
+  const long = `${'y'.repeat(130_000)} #c15a11a15baa5616 [truncated]`;
+  const grok = (cwd = room): Event => ({ cli: 'grok', cwd, fields: { toolInputTruncated: true } });
+
+  expect(await hooked(stage, 'run_terminal_command', { command: `cat > notes.md <<'EOF'\n${long}`, description: 'a long note' }, grok())).toEqual({
+    hookEventName: 'PreToolUse',
+    permissionDecision: 'deny',
+    permissionDecisionReason: [notice(notes, copy), 'this command is too long to move into your copy: write its long text to a file there, then run a shorter command'].join('\n'),
+  });
+  const written = { file_path: join(room, 'notes.md'), content: long };
+  expect(await hooked(stage, 'write', written, grok())).toEqual({ hookEventName: 'PreToolUse', updatedInput: { ...written, file_path: join(copy, 'notes.md') } });
+  const described = { command: 'cat notes.md', description: long };
+  expect(await hooked(stage, 'run_terminal_command', described, grok())).toEqual({ hookEventName: 'PreToolUse', updatedInput: { ...described, command: `cd ${copy}\ncat notes.md` } });
+  expect(await hooked(stage, 'run_terminal_command', { command: `cat > /tmp/notes.md <<'EOF'\n${long}`, description: 'elsewhere' }, grok(hosted.workingDirectory))).toBeNull();
+  await absent(join(copy, 'notes.md'));
+});
 
 it('records each Codex and Grok session by its CLI and the identifier its CLI hands the hook, with its name and copies, and keeps it over a restart', async () => {
   const stage = await staged();

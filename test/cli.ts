@@ -18,7 +18,7 @@ export const BINS: Record<string, string> = {
 export const RELEASES: Record<string, string> = {
   'codex-acp': '0.166.0',
   'claude-agent-acp': '2.1.317',
-  'grok-build': '1.0.47',
+  'grok-build': '1.0.60',
 };
 
 const VERSION_LINES: Record<string, (release: string) => string> = {

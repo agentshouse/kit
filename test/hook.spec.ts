@@ -167,13 +167,16 @@ it("leaves Codex's user hooks that hold no JSON object as they were, records no 
   await expect(stat(codexOf(hosted.home, 'config.toml'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it("leaves Codex's settings that are no TOML as they were, and its log says why", async () => {
-  const text = 'model = \n';
+it.each([
+  ['are no TOML', 'model = \n', 'is not TOML'],
+  ['could not take its trust without changing another setting', 'hooks = { state = {} }\n', 'could not take the key without changing its other settings'],
+])("leaves Codex's settings that %s as they were, adds no entry to Codex's user hooks, and its log says why", async (_name, text, why) => {
   const hosted = await hostKit([{}], { prepare: (home) => put(codexOf(home, 'config.toml'), text) });
   const config = codexOf(hosted.home, 'config.toml');
 
-  expect(await until(() => hosted.kit.stderr().split('\n').find((line) => line.includes(config)))).toBe(`kit: Codex's hook could not be added: ${config} is not TOML`);
+  expect(await until(() => hosted.kit.stderr().split('\n').find((line) => line.includes(config)))).toBe(`kit: Codex's hook could not be added: ${config} ${why}`);
   expect(await readFile(config, 'utf8')).toBe(text);
+  await expect(stat(codexOf(hosted.home, 'hooks.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it("adds Grok Build's entry, the very entry it adds to Claude Code's settings, in its own file of Grok's user hooks folder, so Grok, which also reads those settings and runs identical handlers once, runs it once per call; a second start changes nothing", async () => {

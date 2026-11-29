@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { earlierPrefix, kitHome, ownerSocket } from './home.ts';
@@ -44,20 +43,28 @@ function withEntry(groups: readonly unknown[], entry: Table): unknown[] {
   return [...groups.slice(0, at), ...kept(groups[at]).concat(entry), ...groups.slice(at + 1).flatMap(kept)];
 }
 
-async function addEntry(file: string, entry: Table): Promise<number> {
+interface Entered {
+  at: number;
+  write(): Promise<void>;
+}
+
+async function entered(file: string, entry: Table): Promise<Entered> {
   const settings = await jsonSettings(file);
   const { hooks = {} } = settings;
   if (!isTable(hooks)) throw new Error(`${file} holds hooks that are no JSON object`);
   const { [EVENT]: groups = [] } = hooks;
   if (!Array.isArray(groups)) throw new Error(`${file} holds ${EVENT} hooks that are no list`);
-  const entered = withEntry(groups, entry);
-  const at = entered.findIndex((group) => isDeepStrictEqual(group, entry));
-  if (isDeepStrictEqual(entered, groups)) return at;
-  const expected = { ...settings, hooks: { ...hooks, [EVENT]: entered } };
+  const kept = withEntry(groups, entry);
+  const at = kept.findIndex((group) => isDeepStrictEqual(group, entry));
+  if (isDeepStrictEqual(kept, groups)) return { at, write: async () => undefined };
+  const expected = { ...settings, hooks: { ...hooks, [EVENT]: kept } };
   const text = `${JSON.stringify(expected, undefined, 2)}\n`;
   if (!isDeepStrictEqual(JSON.parse(text), expected)) throw new Error(`${file} could not take the hook without changing its other settings`);
-  await replaceFile(file, text);
-  return at;
+  return { at, write: () => replaceFile(file, text) };
+}
+
+async function addEntry(file: string, entry: Table): Promise<void> {
+  await (await entered(file, entry)).write();
 }
 
 function sorted(value: unknown): unknown {
@@ -76,13 +83,14 @@ function codexTrust(): string {
 }
 
 async function codexOwnHome(): Promise<string> {
-  return process.env.CODEX_HOME ? realpath(process.env.CODEX_HOME) : join(homedir(), '.codex');
+  return process.env.CODEX_HOME ? realpath(codexHome()) : codexHome();
 }
 
 async function addCodexEntry(): Promise<void> {
-  const at = await addEntry(join(codexHome(), CODEX_HOOKS), CODEX_ENTRY);
-  const key = `${join(await codexOwnHome(), CODEX_HOOKS)}:${CODEX_EVENT}:${at}:0`;
+  const hooks = await entered(join(codexHome(), CODEX_HOOKS), CODEX_ENTRY);
+  const key = `${join(await codexOwnHome(), CODEX_HOOKS)}:${CODEX_EVENT}:${hooks.at}:0`;
   const trusted = await editToml(join(codexHome(), 'config.toml'), [{ table: ['hooks', 'state', key], key: 'trusted_hash', value: codexTrust() }]);
+  await hooks.write();
   await trusted();
 }
 

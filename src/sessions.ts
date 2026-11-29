@@ -18,12 +18,14 @@ export interface SessionCall extends SessionOf {
   project: string | null;
   tool: string;
   input: Input;
+  cut: boolean;
 }
 
 export interface SessionAnswer {
   input?: Input;
   allow?: true;
   told?: string;
+  refused?: string;
 }
 
 export interface Reaching {
@@ -45,6 +47,8 @@ interface Place {
 export const SESSION_CALL_PATH = '/session/call';
 
 const MARKERS = 'it holds conflict markers';
+const CUT = ' [truncated]';
+const TOO_LONG = 'this command is too long to move into your copy: write its long text to a file there, then run a shorter command';
 
 const PATHS: Record<Cli, Record<string, string>> = {
   claude: { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' },
@@ -262,6 +266,7 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
     edits.push({ word, text: replaced(source, word, `${landed.now}${slash}`) });
   }
   if (from === null && edits.length === 0) return {};
+  if (call.cut && source.includes(CUT)) return { refused: TOO_LONG };
   let command = source;
   for (const { word, text } of edits.reverse()) command = `${command.slice(0, word.start)}${text}${command.slice(word.end)}`;
   const allow = await readsOnly(routing, call, read, from);
@@ -312,5 +317,6 @@ export async function routed(copies: LocalCopies, call: SessionCall, reaching: R
     ...told.map(({ ref, path }) => `your work in ${routing.touched.get(ref)!.handle} happens in your copy ${path}`),
     ...(unsaved.length === 0 ? [] : ['Not saved:', ...unsaved.map((file) => `- ${file.path}: ${file.refused ?? MARKERS}`)]),
   ];
+  if (answer.refused !== undefined) return { refused: [...lines, answer.refused].join('\n') };
   return { ...answer, ...(lines.length === 0 ? {} : { told: lines.join('\n') }) };
 }
