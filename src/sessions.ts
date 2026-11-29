@@ -48,7 +48,7 @@ export const SESSION_CALL_PATH = '/session/call';
 
 const MARKERS = 'it holds conflict markers';
 const CUT = ' [truncated]';
-const TOO_LONG = 'this command is too long to move into your copy: write its long text to a file there, then run a shorter command';
+const TOO_LONG = 'this command is too long for House to see where it works: write its long text to a file with the write tool, then run a shorter command';
 
 const PATHS: Record<Cli, Record<string, string>> = {
   claude: { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' },
@@ -246,10 +246,11 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
   const { input, cwd, home } = call;
   if (typeof input.command !== 'string') return {};
   const source = input.command;
+  const working = await routing.target(cwd);
+  if (call.cut && source.endsWith(CUT)) return { refused: TOO_LONG };
   const read = commandsOf(source, home);
   const here = await physical(cwd);
   const inside = await routing.roomHolding(here);
-  const working = await routing.target(cwd);
   const from = working?.moved ? working : null;
   const edits: { word: Word; text: string }[] = [];
   const start: Place = { was: cwd, now: from?.path ?? cwd };
@@ -266,7 +267,6 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
     edits.push({ word, text: replaced(source, word, `${landed.now}${slash}`) });
   }
   if (from === null && edits.length === 0) return {};
-  if (call.cut && source.includes(CUT)) return { refused: TOO_LONG };
   let command = source;
   for (const { word, text } of edits.reverse()) command = `${command.slice(0, word.start)}${text}${command.slice(word.end)}`;
   const allow = await readsOnly(routing, call, read, from);

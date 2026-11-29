@@ -642,23 +642,25 @@ it("makes a Codex session's copy of a Room its patch names inside the session's 
   expect(takes).toHaveLength(1);
 });
 
-it("sends a Grok file tool's path into the copy beside the text Grok cut from its input over 128 KiB, which Grok then runs whole, and refuses a cut command it would have to change, telling the copy in the refusal", async () => {
+it("sends a Grok file tool's path into the copy beside the text Grok cut from its input over 128 KiB, which Grok then runs whole, and refuses every cut command, whose hidden part may name a Room, telling the copy in the refusal", async () => {
   const stage = await staged();
   const { hosted, notes } = stage;
   const [room, copy] = [notes.repository, copyOf(stage, notes, 'grok-4')];
   const long = `${'y'.repeat(130_000)} #c15a11a15baa5616 [truncated]`;
   const grok = (cwd = room): Event => ({ cli: 'grok', cwd, fields: { toolInputTruncated: true } });
+  const refusal = 'this command is too long for House to see where it works: write its long text to a file with the write tool, then run a shorter command';
+  const refused = { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal };
 
   expect(await hooked(stage, 'run_terminal_command', { command: `cat > notes.md <<'EOF'\n${long}`, description: 'a long note' }, grok())).toEqual({
-    hookEventName: 'PreToolUse',
-    permissionDecision: 'deny',
-    permissionDecisionReason: [notice(notes, copy), 'this command is too long to move into your copy: write its long text to a file there, then run a shorter command'].join('\n'),
+    ...refused,
+    permissionDecisionReason: [notice(notes, copy), refusal].join('\n'),
   });
+  expect(await hooked(stage, 'run_terminal_command', { command: `cat > ${join(room, 'big.md')} <<'EOF'\n${long}`, description: 'a long note' }, grok(hosted.workingDirectory))).toEqual(refused);
+  expect(await hooked(stage, 'run_terminal_command', { command: `printf %s '${long}`, description: 'its target hidden' }, grok(hosted.workingDirectory))).toEqual(refused);
   const written = { file_path: join(room, 'notes.md'), content: long };
   expect(await hooked(stage, 'write', written, grok())).toEqual({ hookEventName: 'PreToolUse', updatedInput: { ...written, file_path: join(copy, 'notes.md') } });
   const described = { command: 'cat notes.md', description: long };
   expect(await hooked(stage, 'run_terminal_command', described, grok())).toEqual({ hookEventName: 'PreToolUse', updatedInput: { ...described, command: `cd ${copy}\ncat notes.md` } });
-  expect(await hooked(stage, 'run_terminal_command', { command: `cat > /tmp/notes.md <<'EOF'\n${long}`, description: 'elsewhere' }, grok(hosted.workingDirectory))).toBeNull();
   await absent(join(copy, 'notes.md'));
 });
 
