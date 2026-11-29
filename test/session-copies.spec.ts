@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
 import { agentInstructions, GUIDE, listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
@@ -19,6 +20,8 @@ const HOUR = 60 * 60_000;
 const HOUSE = agentInstructions().join('\n');
 // Twenty seconds outlast the three a save waits after the last change on a loaded runner.
 const SAVED_MS = 20_000;
+const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
+const MINUTE = 60_000;
 
 interface Staged {
   hosted: Hosted;
@@ -143,6 +146,11 @@ function shell(hosted: Hosted, cwd: string, command: string): { status: number |
 
 async function absent(path: string): Promise<void> {
   await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+}
+
+// In a second the test-only Kit reads its moved clock ten times during an idle end's wait, so a process an idle end would end has ended by then.
+async function idleEndWakes(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
 }
 
 async function disconnected({ hosted }: Staged): Promise<() => void> {
@@ -1252,6 +1260,40 @@ it("holds the idle report while a save of a House-started session's copy of anot
     hookEventName: 'PreToolUse',
     additionalContext: notSaved([join(copy, 'capture', 'x.md'), PROTECTED]),
   });
+});
+
+it("ends no idle process while a save of a House-started session's copy of another Room is due or runs, and ends it once that save ended", async () => {
+  const clock = await clocked();
+  const stage = await staged({ ...clock.hosting, node: IDLE_END_CLOCK });
+  const { hosted, rooms, notes, design } = stage;
+  const { event } = await opened(stage, notes, 'Plan');
+  const beside = join(hosted.workspace, 'copies', 'Plan', design.handle);
+  await hooked(stage, 'Read', { file_path: join(design.repository, 'brief.md') }, event);
+  await until(() => hosted.idles[1]);
+  await settle();
+  hosted.idleEnd(HOUR / 1_000);
+  let release!: () => void;
+  const holding = new Promise<void>((resolve) => (release = resolve));
+  const update = hosted.tools.update!;
+  hosted.tools.update = async (args, request) => {
+    await holding;
+    return update(args, request);
+  };
+
+  await writeFile(join(beside, 'brief.md'), 'Brief, held\n');
+  await settle();
+  await clock.shift(HOUR + MINUTE);
+  await idleEndWakes();
+  expect(hosted.processEnds).toEqual([]);
+  await until(() => (labelled(rooms, 'conversation-1').length === 1 ? true : undefined), SAVED_MS);
+  await idleEndWakes();
+  expect(hosted.processEnds).toEqual([]);
+
+  release();
+
+  await until(() => hosted.processEnds[0], SAVED_MS);
+  expect(hosted.processEnds.map(({ body }) => body)).toEqual([{ conversation: 'conversation-1' }]);
+  expect(design.files.get('brief.md')!.content).toBe('Brief, held\n');
 });
 
 it("removes a session's copy its watch saw no write in for 24 hours with nothing left to upload only when it makes a new copy, makes it again at its path at the session's next call telling nothing new, and reports each file still refused in a copy past its day with the copy's path once, keeping that copy", async () => {

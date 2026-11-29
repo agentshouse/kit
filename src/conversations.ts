@@ -170,7 +170,7 @@ type TurnAct = 'processes/end' | 'turns/start' | 'turns/activity/report' | 'turn
 // A start-up step is shown only once it has lasted a second, so a quick start shows none of them.
 const STARTING_SHOWN_AFTER_MS = 1_000;
 
-// Claude Code lists its last background task ended before it says the turn that answers it runs, so a process ends only once it has read idle for ten seconds, far longer than that turn takes to show on a loaded computer.
+// Ten seconds of reading idle confirm a process idle before its end, since Claude Code lists its last background task ended before it says the turn that answers it runs, and that turn shows far sooner on a loaded computer.
 export const IDLE_SETTLED_MS = 10_000;
 
 function turnOf(conversation: Conversation, turn: Turn): { conversation: string; turn: string } {
