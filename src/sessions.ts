@@ -265,8 +265,8 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
 export async function routed(copies: LocalCopies, call: SessionCall, reaching: Reaching): Promise<SessionAnswer> {
   const shell = call.tool === 'Bash';
   if (!shell && !(call.tool in PATHS)) return {};
+  if (call.conversation !== undefined && copies.sessionFolder(call) === undefined) return {};
   const own = call.conversation === undefined ? null : copies.ownCopy(call.conversation);
-  if (call.conversation !== undefined && own === null) return {};
   const rooms = await copies.keptRooms();
   const routing = new Routing(copies, call, rooms, reaching.connected(), own);
   const answer = rooms.length === 0 ? {} : await (shell ? shellCall(routing, call) : fileCall(routing, call));

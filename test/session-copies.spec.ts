@@ -154,14 +154,14 @@ function notSaved(...files: [string, string][]): string {
   return ['Not saved:', ...files.map(([path, reason]) => `- ${path}: ${reason}`)].join('\n');
 }
 
-async function opened(stage: Staged, room: Room, name: string): Promise<{ bridge: string; copy: string; event: Event }> {
+async function opened(stage: Staged, room: Room | null, name: string): Promise<{ bridge: string; copy: string; event: Event }> {
   const { hosted } = stage;
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: room.ref, name });
+  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: room?.ref ?? null, name });
   const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
   if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
   const started = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'initialize'));
   const bridge = (started.env as Record<string, string>).HOUSE_BRIDGE!;
-  const copy = join(hosted.workspace, 'copies', name, room.handle);
+  const copy = room === null ? hosted.workingDirectory : join(hosted.workspace, 'copies', name, room.handle);
   return { bridge, copy, event: { cwd: copy, project: copy, environment: { HOUSE_BRIDGE: bridge } } };
 }
 
@@ -894,6 +894,41 @@ it("sends a House-started session's call into its own Room's folder to its conve
     `house.conversation-1.${design.ref}.json`,
   ]);
   release();
+});
+
+it("gives a House-started session of a conversation with no copy of its own, as one opened with no Room, its copy of each Room it touches in one folder named by the conversation, asking House for no name", async () => {
+  const stage = await staged();
+  const { hosted, notes, design, takes, session } = stage;
+  await mkdir(join(hosted.workspace, 'copies', 'Loose'), { recursive: true });
+  const { event } = await opened(stage, null, 'Loose');
+  const folder = join(hosted.workspace, 'copies', 'Loose 2');
+
+  expect(await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md') }, event)).toEqual({
+    hookEventName: 'PreToolUse',
+    updatedInput: { file_path: join(folder, notes.handle, 'plan.md') },
+    additionalContext: notice(notes, join(folder, notes.handle)),
+  });
+  expect(await hooked(stage, 'Read', { file_path: join(folder, design.handle, 'brief.md') }, event)).toEqual({
+    hookEventName: 'PreToolUse',
+    additionalContext: notice(design, join(folder, design.handle)),
+  });
+  expect(await readFile(join(folder, design.handle, 'brief.md'), 'utf8')).toBe('Brief\n');
+  expect(takes).toEqual([]);
+  expect(await sessionRecords(hosted)).toEqual([
+    {
+      cli: 'claude',
+      session,
+      conversation: 'conversation-1',
+      name: 'Loose 2',
+      rooms: {
+        [notes.ref]: { path: join(folder, notes.handle), written: expect.any(Number), told: { copy: true } },
+        [design.ref]: { path: join(folder, design.handle), written: expect.any(Number), told: { copy: true } },
+      },
+    },
+  ]);
+  const place = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'places', 'conversation-1.json'), 'utf8')) as Record<string, unknown>;
+  expect(place.copy).toBeUndefined();
+  expect(JSON.stringify(place)).not.toContain(notes.ref);
 });
 
 it("holds the idle report while a save of a House-started session's copy of another Room is due or runs, and tells that session of a file refused in its conversation's copy beside the turn's Not saved", async () => {

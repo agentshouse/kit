@@ -90,6 +90,7 @@ interface Ran {
 interface Placed {
   copy?: { room: string; path: string };
   session?: string;
+  folder?: string;
   ended?: number;
   removed?: true;
   run?: Ran;
@@ -1834,17 +1835,17 @@ export class LocalCopies {
         : { copy: opening.run.copy.kind, ...(code === undefined ? {} : { code }), ...(kind === 'new' ? { follows: true as const } : {}) };
     const place = (directory: string, copy: boolean): Place => ({ directory, copy, synced: this.followsAt(directory), name, code: null });
     if (opening.run?.copy.kind === 'none') {
-      await this.session(conversation, launch, run);
+      await this.session(conversation, launch, run, name);
       return place(launch, false);
     }
     if (opening.run?.copy.kind === 'existing') {
       const directory = await this.existing(opening.run.copy.path, opening.room_ref, caller);
-      await this.session(conversation, directory, run);
+      await this.session(conversation, directory, run, name);
       return place(directory, true);
     }
     const reached = opening.room_ref === null ? null : await this.reachedRoom(opening.room_ref);
     if (reached === null) {
-      await this.session(conversation, launch, run);
+      await this.session(conversation, launch, run, name);
       return place(launch, false);
     }
     const earlier = this.places.get(conversation)?.copy;
@@ -1881,10 +1882,12 @@ export class LocalCopies {
     return place(true);
   }
 
-  private session(conversation: string, directory: string, run: Ran | undefined): Promise<void> {
-    return this.exclusive(PLACES, () =>
-      this.savePlace(conversation, { ...this.places.get(conversation), session: directory, ...(run === undefined ? {} : { run }) }),
-    );
+  private session(conversation: string, directory: string, run: Ran | undefined, name: string): Promise<void> {
+    return this.exclusive(PLACES, async () => {
+      const held = this.places.get(conversation) ?? {};
+      const folder = held.folder ?? (held.copy === undefined ? await this.freeFolder(name) : undefined);
+      await this.savePlace(conversation, { ...held, session: directory, ...(folder === undefined ? {} : { folder }), ...(run === undefined ? {} : { run }) });
+    });
   }
 
   private async existing(path: string, room: string | null, caller: Caller): Promise<string> {
@@ -2217,6 +2220,14 @@ export class LocalCopies {
     }
   }
 
+  private async freeFolder(name: string): Promise<string> {
+    const taken = new Set([...this.places.values()].flatMap(({ copy, folder }) => [...(copy === undefined ? [] : [basename(dirname(copy.path))]), ...(folder === undefined ? [] : [folder])]));
+    for (let count = 1; ; count++) {
+      const folder = count === 1 ? copyName(name) : `${copyName(name)} ${count}`;
+      if (!taken.has(folder) && (await found(join(copiesFolder(), folder))) === null) return folder;
+    }
+  }
+
   private async savePlace(conversation: string, place: Placed): Promise<void> {
     const path = placeOf(conversation);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -2252,8 +2263,8 @@ export class LocalCopies {
 
   sessionFolder(of: SessionOf): string | undefined {
     if (of.conversation !== undefined) {
-      const own = this.ownCopy(of.conversation);
-      return own === null ? undefined : dirname(own.path);
+      const { copy, folder } = this.places.get(of.conversation) ?? {};
+      return copy !== undefined ? dirname(copy.path) : folder === undefined ? undefined : join(copiesFolder(), folder);
     }
     const name = this.sessions.get(sessionId(of))?.name;
     return name === undefined ? undefined : join(copiesFolder(), name);
@@ -2289,12 +2300,12 @@ export class LocalCopies {
         await this.sessionEntered(of, room.ref, stood);
         return stood;
       }
-      const own = of.conversation === undefined ? null : this.ownCopy(of.conversation);
-      if (of.conversation !== undefined && own === null) return null;
+      const folder = this.sessionFolder(of);
+      if (of.conversation !== undefined && folder === undefined) return null;
       const reached = await this.reachedRoom(room.ref);
       if (reached?.level !== 'keep') return null;
       const recorded = this.sessions.get(sessionId(of))?.rooms[room.ref]?.path ?? stood;
-      const path = recorded ?? (own === null ? join(copiesFolder(), await this.sessionNamed(of), reached.room_handle) : join(dirname(own.path), reached.room_handle));
+      const path = recorded ?? join(folder ?? join(copiesFolder(), await this.sessionNamed(of)), reached.room_handle);
       await this.sessionEntered(of, room.ref, path);
       await this.forgotten(key);
       await this.made(key, reached, path, this.owner);
