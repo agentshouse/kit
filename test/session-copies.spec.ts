@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
-import { listSkills } from '@agentshouse/skills';
+import { agentInstructions, GUIDE, listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { settle, until, type Received } from './double.ts';
@@ -16,6 +16,7 @@ const PROTECTED = 'protected_path: rooms/notebook/capture/x.md is not writable';
 const MARKDOWN = 'it is Markdown, which holds text only: UTF-8 without NUL, at most 1000000 bytes';
 const MARKED = '<<<<<<< mine\nPlant peas\n=======\nPlant corn\n>>>>>>> theirs\n';
 const HOUR = 60 * 60_000;
+const HOUSE = agentInstructions().join('\n');
 // Twenty seconds outlast the three a save waits after the last change on a loaded runner.
 const SAVED_MS = 20_000;
 
@@ -121,6 +122,10 @@ function notice(room: Room, copy: string): string {
   return `your work in ${room.handle} happens in your copy ${copy}`;
 }
 
+function instructed(...told: string[]): string {
+  return [HOUSE, '', ...told].join('\n');
+}
+
 async function bashed(staged: Staged, command: string, event: Event = {}): Promise<string> {
   const output = await hooked(staged, 'Bash', { command, description: 'a step' }, event);
   return output?.updatedInput === undefined ? command : (output.updatedInput.command as string);
@@ -195,7 +200,7 @@ it("sends a file tool's path into the session's own copy, made at its first call
   expect(await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md'), limit: 5 })).toEqual({
     hookEventName: 'PreToolUse',
     updatedInput: { file_path: join(copy, 'plan.md'), limit: 5 },
-    additionalContext: notice(notes, copy),
+    additionalContext: instructed(notice(notes, copy)),
   });
   expect(await readFile(join(copy, 'late.md'), 'utf8')).toBe('Written in House after the folder was made\n');
   expect(await readFile(join(copy, 'AGENTS.md'), 'utf8')).toContain('Write dates as YYYY-MM-DD.');
@@ -239,9 +244,44 @@ it('gives each session a copy and a name of its own, and calls of one session th
   expect(together.filter((output) => output!.additionalContext !== undefined)).toHaveLength(1);
 
   const other = await hooked(stage, 'Read', read, { session: randomUUID() });
-  expect(other).toMatchObject({ updatedInput: { file_path: join(copyOf(stage, notes, 'claude-5'), 'plan.md') }, additionalContext: notice(notes, copyOf(stage, notes, 'claude-5')) });
+  expect(other).toMatchObject({ updatedInput: { file_path: join(copyOf(stage, notes, 'claude-5'), 'plan.md') }, additionalContext: instructed(notice(notes, copyOf(stage, notes, 'claude-5'))) });
   expect(takes).toHaveLength(2);
 });
+
+it.each([
+  ['Claude Code', 'claude', (path: string) => ['Read', { file_path: path }] as const],
+  ['Codex', 'codex', (path: string) => ['Bash', { command: `cat ${path}` }] as const],
+  ['Grok', 'grok', (path: string) => ['read_file', { target_file: path }] as const],
+] as const)(
+  "tells a person's own %s session House's lines, ending with the where-work-goes page, once, at its first call into a Room's folder before the copy's notice, and none at its next call, its first call into another Room, a call after a Kit restart or a call of a session House started",
+  async (_name, cli, reading) => {
+    const stage = await staged();
+    const { hosted, rooms, notes, design } = stage;
+    const shed = rooms.room('shed');
+    shed.put('tools.md', 'Spade\n');
+    await rooms.download([notes, design, shed]);
+    const told = async (path: string, event: Event = {}) => {
+      const [tool, input] = reading(path);
+      return (await hooked(stage, tool, input, { cli, ...event }))?.additionalContext;
+    };
+    const page = GUIDE.find(({ path }) => path === 'where-work-goes')!.text.trimEnd();
+
+    const { event } = await opened(stage, notes, 'Plan');
+    const started = { ...event, session: randomUUID() };
+    expect(await told(join(notes.repository, 'plan.md'), started)).toBeUndefined();
+    expect(await told(join(design.repository, 'brief.md'), started)).toBe(notice(design, join(hosted.workspace, 'copies', 'Plan', design.handle)));
+
+    expect(HOUSE.endsWith(`\n${page}`)).toBe(true);
+    expect(await told(join(notes.repository, 'plan.md'))).toBe(`${HOUSE}\n\n${notice(notes, copyOf(stage, notes, `${cli}-4`))}`);
+    expect(await told(join(notes.repository, 'beds', 'north.md'))).toBeUndefined();
+    expect(await told(join(design.repository, 'brief.md'))).toBe(notice(design, copyOf(stage, design, `${cli}-4`)));
+
+    await hosted.restart();
+
+    expect(await told(join(shed.repository, 'tools.md'))).toBe(notice(shed, copyOf(stage, shed, `${cli}-4`)));
+    expect(await told(join(notes.repository, 'plan.md'))).toBeUndefined();
+  },
+);
 
 it("links into the copy each attachment another folder of the Room holds, and writes the Room's skills", async () => {
   const stage = await staged({ skills: [], tools: { guide: catalogue(listSkills().map((skill) => skill.name), () => ({})) } });
@@ -515,7 +555,7 @@ it("sends each file a Codex patch names into the session's own copy, named codex
     hookEventName: 'PreToolUse',
     permissionDecision: 'allow',
     updatedInput: { command: patch(join(copy, 'beds', 'peas.md'), join(copy, 'plan.md'), join(copy, 'plans', '2026.md'), join(copy, 'beds', 'north.md'), join(other, 'brief.md')) },
-    additionalContext: [notice(notes, copy), notice(design, other)].join('\n'),
+    additionalContext: instructed(notice(notes, copy), notice(design, other)),
   });
   expect(await readFile(join(copy, 'beds', 'north.md'), 'utf8')).toBe('Beans\n');
   expect(await readFile(join(other, 'brief.md'), 'utf8')).toBe('Brief\n');
@@ -549,7 +589,7 @@ it.each([
       hookEventName: 'PreToolUse',
       ...allowed,
       updatedInput: { command: `cd ${copy}/beds\necho Peas > peas.md`, ...described },
-      additionalContext: notice(notes, copy),
+      additionalContext: instructed(notice(notes, copy)),
     });
     expect(shell(hosted, join(room, 'beds'), first!.updatedInput!.command as string)).toMatchObject({ status: 0, cwd: join(copy, 'beds') });
     expect(await readFile(join(copy, 'beds', 'peas.md'), 'utf8')).toBe('Peas\n');
@@ -577,7 +617,7 @@ it("sends the path of each of Grok's file tools into the session's own copy, nam
   expect(await hooked(stage, 'read_file', { target_file: 'plan.md', offset: 1, limit: 5 }, grok())).toEqual({
     hookEventName: 'PreToolUse',
     updatedInput: { target_file: join(copy, 'plan.md'), offset: 1, limit: 5 },
-    additionalContext: notice(notes, copy),
+    additionalContext: instructed(notice(notes, copy)),
   });
   const written = { file_path: join(room, 'beds', 'new.md'), content: 'Peas\n' };
   expect(await hooked(stage, 'write', written, grok(hosted.workingDirectory))).toEqual({ hookEventName: 'PreToolUse', updatedInput: { ...written, file_path: join(copy, 'beds', 'new.md') } });
@@ -634,7 +674,7 @@ it("makes a Codex session's copy of a Room its patch names inside the session's 
     hookEventName: 'PreToolUse',
     permissionDecision: 'allow',
     updatedInput: { command: peas.replace('*** Update File: plan.md', `*** Update File: ${join(copy, 'plan.md')}`) },
-    additionalContext: notice(notes, copy),
+    additionalContext: instructed(notice(notes, copy)),
   });
   const brief = patched(`*** Update File: ${join(other, 'brief.md')}`, '@@', '-Brief', '+Short brief');
   expect(await hooked(stage, 'apply_patch', { command: brief }, codex)).toEqual({ hookEventName: 'PreToolUse', additionalContext: notice(design, other) });
@@ -653,7 +693,7 @@ it("sends a Grok file tool's path into the copy beside the text Grok cut from it
 
   expect(await hooked(stage, 'run_terminal_command', { command: `cat > notes.md <<'EOF'\n${long}`, description: 'a long note' }, grok())).toEqual({
     ...refused,
-    permissionDecisionReason: [notice(notes, copy), refusal].join('\n'),
+    permissionDecisionReason: instructed(notice(notes, copy), refusal),
   });
   expect(await hooked(stage, 'run_terminal_command', { command: `cat > ${join(room, 'big.md')} <<'EOF'\n${long}`, description: 'a long note' }, grok(hosted.workingDirectory))).toEqual(refused);
   expect(await hooked(stage, 'run_terminal_command', { command: `printf %s '${long}`, description: 'its target hidden' }, grok(hosted.workingDirectory))).toEqual(refused);
@@ -763,7 +803,7 @@ it('lets a call through where House refuses the copy or its name, and asks for t
   rooms.unreadable.add(notes.ref);
   expect(await hooked(stage, 'Read', read)).toBeNull();
   rooms.unreadable.clear();
-  expect(await hooked(stage, 'Read', read)).toMatchObject({ updatedInput: { file_path: join(copyOf(stage, notes, 'claude-9'), 'plan.md') }, additionalContext: notice(notes, copyOf(stage, notes, 'claude-9')) });
+  expect(await hooked(stage, 'Read', read)).toMatchObject({ updatedInput: { file_path: join(copyOf(stage, notes, 'claude-9'), 'plan.md') }, additionalContext: instructed(notice(notes, copyOf(stage, notes, 'claude-9'))) });
 
   expect(takes).toHaveLength(2);
   expect(new Set(takes.map((take) => (take.body as { operation_id: string }).operation_id)).size).toBe(1);
@@ -792,7 +832,7 @@ it('keeps the notice for the next call where Claude Code gave up on the hook whi
   expect(await hooked(stage, 'Read', event.tool_input)).toEqual({
     hookEventName: 'PreToolUse',
     updatedInput: { file_path: join(copyOf(stage, notes), 'plan.md') },
-    additionalContext: notice(notes, copyOf(stage, notes)),
+    additionalContext: instructed(notice(notes, copyOf(stage, notes))),
   });
 });
 

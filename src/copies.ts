@@ -125,6 +125,12 @@ interface Session extends SessionOf {
   taking?: string;
   rooms: Record<string, SessionCopy>;
   told?: Record<string, string>;
+  instructed?: true;
+}
+
+export interface SessionTold {
+  instructions: boolean;
+  copies: { ref: string; path: string }[];
 }
 
 export interface OwnCopy {
@@ -2338,20 +2344,21 @@ export class LocalCopies {
     });
   }
 
-  async sessionTold(of: SessionOf, rooms: readonly string[], listening: () => boolean): Promise<{ ref: string; path: string }[]> {
+  async sessionTold(of: SessionOf, rooms: readonly string[], listening: () => boolean): Promise<SessionTold> {
     const id = sessionId(of);
+    const told: SessionTold = { instructions: false, copies: [] };
     const untold = rooms.filter((ref) => this.sessions.get(id)?.rooms[ref]?.told.copy === undefined);
-    if (untold.length === 0 || !listening()) return [];
-    const told: { ref: string; path: string }[] = [];
+    if (untold.length === 0 || !listening()) return told;
     await this.sessionSaved(id, (session) => {
       const copies = { ...session.rooms };
       for (const ref of untold) {
         const copy = copies[ref]!;
         if (copy.told.copy === true) continue;
-        told.push({ ref, path: copy.path });
+        told.copies.push({ ref, path: copy.path });
         copies[ref] = { ...copy, told: { ...copy.told, copy: true } };
       }
-      return { ...session, rooms: copies };
+      told.instructions = told.copies.length > 0 && of.conversation === undefined && session.instructed !== true;
+      return { ...session, rooms: copies, ...(told.instructions ? { instructed: true as const } : {}) };
     });
     return told;
   }

@@ -2,6 +2,7 @@ import { lstat, mkdir, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { mayRule, type Named } from './claude-rules.ts';
 import type { KeptRoom, LocalCopies, OwnCopy, SessionOf } from './copies.ts';
+import { houseInstructions } from './instructions.ts';
 import { workTreeOn } from './manifest.ts';
 import { commandsOf, type Commands, type Word } from './shell-words.ts';
 import { quoted } from './shell.ts';
@@ -314,7 +315,8 @@ export async function routed(copies: LocalCopies, call: SessionCall, reaching: R
   const told = await copies.sessionTold(call, [...routing.touched.keys()], reaching.listening);
   const unsaved = await copies.sessionUnsaved(call, reaching.listening);
   const lines = [
-    ...told.map(({ ref, path }) => `your work in ${routing.touched.get(ref)!.handle} happens in your copy ${path}`),
+    ...(told.instructions ? [houseInstructions(), ''] : []),
+    ...told.copies.map(({ ref, path }) => `your work in ${routing.touched.get(ref)!.handle} happens in your copy ${path}`),
     ...(unsaved.length === 0 ? [] : ['Not saved:', ...unsaved.map((file) => `- ${file.path}: ${file.refused ?? MARKERS}`)]),
   ];
   if (answer.refused !== undefined) return { refused: [...lines, answer.refused].join('\n') };
