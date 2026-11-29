@@ -57,6 +57,7 @@ export interface Kit {
   calls: Calls;
   waits: RunWaits;
   send(oneWayCall: KitOneWayCall): boolean;
+  connected(): boolean;
   changed(): void;
 }
 
@@ -461,7 +462,8 @@ export class Conversations {
   private saveHolds(): boolean {
     return [...this.conversations.values()].some(
       (conversation) =>
-        (conversation.running !== null || conversation.launch !== null) && conversation.place !== null && this.kit.copies.saving(conversation.place.directory),
+        (conversation.running !== null || conversation.launch !== null) &&
+        ((conversation.place !== null && this.kit.copies.saving(conversation.place.directory)) || this.kit.copies.sessionSaving(conversation.id)),
     );
   }
 
@@ -855,7 +857,7 @@ export class Conversations {
 
   private bridged(conversation: Conversation): Promise<Bridge> {
     if (conversation.bridge === null) {
-      const bridging = openBridge(this.kit.copies, this.kit.waits, conversation.id);
+      const bridging = openBridge(this.kit.copies, this.kit.waits, conversation.id, () => this.kit.connected());
       conversation.bridge = bridging;
       bridging.catch(() => {
         if (conversation.bridge === bridging) conversation.bridge = null;

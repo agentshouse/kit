@@ -1,8 +1,7 @@
 import { lstat, mkdir, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { mayRule, type Named } from './claude-rules.ts';
-import type { KeptRoom, LocalCopies, SessionOf } from './copies.ts';
-import { copiesFolder } from './home.ts';
+import type { KeptRoom, LocalCopies, OwnCopy, SessionOf } from './copies.ts';
 import { workTreeOn } from './manifest.ts';
 import { commandsOf, type Commands, type Word } from './shell-words.ts';
 import { quoted } from './shell.ts';
@@ -43,6 +42,8 @@ interface Place {
 
 export const SESSION_CALL_PATH = '/session/call';
 
+const MARKERS = 'it holds conflict markers';
+
 const PATHS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' };
 const SEARCHES = new Set(['Glob', 'Grep']);
 const READS = new Set(['Read', 'Glob', 'Grep']);
@@ -76,16 +77,19 @@ class Routing {
   private readonly call: SessionCall;
   private readonly rooms: readonly KeptRoom[];
   private readonly connected: boolean;
+  private readonly own: OwnCopy | null;
   private readonly made = new Map<string, Promise<string | null>>();
 
-  constructor(copies: LocalCopies, call: SessionCall, rooms: readonly KeptRoom[], connected: boolean) {
+  constructor(copies: LocalCopies, call: SessionCall, rooms: readonly KeptRoom[], connected: boolean, own: OwnCopy | null) {
     this.copies = copies;
     this.call = call;
     this.rooms = rooms;
     this.connected = connected;
+    this.own = own;
   }
 
   private async copyOf(room: KeptRoom): Promise<string | null> {
+    if (room.ref === this.own?.room) return this.own.path;
     if (!this.made.has(room.ref)) this.made.set(room.ref, this.copies.sessionCopy(this.call, room, this.connected));
     const copy = await this.made.get(room.ref)!;
     if (copy !== null) this.touched.set(room.ref, room);
@@ -111,9 +115,9 @@ class Routing {
       const copy = held.tree ? null : await this.copyOf(held.room);
       return copy === null ? null : { path: `${copy}${held.rest}`, copy, moved: true };
     }
-    const name = this.copies.sessionName(this.call);
-    if (name === undefined) return null;
-    const own = await physical(join(copiesFolder(), name));
+    const folder = this.copies.sessionFolder(this.call);
+    if (folder === undefined) return null;
+    const own = await physical(folder);
     if (!within(real, own) || real === own) return null;
     const [handle, ...rest] = real.slice(own.length + 1).split('/');
     const room = this.rooms.find((one) => one.handle === handle);
@@ -146,7 +150,7 @@ class Routing {
   async names(path: string): Promise<boolean> {
     if (await there(path)) return true;
     const held = await this.roomHolding(await physical(path));
-    const copy = held === null ? null : await this.copies.standingCopy(this.call, held.room.ref);
+    const copy = held === null ? null : held.room.ref === this.own?.room ? this.own.path : await this.copies.standingCopy(this.call, held.room.ref);
     return copy !== null && there(`${copy}${held!.rest}`);
   }
 
@@ -261,11 +265,16 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
 export async function routed(copies: LocalCopies, call: SessionCall, reaching: Reaching): Promise<SessionAnswer> {
   const shell = call.tool === 'Bash';
   if (!shell && !(call.tool in PATHS)) return {};
+  if (call.conversation !== undefined && copies.sessionFolder(call) === undefined) return {};
+  const own = call.conversation === undefined ? null : copies.ownCopy(call.conversation);
   const rooms = await copies.keptRooms();
-  if (rooms.length === 0) return {};
-  const routing = new Routing(copies, call, rooms, reaching.connected());
-  const answer = await (shell ? shellCall(routing, call) : fileCall(routing, call));
+  const routing = new Routing(copies, call, rooms, reaching.connected(), own);
+  const answer = rooms.length === 0 ? {} : await (shell ? shellCall(routing, call) : fileCall(routing, call));
   const told = await copies.sessionTold(call, [...routing.touched.keys()], reaching.listening);
-  const lines = told.map(({ ref, path }) => `your work in ${routing.touched.get(ref)!.handle} happens in your copy ${path}`);
+  const unsaved = await copies.sessionUnsaved(call, reaching.listening);
+  const lines = [
+    ...told.map(({ ref, path }) => `your work in ${routing.touched.get(ref)!.handle} happens in your copy ${path}`),
+    ...(unsaved.length === 0 ? [] : ['Not saved:', ...unsaved.map((file) => `- ${file.path}: ${file.refused ?? MARKERS}`)]),
+  ];
   return { ...answer, ...(lines.length === 0 ? {} : { told: lines.join('\n') }) };
 }

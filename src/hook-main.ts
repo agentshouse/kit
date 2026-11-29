@@ -34,8 +34,8 @@ function asked(socketPath: string, body: unknown): Promise<Answer> {
 }
 
 const event = JSON.parse(await text(process.stdin)) as ClaudeEvent;
-if (process.env.HOUSE_BRIDGE === undefined && claudes(event)) {
-  const { input, allow, told } = await asked(process.argv[2]!, {
+if (claudes(event)) {
+  const { input, allow, told } = await asked(process.env.HOUSE_BRIDGE ?? process.argv[2]!, {
     cli: 'claude',
     session: event.session_id,
     cwd: event.cwd,
