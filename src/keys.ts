@@ -142,7 +142,7 @@ function editSettings(settings: Table, { table: path, key, value, kept }: TomlEd
   else at[key] = value;
 }
 
-async function editToml(file: string, edits: TomlEdit[]): Promise<() => Promise<void>> {
+export async function editToml(file: string, edits: TomlEdit[]): Promise<() => Promise<void>> {
   const text = (await readText(file)) ?? '';
   let expected: Table;
   try {

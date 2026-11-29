@@ -9,6 +9,8 @@ import { physical, within } from './workspace.ts';
 
 type Input = Record<string, unknown>;
 
+type Cli = SessionOf['cli'];
+
 export interface SessionCall extends SessionOf {
   cwd: string;
   home: string;
@@ -16,12 +18,14 @@ export interface SessionCall extends SessionOf {
   project: string | null;
   tool: string;
   input: Input;
+  cut: boolean;
 }
 
 export interface SessionAnswer {
   input?: Input;
   allow?: true;
   told?: string;
+  refused?: string;
 }
 
 export interface Reaching {
@@ -43,9 +47,20 @@ interface Place {
 export const SESSION_CALL_PATH = '/session/call';
 
 const MARKERS = 'it holds conflict markers';
+const CUT = ' [truncated]';
+const TOO_LONG = 'this command is too long for House to see where it works: write its long text to a file with the write tool, then run a shorter command';
 
-const PATHS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' };
-const SEARCHES = new Set(['Glob', 'Grep']);
+const PATHS: Record<Cli, Record<string, string>> = {
+  claude: { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Glob: 'path', Grep: 'path' },
+  codex: {},
+  grok: { read_file: 'target_file', list_dir: 'target_directory', grep: 'path', write: 'file_path', search_replace: 'file_path' },
+};
+const SHELLS: Record<Cli, string> = { claude: 'Bash', codex: 'Bash', grok: 'run_terminal_command' };
+const PATCH = 'apply_patch';
+const PATCH_FILES = ['*** Add File: ', '*** Delete File: ', '*** Update File: '];
+const UPDATE = PATCH_FILES[2]!;
+const MOVE = '*** Move to: ';
+const SEARCHES = new Set(['Glob', 'Grep', 'grep']);
 const READS = new Set(['Read', 'Glob', 'Grep']);
 const ASKS_NOTHING = 'bypassPermissions';
 const EDITS_UNASKED = 'acceptEdits';
@@ -160,8 +175,8 @@ class Routing {
 }
 
 async function fileCall(routing: Routing, call: SessionCall): Promise<Omit<SessionAnswer, 'told'>> {
-  const { tool, input, mode } = call;
-  const field = PATHS[tool]!;
+  const { cli, tool, input, mode } = call;
+  const field = PATHS[cli][tool]!;
   const named: { from: string; target: Target }[] = [];
   const changed: Input = {};
   const pattern = tool === 'Glob' && typeof input.pattern === 'string' && /^(?:\/|~\/)/.test(input.pattern) ? input.pattern : null;
@@ -178,6 +193,7 @@ async function fileCall(routing: Routing, call: SessionCall): Promise<Omit<Sessi
     if (target?.moved) changed[field] = target.path;
   }
   if (Object.keys(changed).length === 0) return {};
+  if (cli !== 'claude') return { input: { ...input, ...changed } };
   const unasked = READS.has(tool) ? mode !== ASKS_NOTHING : mode === EDITS_UNASKED;
   const kept = await Promise.all(named.map(async ({ from, target }) => (await routing.started(from)) && (await routing.stays(target))));
   const ruled = async () => routing.ruled(READS.has(tool) ? 'read' : 'write', await Promise.all(named.map(({ from }) => naming(from))));
@@ -191,7 +207,7 @@ function replaced(source: string, word: Word, path: string): string {
 }
 
 async function readsOnly(routing: Routing, call: SessionCall, { plain }: Commands, from: Target | null): Promise<boolean> {
-  if (plain === null || call.mode === ASKS_NOTHING) return false;
+  if (plain === null || call.cli !== 'claude' || call.mode === ASKS_NOTHING) return false;
   const read: Named[] = [];
   for (const [command, ...operands] of plain) {
     if (!command!.whole || !READ_ONLY.has(command!.value)) return false;
@@ -230,10 +246,11 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
   const { input, cwd, home } = call;
   if (typeof input.command !== 'string') return {};
   const source = input.command;
+  const working = await routing.target(cwd);
+  if (call.cut && source.endsWith(CUT)) return { refused: TOO_LONG };
   const read = commandsOf(source, home);
   const here = await physical(cwd);
   const inside = await routing.roomHolding(here);
-  const working = await routing.target(cwd);
   const from = working?.moved ? working : null;
   const edits: { word: Word; text: string }[] = [];
   const start: Place = { was: cwd, now: from?.path ?? cwd };
@@ -256,25 +273,50 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
   if (from !== null && inside !== null) {
     await mkdir(from.path, { recursive: true });
     const back = `house_status=$? house_copy=${spelled(from.copy)}; case $PWD/ in "$house_copy"/*) cd ${spelled(inside.room.folder)}"\${PWD#"$house_copy"}" 2>/dev/null;; esac; (exit $house_status)`;
-    const returns = read.complete && (allow || call.mode === ASKS_NOTHING);
+    const returns = call.cli === 'claude' && read.complete && (allow || call.mode === ASKS_NOTHING);
     command = returns ? `cd ${spelled(from.path)} || exit\n${command}\n${back}` : `cd ${spelled(from.path)}\n${command}`;
   }
   return { input: { ...input, command }, ...(allow ? { allow: true as const } : {}) };
 }
 
+async function patchCall(routing: Routing, call: SessionCall): Promise<Omit<SessionAnswer, 'told'>> {
+  const { input, cwd } = call;
+  if (typeof input.command !== 'string') return {};
+  const lines = input.command.split('\n');
+  let updating = false;
+  let moving = false;
+  let changed = false;
+  for (const [at, line] of lines.entries()) {
+    const header: string = updating ? line.trimEnd() : line.trim();
+    const marker: string | undefined = PATCH_FILES.find((one) => header.startsWith(one)) ?? (moving && header.startsWith(MOVE) ? MOVE : undefined);
+    moving = marker === UPDATE;
+    if (marker === undefined) continue;
+    updating = marker === UPDATE || marker === MOVE;
+    const named = header.slice(marker.length);
+    const target = await routing.target(resolve(cwd, named));
+    if (!target?.moved) continue;
+    const from = line.indexOf(marker) + marker.length;
+    lines[at] = `${line.slice(0, from)}${target.path}${line.slice(from + named.length)}`;
+    changed = true;
+  }
+  return changed ? { input: { ...input, command: lines.join('\n') } } : {};
+}
+
 export async function routed(copies: LocalCopies, call: SessionCall, reaching: Reaching): Promise<SessionAnswer> {
-  const shell = call.tool === 'Bash';
-  if (!shell && !(call.tool in PATHS)) return {};
+  const shell = call.tool === SHELLS[call.cli];
+  const patch = call.cli === 'codex' && call.tool === PATCH;
+  if (!shell && !patch && !Object.hasOwn(PATHS[call.cli], call.tool)) return {};
   if (call.conversation !== undefined && copies.sessionFolder(call) === undefined) return {};
   const own = call.conversation === undefined ? null : copies.ownCopy(call.conversation);
   const rooms = await copies.keptRooms();
   const routing = new Routing(copies, call, rooms, reaching.connected(), own);
-  const answer = rooms.length === 0 ? {} : await (shell ? shellCall(routing, call) : fileCall(routing, call));
+  const answer = rooms.length === 0 ? {} : await (shell ? shellCall(routing, call) : patch ? patchCall(routing, call) : fileCall(routing, call));
   const told = await copies.sessionTold(call, [...routing.touched.keys()], reaching.listening);
   const unsaved = await copies.sessionUnsaved(call, reaching.listening);
   const lines = [
     ...told.map(({ ref, path }) => `your work in ${routing.touched.get(ref)!.handle} happens in your copy ${path}`),
     ...(unsaved.length === 0 ? [] : ['Not saved:', ...unsaved.map((file) => `- ${file.path}: ${file.refused ?? MARKERS}`)]),
   ];
+  if (answer.refused !== undefined) return { refused: [...lines, answer.refused].join('\n') };
   return { ...answer, ...(lines.length === 0 ? {} : { told: lines.join('\n') }) };
 }

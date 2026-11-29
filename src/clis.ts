@@ -127,7 +127,7 @@ export const CLIS: Record<string, Cli> = {
   'codex-acp': {
     name: 'Codex',
     bin: 'codex',
-    minimum: '0.165.0',
+    minimum: '0.166.0',
     install: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
     update: 'codex update',
     adapter: {
@@ -202,7 +202,7 @@ export const CLIS: Record<string, Cli> = {
   'grok-build': {
     name: 'Grok Build',
     bin: 'grok',
-    minimum: '1.0.46',
+    minimum: '1.0.59',
     install: 'curl -fsSL https://x.ai/cli/install.sh | bash',
     update: 'grok update',
     adapter: null,

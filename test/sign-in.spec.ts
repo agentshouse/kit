@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { updatesRun } from './cli.ts';
+import { codexTrust } from './codex-trust.ts';
 import { DEVICE_LOGINS } from './device-login.ts';
 import { idOf, settle, until, without } from './double.ts';
 import { hostKit, lastCall, userBin, type Hosted, type Hosting } from './environment.ts';
@@ -467,6 +468,8 @@ it('writes the endpoint and the key a sign-in by key collects into a Codex model
       '[mcp_servers.docs]',
       'command = "docs-mcp"',
       '',
+      ...codexTrust(join(accountOf(hosted.home), '.codex', 'hooks.json'), 0),
+      '',
       '[model_providers."openrouter.ai"]',
       'name = "openrouter.ai"',
       `base_url = "${ENDPOINT}"`,
@@ -496,7 +499,7 @@ it("saves a key with an empty endpoint through Codex's own login by key, selects
   expect(await hosted.result(call)).toEqual({});
 
   const account = accountOf(hosted.home);
-  expect(await readFile(config(account), 'utf8')).toBe(earlier.slice(1).join('\n'));
+  expect(await readFile(config(account), 'utf8')).toBe([...earlier.slice(1), ...codexTrust(join(account, '.codex', 'hooks.json'), 0), ''].join('\n'));
   expect(JSON.parse(await readFile(join(account, '.codex', 'auth.json'), 'utf8'))).toEqual({ auth_mode: 'apikey', OPENAI_API_KEY: STAND_IN_KEY });
   expect((await logins(hosted)).map((entry) => entry.argv)).toEqual([['login', '--with-api-key']]);
   const report = reportBeforeResult(hosted, call) as { agents: Record<string, unknown>[] };
@@ -621,7 +624,7 @@ it('ends a sign-in by key whose Codex settings name its provider in a way it can
 
   expect(await hosted.result(call)).toEqual({});
 
-  expect(await readFile(config(accountOf(hosted.home)), 'utf8')).toBe(inline);
+  expect(await readFile(config(accountOf(hosted.home)), 'utf8')).toBe([inline, ...codexTrust(join(accountOf(hosted.home), '.codex', 'hooks.json'), 0), ''].join('\n'));
   await until(() => hosted.kit.stderr().includes('config.toml could not take the key without changing its other settings'));
   await keptNowhere(hosted);
 });
@@ -631,6 +634,7 @@ it('ends a sign-in by key whose endpoint is no web address with that cause, writ
 
   expect(await hosted.result(call)).toEqual({});
 
-  await expect(access(join(accountOf(hosted.home), '.codex', 'config.toml'))).rejects.toThrow();
+  const codex = join(accountOf(hosted.home), '.codex');
+  expect(await readFile(join(codex, 'config.toml'), 'utf8')).toBe(`${codexTrust(join(codex, 'hooks.json'), 0).join('\n')}\n`);
   await until(() => hosted.kit.stderr().includes('kit: the codex-acp sign-in failed: the endpoint is no http or https address'));
 });
