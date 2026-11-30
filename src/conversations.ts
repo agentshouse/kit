@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import { unlessAborted } from './abort.ts';
 import { signedOut, startAdapter, type Adapter } from './acp.ts';
 import type { Agents } from './agents.ts';
-import { finalRefusal, HouseRefusal, type House } from './api.ts';
+import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
 import { openBridge, type Bridge } from './bridge.ts';
 import { CLIS } from './clis.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
@@ -46,7 +46,6 @@ import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { RunWaits } from './run-waits.ts';
 import { holdSecretInput } from './secret-input.ts';
-import { holdTranscript } from './transcription.ts';
 import { workFor, type Work } from './work.ts';
 
 export interface Kit {
@@ -309,7 +308,6 @@ class Turn {
 
 interface Running {
   adapter: Adapter;
-  bridging: Promise<Bridge>;
   bridge: Bridge;
   sessionId: string;
   killed: boolean;
@@ -357,7 +355,6 @@ class Conversation {
   readonly subagents = new Set<string>();
   opening: Bridge | null = null;
   steering: Steering | null = null;
-  bridge: Promise<Bridge> | null = null;
   launch: Launch | null = null;
   prompted: string | null = null;
   kills = 0;
@@ -653,7 +650,6 @@ export class Conversations {
       .then(() => {
         if (conversation.launch !== launch) return;
         conversation.launch = null;
-        this.closeIdleBridge(conversation);
         this.next(conversation);
       });
     this.next(conversation);
@@ -874,7 +870,10 @@ export class Conversations {
     const blocks: ContentBlock[] = [];
     try {
       for (const path of paths) {
-        const made = await step(unbridged, holdTranscript(this.kit.house, { conversation: conversation.id, message: messageId, path }, signal));
+        const linked = { conversation: conversation.id, message: messageId, path };
+        const asked = hold(this.kit.house, 'agent_update.transcript_make', linked, (answer) => answer.outcome === 'released', () => !signal.aborted, signal);
+        const made = await step(unbridged, asked);
+        if (made === null) throw signal.reason;
         if (made.outcome === 'refused') throw new NotStarted(made.cause);
         if (made.outcome === 'transcript') blocks.push({ type: 'text', text: `${path}\nTranscript: ${made.text}` });
       }
@@ -883,32 +882,6 @@ export class Conversations {
       throw error;
     }
     return blocks;
-  }
-
-  private bridged(conversation: Conversation): Promise<Bridge> {
-    if (conversation.bridge === null) {
-      const bridging = openBridge(this.kit.copies, this.kit.waits, conversation.id, () => this.kit.connected());
-      conversation.bridge = bridging;
-      bridging.catch(() => {
-        if (conversation.bridge === bridging) conversation.bridge = null;
-      });
-    }
-    return conversation.bridge;
-  }
-
-  private closeBridge(conversation: Conversation, bridging: Promise<Bridge>, bridge: Bridge): void {
-    bridge.close();
-    if (conversation.bridge === bridging) conversation.bridge = null;
-  }
-
-  private closeIdleBridge(conversation: Conversation): void {
-    const bridging = conversation.bridge;
-    if (bridging === null || conversation.running !== null || conversation.launch !== null) return;
-    conversation.bridge = null;
-    void bridging.then(
-      (bridge) => bridge.close(),
-      () => undefined,
-    );
   }
 
   private async interrupt(conversation: Conversation, turnId: string): Promise<void> {
@@ -1013,8 +986,7 @@ export class Conversations {
         throw RequestError.methodNotFound('_x.ai/mcp/elicit');
       });
     const cli = await unlessAborted(this.kit.agents.cli(route.kind), conversation.killed.signal);
-    const bridging = this.bridged(conversation);
-    const bridge = await step(unbridged, bridging);
+    const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, conversation.id, () => this.kit.connected()));
     let place: Place;
     try {
       if (conversation.kills > 0) throw new Error(KILLED);
@@ -1024,7 +996,7 @@ export class Conversations {
       );
       if (conversation.kills > 0) throw new Error(KILLED);
     } catch (error) {
-      this.closeBridge(conversation, bridging, bridge);
+      bridge.close();
       throw conversation.kills > 0 ? new Error(KILLED) : error;
     }
     conversation.place = place;
@@ -1059,7 +1031,7 @@ export class Conversations {
           processStart,
         ),
       );
-      void adapter.exited.then(() => this.closeBridge(conversation, bridging, bridge));
+      void adapter.exited.then(() => bridge.close());
       const agent = adapter.connection.agent;
       const cwd = place.directory;
       const _meta = CLIS[route.kind]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
@@ -1072,7 +1044,7 @@ export class Conversations {
         await step(unopened(NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== conversation.session) conversation.state = QUIET;
-      const running: Running = { adapter, bridging, bridge, sessionId: opened.sessionId, killed: false, reader, work };
+      const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       conversation.running = running;
       conversation.session = running.sessionId;
@@ -1086,7 +1058,7 @@ export class Conversations {
     } catch (error) {
       adapter?.retire();
       work.close();
-      this.closeBridge(conversation, bridging, bridge);
+      bridge.close();
       throw conversation.kills > 0 ? new Error(KILLED) : error;
     } finally {
       conversation.opening = null;
@@ -1140,7 +1112,6 @@ export class Conversations {
   }
 
   private detach(conversation: Conversation, running: Running): void {
-    if (conversation.bridge === running.bridging) conversation.bridge = null;
     running.work.close();
     conversation.running = null;
     this.timeIdleEnd(conversation);

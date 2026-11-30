@@ -223,6 +223,27 @@ it('ends its wait on House on an interrupt, refuses its message and writes no pr
   expect((await prompts(hosted)).map((prompt) => prompt.text)).toEqual(['@wait']);
 });
 
+it("asks House for a message's links after an interrupt whose cancel could not reach the CLI", async () => {
+  const hosted = await hostKit();
+  hosted.transcribed = heard({ [NOTE]: NOTE_SAID });
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@deaf\n@gate exit\n@exit 0', first: false });
+  const turn = idOf(await until(() => started(hosted)[0]), 'turn');
+  await until(async () => (await hosted.adapterLog()).some((entry) => entry.deaf === true));
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+  await hosted.result(lastCall());
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+  await until(() => hosted.kit.stderr().includes('EPIPE'));
+  const text = `listen ${link(NOTE)}`;
+
+  hosted.call({ kind: 'message', text, first: false });
+  await writeFile(join(hosted.home, 'exit'), '');
+
+  expect(await hosted.result(lastCall())).not.toHaveProperty('refused');
+  expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), NOTE]]);
+  expect(await prompted(hosted, 1)).toEqual([block(text), transcribed(NOTE, NOTE_SAID)]);
+});
+
 it('ends its wait on House on a kill and refuses its message', async () => {
   const hosted = await hostKit();
   await opened(hosted);

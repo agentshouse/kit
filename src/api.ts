@@ -137,3 +137,26 @@ export const house: House = {
     }
   },
 };
+
+export async function hold<Name extends KitActName>(
+  house: House,
+  act: Name,
+  request: KitActRequest<Name>,
+  again: (answer: KitActAnswer<Name>) => boolean,
+  waiting: () => boolean,
+  signal?: AbortSignal,
+): Promise<KitActAnswer<Name> | null> {
+  for (let failures = 0; waiting(); ) {
+    try {
+      const answer = await house.act(act, request, signal);
+      if (!again(answer)) return answer;
+      failures = 0;
+    } catch (error) {
+      if (signal?.aborted || finalRefusal(error)) throw error;
+      process.stderr.write(`kit: ${error instanceof Error ? error.message : String(error)}\n`);
+      // An ask that did not reach House is asked again after the wait House names, else on the jittered curve, for as long as its asker still waits.
+      await delay(resendDelay(error, failures++), undefined, { signal });
+    }
+  }
+  return null;
+}
