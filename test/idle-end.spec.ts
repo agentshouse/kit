@@ -257,17 +257,17 @@ it('ends a process no message reached once the window has passed since it starte
   await until(() => !alive(pid));
 });
 
-it('keeps a process for a message whose links the Kit still reads when the window passes, and the message reaches it', async () => {
+it('keeps a process for a message whose transcripts the Kit still waits on House for when the window passes, and the message reaches it', async () => {
   const { hosted, shift } = await staged();
   hosted.idleEnd(WINDOW_SECONDS);
   await said(hosted, '@say done');
   const pid = await processOf(hosted);
   const release = Promise.withResolvers<void>();
   const asked = Promise.withResolvers<void>();
-  hosted.tools.info = async () => {
+  hosted.transcribed = async () => {
     asked.resolve();
     await release.promise;
-    return { content: [{ type: 'text', text: 'media_type: text/markdown' }] };
+    return { body: { outcome: 'none' } };
   };
 
   hosted.call({ kind: 'message', text: '@say heard\n[plan](rooms/notebook/plan.md)', first: false });
