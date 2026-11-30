@@ -255,7 +255,6 @@ class CodexWork extends Work {
   private readonly items = new Map<string, { type: unknown; id: string }>();
   private readonly hooks = new Set<string>();
   private readonly waiting: { heard: number; resolve: () => void }[] = [];
-  private memories: boolean | null = null;
   private lost = false;
   private server: Server | null = null;
   private path: string | null = null;
@@ -298,7 +297,6 @@ class CodexWork extends Work {
       jobs === 'work' ||
       items === 'work' ||
       this.lost ||
-      this.memories !== false ||
       [...this.threads.values()].some(Boolean) ||
       this.queues.size > 0 ||
       this.goals.size > 0 ||
@@ -408,8 +406,6 @@ class CodexWork extends Work {
       for (const [thread, latest] of this.queues) {
         if (latest === asked && message.result?.data?.length === 0) this.queues.delete(thread);
       }
-    } else if (message.result?.config?.features !== undefined) {
-      this.memories = message.result.config.features.memories !== false;
     }
   }
 }

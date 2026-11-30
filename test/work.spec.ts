@@ -304,11 +304,14 @@ it('starts Codex with its memory feature off on a Sandbox whatever the User’s 
   expect(started).toContainEqual(['app-server', '--disable', 'memories']);
 });
 
-it.each([
-  ['a Codex conversation with its memory feature on', 'codex-acp'],
-  ['every Grok conversation', 'grok-build'],
-])('keeps %s busy until its process exits', async (_case, kind) => {
-  const hosted = await hostKit([{ kind }], { prepare: (home) => writeFile(join(home, 'codex-memories'), '') });
+it('reports a Codex conversation idle once its turn ends, even with its memory feature on', async () => {
+  const hosted = await opened('codex-acp', { prepare: (home) => writeFile(join(home, 'codex-memories'), '') });
+
+  await stays(hosted, 'hello', true);
+});
+
+it('keeps every Grok conversation busy until its process exits', async () => {
+  const hosted = await hostKit([{ kind: 'grok-build' }]);
   await until(() => hosted.idles[0]);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
