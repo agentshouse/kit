@@ -2,13 +2,12 @@ import { KIT_WIRE } from '@agentshouse/kit-wire';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { published } from './host.ts';
 import { temporaryDirectory } from './kit.ts';
-import { ENGINES, MODEL } from '../src/transcription.ts';
 
 const LINUX = fileURLToPath(new URL('../bin/connect-linux.sh', import.meta.url));
 const WINDOWS = fileURLToPath(new URL('../bin/connect-windows.ps1', import.meta.url));
@@ -204,7 +203,7 @@ it('ends a Node.js download that has not arrived within its deadline and downloa
   expect(await readFile(join(home, 'curl.log'), 'utf8')).toBe(`http://127.0.0.1:${port}/kit-installer/node-v24.22.1-linux-x64.tar.gz\n`);
 });
 
-it('writes the release manifest naming the Kit wire the release was built for, every file Kit installs by name and sha256 and where a deploy takes each file the release does not carry, and no image', async () => {
+it('writes the release manifest naming the Kit wire the release was built for, every file Kit installs by name and sha256 and where a deploy takes each file the release does not carry, and no image, speech engine, decoder or model', async () => {
   const release = await temporaryDirectory();
   const own: Record<string, string> = {
     'connect-linux.sh': '#!/usr/bin/env bash\n',
@@ -233,12 +232,9 @@ it('writes the release manifest naming the Kit wire the release was built for, e
     sha256: 'eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c',
     from: 'https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.gz',
   });
-  expect(Object.keys(written.files).filter((name) => name.startsWith('node-')).sort()).toEqual(
-    ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'].map((platform) => `node-v24.22.1-${platform}.tar.gz`),
-  );
-  for (const artifact of [...Object.values(ENGINES).flatMap(({ decoder, engine }) => [decoder, engine]), MODEL]) {
-    expect(written.files[artifact.name]).toEqual({ sha256: artifact.sha256, from: artifact.from });
-  }
+  const nodes = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'].map((platform) => `node-v24.22.1-${platform}.tar.gz`);
+  const carried = (await readdir(release)).filter((name) => name !== 'bootstrap.json');
+  expect(Object.keys(written.files).sort()).toEqual([...carried, ...nodes].sort());
   expect(Object.values(written.files).filter((file) => file.from?.includes('github.com/agentshouse/kit/releases/download/v'))).toEqual([]);
 });
 

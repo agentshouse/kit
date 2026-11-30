@@ -71,7 +71,7 @@ it('reports idle again once it has loaded the agents House asked it to refresh a
   const hosted = await hostKit();
   await until(() => hosted.idles[0]);
 
-  hosted.transcribe(false);
+  hosted.refresh();
 
   await until(() => hosted.idles[1]);
   const paths = hosted.house.requests.map((request) => request.path);

@@ -2,7 +2,6 @@ import { KIT_WIRE } from '@agentshouse/kit-wire';
 import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { ENGINES, MODEL } from '../src/transcription.ts';
 
 const MANIFEST = 'bootstrap.json';
 const HOSTS = { linux: 'connect-linux.sh', macos: 'connect-linux.sh', windows: 'connect-windows.ps1' };
@@ -25,9 +24,6 @@ for (const name of (await readdir(release)).filter((name) => name !== MANIFEST).
 for (const [, platform, sha256] of bootstrap.matchAll(NODE_PIN)) {
   const name = `node-v${node}-${platform}.tar.gz`;
   files[name] = { sha256, from: `https://nodejs.org/dist/v${node}/${name}` };
-}
-for (const artifact of [...Object.values(ENGINES).flatMap(({ decoder, engine }) => [decoder, engine]), MODEL]) {
-  files[artifact.name] = { sha256: artifact.sha256, from: artifact.from };
 }
 for (const name of new Set([...Object.values(HOSTS), `kit-${version}.tar.gz`])) {
   if (files[name]?.from !== undefined || files[name] === undefined) throw new Error(`${release} holds no ${name}`);

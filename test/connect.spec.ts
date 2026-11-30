@@ -20,7 +20,7 @@ async function servingHouse(): Promise<House> {
 function accepts(house: House, credential: string): void {
   house.route('POST', '/kit/agents/desired/list', ({ headers }) =>
     headers.authorization === `Bearer ${credential}`
-      ? { body: { agents: [], routes: [], transcribe: true } }
+      ? { body: { agents: [], routes: [] } }
       : { status: 401, body: { error: { code: 'authentication_required', retryable: false } } },
   );
 }

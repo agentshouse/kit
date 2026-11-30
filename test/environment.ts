@@ -9,7 +9,6 @@ import { BINS, placeUserCli } from './cli.ts';
 import { type Answer, certificate, idOf, startHouse, until, without, type House, type KitConnection, type Received } from './double.ts';
 import { accountOf, fakeBin, runKit, stop, temporaryDirectory, temporaryHome, type KitRun } from './kit.ts';
 import { placeAdapter } from './adapters.ts';
-import { serveKitFiles } from './building.ts';
 import { listed } from './listing.ts';
 import { MISMATCH, startStore, type Store } from './store.ts';
 
@@ -84,7 +83,6 @@ export type RouteOverrides = Partial<DesiredAgentRoute>;
 
 export interface Hosting {
   tls?: boolean;
-  transcribe?: boolean;
   environment?: Record<string, string>;
   node?: string[];
   home?: string;
@@ -113,6 +111,7 @@ export interface Hosted {
   images: Received[];
   finishes: Received[];
   transcripts: Received[];
+  transcribed: (request: Received) => Answer | Promise<Answer>;
   unsaved: Received[];
   store: Store;
   idles: Received[];
@@ -123,7 +122,7 @@ export interface Hosted {
   watch(watching: boolean): void;
   idleEnd(seconds: number): void;
   restart(stopped?: () => Promise<void>): Promise<void>;
-  transcribe(on: boolean): void;
+  refresh(): void;
   result(callId: string): Promise<unknown>;
   adapterLog(): Promise<Record<string, unknown>[]>;
 }
@@ -215,13 +214,11 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     }
     return result === null ? { drop: true } : { body: { jsonrpc: '2.0', id: message.id, result } };
   });
-  serveKitFiles(house, home);
   house.route('POST', '/kit/kits/report-restart', () => ({ body: {} }));
   house.route('POST', '/kit/local-copies/selection/read', () => ({ body: { local_copy: { rooms: [] } } }));
-  let transcribe = hosting.transcribe ?? false;
   const reports: Record<string, unknown>[] = [];
   const processEnds: Received[] = [];
-  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: kinds, routes: resolved, transcribe } }));
+  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: kinds, routes: resolved } }));
   house.route('POST', '/kit/agents/report', (request) => {
     reports.push(request.body as Record<string, unknown>);
     return { body: {} };
@@ -262,9 +259,9 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     if ('mismatch' in finished) return { status: 409, body: { error: { code: 'upload_mismatch', message: MISMATCH, retryable: false } } };
     return { body: finished };
   });
-  house.route('POST', '/kit/agent_update.transcript_keep', (request) => {
+  house.route('POST', '/kit/agent_update.transcript_make', (request) => {
     transcripts.push(request);
-    return { body: {} };
+    return hosted.transcribed(request);
   });
   house.route('POST', '/kit/turns/not-saved/report', (request) => {
     unsaved.push(request);
@@ -308,6 +305,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     images,
     finishes,
     transcripts,
+    transcribed: () => ({ body: { outcome: 'none' } }),
     unsaved,
     store,
     idles,
@@ -328,10 +326,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
       await until(() => house.connections.length > opened);
       await until(() => idles.length > idled);
     },
-    transcribe: (on) => {
-      transcribe = on;
-      house.connections.at(-1)!.send({ type: 'work_available', subject: 'agents' });
-    },
+    refresh: () => house.connections.at(-1)!.send({ type: 'work_available', subject: 'agents' }),
     call: (fields) => {
       calls++;
       house.connections.at(-1)!.send({
@@ -349,7 +344,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
       without(
         await until(
           () => results.find((result) => idOf(result, 'call') === callId),
-          // The result follows local transcription and can exceed thirty seconds under constrained CPU.
+          // The result follows the start of the CLI double and its session, which can exceed ten seconds under constrained CPU.
           45_000,
         ),
         'call',
@@ -383,12 +378,9 @@ export async function macOS(home: string): Promise<Record<string, string>> {
   };
 }
 
-export async function hostMac(
-  { transcribe, arch = 'arm64' }: Pick<Hosting, 'transcribe'> & { arch?: 'arm64' | 'x64' } = {},
-  routes: RouteOverrides[] = [{}],
-): Promise<Hosted> {
+export async function hostMac(routes: RouteOverrides[] = [{}]): Promise<Hosted> {
   const home = await temporaryHome();
-  return hostKit(routes, { transcribe, home, skills: [], environment: { ...(await macOS(home)), KIT_TEST_ARCH: arch } });
+  return hostKit(routes, { home, skills: [], environment: await macOS(home) });
 }
 
 export function outcome(body: unknown): { text: string } | { failed: string } {

@@ -171,7 +171,6 @@ function routed(hosted: Hosted, routes: { agent_id: string; working_directory: s
     body: {
       agents: ['codex-acp'],
       routes: routes.map((route) => ({ kind: 'codex-acp', base_instructions: 'Be useful.', model: 'route-model', effort: 'route-effort', mode: null, ...route })),
-      transcribe: false,
     },
   }));
 }

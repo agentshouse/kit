@@ -115,6 +115,7 @@ async function started(): Promise<void> {
   await mkdir(agentBase(), { recursive: true, mode: 0o700 });
   await mkdir(roomsFolder(), { recursive: true, mode: 0o700 });
   await rm(join(kitHome(), 'shim'), { recursive: true, force: true });
+  await rm(join(kitHome(), 'transcription'), { recursive: true, force: true });
   await installShim(codexLauncher(), 'codex-main');
   await placeHook();
 }

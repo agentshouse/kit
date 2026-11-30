@@ -35,19 +35,18 @@ import { CLIS } from './clis.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type Message, type Reader, type Spent, type Stop } from './events.ts';
-import { fileInfo, linkedPaths, storeRefusal, uploaded, type Address, type Finished, type UploadParts } from './files.ts';
+import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
 import type { Calls } from './calls.ts';
 import { copyInstructions, instructions, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
-import type { ToolResult } from './mcp.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { RunWaits } from './run-waits.ts';
 import { holdSecretInput } from './secret-input.ts';
-import { transcribe } from './transcription.ts';
+import { holdTranscript } from './transcription.ts';
 import { workFor, type Work } from './work.ts';
 
 export interface Kit {
@@ -275,12 +274,6 @@ function refusal(conversation: Conversation, error: unknown): string {
   const cause = error instanceof Error && error.cause !== undefined ? `${error.message}: ${causeOf(error.cause)}` : causeOf(error);
   logged(new Error(`conversation ${conversation.id} did not start: ${cause}`));
   return causeOf(error);
-}
-
-function audioOf(result: ToolResult): Address | null {
-  if (result.isError === true) return null;
-  const file = fileInfo(result.content.map((content) => content.text).join('\n'));
-  return file?.media_type?.startsWith('audio/') === true ? file : null;
 }
 
 function marker(bridge: Bridge): string {
@@ -681,7 +674,6 @@ export class Conversations {
       if (call.message_id !== null) content.push(...(await this.transcribed(conversation, call.message_id, text)));
       if (conversation.kills > 0) throw new Error(KILLED);
     } catch (error) {
-      this.closeIdleBridge(conversation);
       this.prepares(conversation, null);
       return { result: Promise.resolve({ refused: refusal(conversation, error) }) };
     }
@@ -876,44 +868,18 @@ export class Conversations {
   private async transcribed(conversation: Conversation, messageId: string, text: string): Promise<ContentBlock[]> {
     const paths = linkedPaths(text);
     if (paths.length === 0) return [];
-    const killed = conversation.killed.signal;
     const interrupted = conversation.interrupted.signal;
-    const transcribing = AbortSignal.any([killed, interrupted]);
-    let signal = killed;
+    const signal = AbortSignal.any([conversation.killed.signal, interrupted]);
+    this.prepares(conversation, 'transcription');
     const blocks: ContentBlock[] = [];
     try {
-      const read = async (path: string): Promise<Address | null> => {
-        const bridging = this.bridged(conversation);
-        const bridge = await step(unbridged, unlessAborted(bridging, signal));
-        try {
-          return audioOf(await unlessAborted(bridge.tool('info', { path }), signal));
-        } catch (error) {
-          if (signal.aborted || conversation.bridge === bridging) throw new NotStarted(unbridged(error), { cause: error });
-          return read(path);
-        }
-      };
       for (const path of paths) {
-        let answered = await read(path);
-        if (answered === null) continue;
-        signal = transcribing;
-        this.prepares(conversation, 'transcription');
-        const said = await transcribe(async () => {
-          const address = answered ?? (await read(path));
-          answered = null;
-          if (address === null) throw new Error(`${path} is no longer an audio file`);
-          return address;
-        }, signal);
-        await step(
-          unbridged,
-          unlessAborted(
-            this.kit.house.deliver('agent_update.transcript_keep', { conversation: conversation.id, message: messageId, path, text: said }, () => !signal.aborted),
-            signal,
-          ),
-        );
-        blocks.push({ type: 'text', text: `${path}\nTranscript: ${said}` });
+        const made = await step(unbridged, holdTranscript(this.kit.house, { conversation: conversation.id, message: messageId, path }, signal));
+        if (made.outcome === 'refused') throw new NotStarted(made.cause);
+        if (made.outcome === 'transcript') blocks.push({ type: 'text', text: `${path}\nTranscript: ${made.text}` });
       }
     } catch (error) {
-      if (signal === transcribing && interrupted.aborted && conversation.kills === 0) throw new NotStarted(INTERRUPTED, { cause: error });
+      if (interrupted.aborted && conversation.kills === 0) throw new NotStarted(INTERRUPTED, { cause: error });
       throw error;
     }
     return blocks;

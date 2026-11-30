@@ -207,7 +207,7 @@ it("moves a Sandbox's root Kit into root's ~/.agents/house, writes no unit and e
 });
 
 function connecting(house: House, earlier: Earlier, tools: Supervision, code: string[] = []) {
-  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [], transcribe: true } }));
+  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [] } }));
   return runKit(['connect', '--house', house.origin, ...code], { HOME: earlier.account, ...tools.environment }, ROOTED);
 }
 
@@ -321,7 +321,7 @@ it("updates this account's own connected Kit beside another account's earlier sy
   await rootKit(house, tools, true, 'service');
   const account = await temporaryDirectory();
   await put(join(account, '.agents', 'house', 'credential.json'), JSON.stringify({ house: house.origin, environment: 'environment-own', credential: 'ahk_own' }));
-  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [], transcribe: true } }));
+  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [] } }));
 
   const kit = runKit(['connect', '--house', house.origin], { HOME: account, ...tools.environment }, ROOTED);
 
@@ -337,7 +337,7 @@ it("reconnects this account's own disconnected Kit beside another account's earl
   const account = await temporaryDirectory();
   await put(join(account, '.agents', 'house', 'disconnected.json'), JSON.stringify({ house: house.origin, environment: 'environment-own' }));
   const login = serveLogin(house, 'environment-own', 'ahk_own');
-  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [], transcribe: true } }));
+  house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [] } }));
 
   const kit = runKit(['connect', '--house', house.origin], { HOME: account, ...tools.environment }, ROOTED);
 
