@@ -10,7 +10,7 @@ import { finalRefusal, HouseRefusal, retrying, type House } from './api.ts';
 import { Changed, eachAtOnce, isDocument, mediaType, receivedBinary, sentBinary, type Staged, type StagedUpload } from './binaries.ts';
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
 import { sessionsMoved } from './cli-sessions.ts';
-import { fileInfo, linkedFrom, roomInstructions, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
+import { linkedFrom, revisionInfo, roomInstructions, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
 import { conversationsFolder, copiesFolder, kitHome, readHome, roomFolder, roomsFolder, writeHome } from './home.ts';
 import {
   covered,
@@ -386,7 +386,7 @@ export interface Caller {
     retain: (upload: Upload) => Promise<void>,
   ): Promise<Submitted>;
   finish(upload: string, path: string, partSha256: string[]): Promise<Finished<Staged>>;
-  info(path: string, revision?: string): Promise<FileInfo | null>;
+  revision(handle: string, revision: string): Promise<FileInfo | null>;
   instructions(root: string): Promise<RoomInstructions>;
 }
 
@@ -1110,7 +1110,7 @@ export class LocalCopies {
           throw retryable(error.text) === false ? new Error(houseCause(error)) : new Unsettled(houseCause(error), namedWait(error.text));
         }
       },
-      info: async (path, revision) => fileInfo(await environmentTool('info', { path, ...(revision === undefined ? {} : { ref: revision }) })),
+      revision: (handle, revision) => revisionInfo((args) => environmentTool('info', args), handle, revision),
       instructions: (root) => roomInstructions((args) => environmentTool('info', args), root),
     };
   }
@@ -2890,7 +2890,7 @@ export class LocalCopies {
       fetching,
       (change) =>
         receivedBinary(work, `${root}/${change.path}`, async () => {
-          const file = await caller.info(`${root}/${change.path}`, change.revision);
+          const file = await caller.revision(copy.room_handle, change.revision);
           if (file === null) throw new Error(`House holds no attachment at ${root}/${change.path}`);
           return file;
         }),
@@ -3009,7 +3009,7 @@ export class LocalCopies {
       const target = join(copy.repository, path);
       if (!(await link(path, entry, target))) {
         const file = await receivedBinary(work, `${root}/${path}`, async () => {
-          const held = await caller.info(`${root}/${path}`, entry.revision);
+          const held = await caller.revision(copy.room_handle, entry.revision);
           if (held === null) throw new Error(`House holds no attachment at ${root}/${path}`);
           return held;
         });
@@ -3491,7 +3491,7 @@ export class LocalCopies {
       } else {
         const held: { file?: FileInfo } = {};
         const file = await receivedBinary(work, named, async () => {
-          const info = await caller.info(named, revision);
+          const info = await caller.revision(copy.room_handle, revision);
           if (info === null) throw new Error(`House holds no attachment at ${named}`);
           held.file = info;
           return info;
@@ -3533,7 +3533,7 @@ export class LocalCopies {
         continue;
       }
       if (change.op === 'upload') {
-        const current = await caller.info(named, conflict.revision);
+        const current = await caller.revision(copy.room_handle, conflict.revision);
         if (current === null) throw new Error(`House holds no attachment at ${named}`);
         manifest.files[path] = { revision: conflict.revision, sha256: current.sha256, bytes: current.bytes };
         const theirs = JSON.stringify({ path: named, file: join(copy.repository, nameOf(path)) });

@@ -117,7 +117,7 @@ it('uploads documents and attachments once as the owner, each attachment staged 
   expect(fileCalls(hosted)).toEqual([]);
 });
 
-it("uploads a document and an attachment under the Kit credential naming the conversation, finishing each staged upload through upload by its path, and a download there brings the attachment's new revision through info naming the conversation", async () => {
+it("uploads a document and an attachment under the Kit credential naming the conversation, finishing each staged upload through upload by its path, and a download there brings the attachment's new revision through info naming the conversation and the revision by its Room-scoped reference, rooms/<handle>/<reference>", async () => {
   const { hosted, room } = await copied();
   const copy = await openedIn(hosted, room, 'Plan');
   const staged = await temporaryDirectory();
@@ -138,7 +138,7 @@ it("uploads a document and an attachment under the Kit credential naming the con
     [credential, 'upload', finishing],
     [credential, 'upload', finishing],
     [credential, 'update', { changes: expect.any(Array), long: true }],
-    [credential, 'info', { path: 'rooms/notebook/photo.jpg', ref: room.binaries.get('photo.jpg')!.revision, long: true }],
+    [credential, 'info', { path: `rooms/notebook/${room.binaries.get('photo.jpg')!.revision}`, long: true }],
   ]);
   expect(new Set(hosted.mcp.filter((received) => called(received).name === 'update').map(operationOf)).size).toBe(1);
   expect(
