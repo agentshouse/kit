@@ -11,7 +11,7 @@ import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import type { Staged } from './binaries.ts';
 import { loginPath } from './clis.ts';
 import { changedPaths, DEFAULT_MAX_SIZE, updateAnswer, updateChanges, UPDATE_PATH, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
-import { fileInfo, roomInstructions, type Finished } from './files.ts';
+import { roomInstructions, revisionInfo, type Finished } from './files.ts';
 import { answered, carried, held, judgement, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
 import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNREACHABLE, type Forwarded, type Message, type ToolResult } from './mcp.ts';
@@ -204,7 +204,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
       if ('refused' in answer) throw new Error(answer.refused.text);
       return parse(answer.text) as Finished<Staged>;
     },
-    info: async (path, revision) => fileInfo(await info({ path, ...(revision === undefined ? {} : { ref: revision }) })),
+    revision: (handle, revision) => revisionInfo(info, handle, revision),
     instructions: (root) => roomInstructions(info, root),
   };
   return { caller, forward };

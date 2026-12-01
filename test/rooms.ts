@@ -22,7 +22,6 @@ const ANSWER_BYTES = 32_000;
 const RETRY_AT = '2026-11-17T00:00:00.000Z';
 const DOCUMENT = /\.md$/i;
 const REVISION = /^v_(\d+)\.1\.x$/;
-const REFERENCE = /^(?:v_\d+\.1\.x|at_\d+\.x)$/;
 
 
 interface Stored {
@@ -894,18 +893,19 @@ export function serveRooms(hosted: Hosted): Rooms {
       return { content: [{ type: 'text', text: stringify({ ref: room.ref, path, ...room.instructionsFrom(Number(args.cursor ?? 0)) }) }] };
     }
     const local = path.slice(room.root.length + 1);
-    const ref = args.ref as string | undefined;
-    if (ref !== undefined && !REFERENCE.test(ref)) {
+    const scoped = REVISION.test(local);
+    const version = scoped ? room.binaryHistory.get(local) : undefined;
+    if (scoped && version === undefined) {
       return { isError: true, content: [{ type: 'text', text: 'not_found: nothing you can reach is there; check what you passed\n' }] };
     }
-    const binary = ref === undefined ? room.binaries.get(local) : room.binaryHistory.get(ref);
+    const binary = version ?? room.binaries.get(local);
     if (binary !== undefined) {
       const key = `binary/${room.ref}/${binary.revision}`;
       hosted.store.objects.set(key, state.damages ? Buffer.concat([binary.bytes, Buffer.from([0])]) : binary.bytes);
       const expired = state.expiring > 0;
       if (expired) state.expiring--;
       const text = stringify({
-        path,
+        path: version === undefined ? path : `${room.root}/${version.path}`,
         revision: binary.revision,
         file: binary.revision.replace(REVISION, 'at_$1.x'),
         bytes: binary.bytes.length,
@@ -998,6 +998,15 @@ export function roomRootReads(hosted: Hosted): string[] {
 
 export function fileCalls(hosted: Hosted): Received[] {
   return hosted.mcp.filter((received) => !readsRoomRoot(received));
+}
+
+export function fileReads(hosted: Hosted, from: number): [unknown, unknown][] {
+  return hosted.mcp
+    .slice(from)
+    .filter((received) => !readsRoomRoot(received))
+    .map((received) => (received.body as { params: { name?: string; arguments?: unknown; _meta?: Record<string, unknown> } }).params)
+    .filter((params) => params.name === 'info')
+    .map((params) => [params._meta?.[CONVERSATION_META_KEY], params.arguments]);
 }
 
 export function upload(hosted: Hosted, room: Room, ...flags: string[]): Promise<HouseRun> {

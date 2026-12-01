@@ -139,7 +139,7 @@ it('refuses an upload whose file changed after House took its declaration, finis
   expect(storeCalls(hosted)).toEqual([]);
 });
 
-it('downloads the head or a named revision of a binary Path to the file the caller names, checking its SHA-256, and changes no Local copy', async () => {
+it('downloads the head of a binary Path, or a revision its Room-scoped reference names, to the file the caller names, passing path to info as written, checking its SHA-256, and changes no Local copy', async () => {
   const { hosted, rooms, room } = await copied();
   const first = room.binaries.get('photo.jpg')!.revision;
   room.upload('photo.jpg', REDRAWN);
@@ -149,7 +149,7 @@ it('downloads the head or a named revision of a binary Path to the file the call
   const earlier = join(hosted.workingDirectory, 'photo-first.jpg');
 
   const current = await ran(hosted, '@house download {"path":"rooms/notebook/photo.jpg","file":"out/photo.jpg"}');
-  const revision = await ran(hosted, `@house download {"path":"rooms/notebook/photo.jpg","ref":"${first}","file":"${earlier}"}`);
+  const revision = await ran(hosted, `@house download {"path":"rooms/notebook/${first}","file":"${earlier}"}`);
 
   expect(current).toMatchObject({ status: 0, stdout: `${head}\n`, stderr: '' });
   expect(revision).toMatchObject({ status: 0, stdout: `${earlier}\n`, stderr: '' });
@@ -157,7 +157,7 @@ it('downloads the head or a named revision of a binary Path to the file the call
   expect(await readFile(earlier)).toEqual(JPEG);
   expect(fileCalls(hosted).map((received) => [received.headers.authorization, called(received).name, called(received).arguments])).toEqual([
     ['Bearer ahk_held', 'info', { path: 'rooms/notebook/photo.jpg' }],
-    ['Bearer ahk_held', 'info', { path: 'rooms/notebook/photo.jpg', ref: first }],
+    ['Bearer ahk_held', 'info', { path: `rooms/notebook/${first}` }],
   ]);
   expect(storeCalls(hosted)).toEqual([
     ['GET', null, REDRAWN.length, 200],

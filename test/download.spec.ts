@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
 import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
-import { digest, house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { digest, fileReads, house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 
@@ -260,6 +260,23 @@ it("leaves a held attachment's file and entry as they were where the bytes of it
   expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: `${updated(room)}${room.root}: attachment brought at its new revision: photo.jpg\n`, stderr: '' });
   expect(await readFile(join(room.repository, 'photo.jpg'))).toEqual(redrawn);
   expect((await manifestOf(room)).files['photo.jpg']).toEqual({ revision: room.revision('photo.jpg'), sha256: digest(redrawn), bytes: redrawn.length });
+});
+
+it("reads the new revision of a held attachment another writer changed into the Room's folder through info by its Room-scoped reference, rooms/<handle>/<reference>, with no ref", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  room.put('ROOM.md', 'The notes Room\n');
+  room.upload('photo.jpg', JPEG);
+  await rooms.download([room], '--with-attachments');
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  room.upload('photo.jpg', redrawn);
+  const asked = hosted.mcp.length;
+
+  expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: `${updated(room)}${room.root}: attachment brought at its new revision: photo.jpg\n`, stderr: '' });
+
+  expect(await readFile(join(room.repository, 'photo.jpg'))).toEqual(redrawn);
+  expect(fileReads(hosted, asked)).toEqual([[undefined, { path: `rooms/notebook/${room.revision('photo.jpg')}`, long: true }]]);
 });
 
 it.each([

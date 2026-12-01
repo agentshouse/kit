@@ -121,6 +121,10 @@ export function linkedFrom(file: string, folder: string, text: string): string {
   return written + text.slice(cursor);
 }
 
+export async function revisionInfo(info: (args: Record<string, unknown>) => Promise<string>, handle: string, revision: string): Promise<FileInfo | null> {
+  return fileInfo(await info({ path: writeRoomPath({ handle, path: revision }) }));
+}
+
 export function fileInfo(answer: string): FileInfo | null {
   const document = parseDocument(answer);
   if (document.errors.length > 0) return null;

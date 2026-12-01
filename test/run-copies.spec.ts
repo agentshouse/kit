@@ -7,7 +7,7 @@ import { settle, until, type Received } from './double.ts';
 import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
 import { clocked, HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
 import { stop } from './kit.ts';
-import { house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { fileReads, house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const INSTRUCTIONS = 'Write dates as YYYY-MM-DD.\n';
 const HOUR = 60 * 60_000;
@@ -489,4 +489,19 @@ it("counts a linked attachment another folder of the Room wrote in place and upl
 
   expect(downloads(hosted)).toBeGreaterThan(fetched);
   expect(await readFile(join(notes.repository, 'table.csv'), 'utf8')).toBe('a,b,c\n');
+});
+
+it("brings a held attachment House changed into a Run's copy at its new revision through the bridge under the Run's label, reading that revision by its Room-scoped reference, rooms/<handle>/<reference>, with no ref", async () => {
+  const { hosted, rooms, notes } = await staged([{}]);
+  notes.upload('photo.jpg', Buffer.from('photo, first\n'));
+  await rooms.download([notes], '--with-attachments');
+  const imp = copyOf(hosted, 'notebook', 'imp-1');
+  await session(hosted, 1, notes, 'imp-1', { kind: 'new' });
+  notes.upload('photo.jpg', Buffer.from('photo, from House\n'));
+  const asked = hosted.mcp.length;
+
+  await turn(hosted, 1, '@sh house download');
+
+  expect(await readFile(join(imp, 'photo.jpg'), 'utf8')).toBe('photo, from House\n');
+  expect(fileReads(hosted, asked)).toEqual([['conversation-1', { path: `rooms/notebook/${notes.revision('photo.jpg')}`, long: true }]]);
 });
