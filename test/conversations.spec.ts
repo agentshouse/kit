@@ -8,7 +8,7 @@ import { isState, isTurn, type Operation, type Part, type SessionState, type Tur
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
-import { attached, bridgeSockets, infoCalls } from './attachments.ts';
+import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
 import { emit, hostKit, installHeld, lastCall, lastMessage, outcome, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit, temporaryHome } from './kit.ts';
@@ -319,12 +319,12 @@ it("sends a person's own compact command to a CLI whose command takes no words a
   expect(await promptOf(await hostKit([{ kind: 'codex-acp' }]), { text: '/compact Keep the open Runs' })).toEqual([{ type: 'text', text: '/compact Keep the open Runs' }]);
 });
 
-it("reads no link in House's compaction words that a CLI's compact command does not take", async () => {
+it("asks House for no transcript of a link in House's compaction words that a CLI's compact command does not take", async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
-  const [voice] = attached(hosted, [{ name: 'voice.ogg', media_type: 'audio/ogg', content: Buffer.from('OggS') }]);
+  const voice = link(`${ATTACHMENTS}/voice.ogg?key=k_1`);
 
-  expect(await promptOf(hosted, { text: `/compact Keep what ${voice!.link} says`, compact: true })).toEqual([{ type: 'text', text: '/compact' }]);
-  expect(infoCalls(hosted)).toEqual([]);
+  expect(await promptOf(hosted, { text: `/compact Keep what ${voice} says`, compact: true })).toEqual([{ type: 'text', text: '/compact' }]);
+  expect(hosted.transcripts).toEqual([]);
 });
 
 it('opens a conversation with the launch settings House changed while the Kit was still reporting its CLIs', async () => {
@@ -499,17 +499,17 @@ it('writes the start-up step it is still in on a Kit connection that reopens', a
   expect(starting(reopened)).toEqual(['session', null]);
 });
 
-it("prepares a new conversation's first message, reading what it links through the one House connection its CLI opens the session with", async () => {
+it("prepares a new conversation's first message, asking House for the transcript of what it links while its CLI opens the session", async () => {
   const hosted = await hostKit();
-  const [photo] = attached(hosted, [{ name: 'photo.jpg', media_type: 'image/jpeg', content: Buffer.from([0xff, 0xd8, 0xff, 0xe0]) }]);
+  const photo = `${ATTACHMENTS}/photo.jpg?key=k_1`;
   await writeFile(join(hosted.home, 'hold-new'), '');
-  const text = `@say hello ${photo!.link}`;
+  const text = `@say hello ${link(photo)}`;
 
   hosted.call({ kind: 'open' });
   hosted.call({ kind: 'message', text, first: true });
 
   await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/new'));
-  await until(() => infoCalls(hosted).length > 0);
+  await until(() => hosted.transcripts[0]);
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt')).toEqual([]);
   await rm(join(hosted.home, 'hold-new'));
   const prompted = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt'));
@@ -517,11 +517,7 @@ it("prepares a new conversation's first message, reading what it links through t
     [...agentInstructions(), '', 'Be useful.'].join('\n'),
     text,
   ]);
-  const bridges = (await hosted.adapterLog()).flatMap((entry) => {
-    const bridge = entry.method === 'initialize' ? (entry.env as Record<string, string>).HOUSE_BRIDGE : undefined;
-    return bridge === undefined ? [] : [bridge];
-  });
-  expect(new Set(bridges).size).toBe(1);
+  expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), photo]]);
 });
 
 it("prompts a first message with House's instructions through the CLI it starts itself when its open's start failed", async () => {
@@ -834,22 +830,6 @@ it("refuses a conversation whose CLI does not install in the Kit's words, never 
 
   expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI is not ready on this computer" });
   expect(hosted.kit.stderr()).toContain('claude-agent-acp did not install: Claude installer private diagnostic\nChecksum verification failed');
-});
-
-it('closes the connection a message opened to read its links when its CLI does not install', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
-    prepare: async (home) => {
-      await rm(join(userBin(home), 'claude'));
-      await writeFile(join(home, 'install-fail'), 'claude-agent-acp\n');
-    },
-  });
-  attached(hosted, [], ['rooms/notebook/plan.md']);
-
-  hosted.call({ kind: 'message', text: 'read [plan.md](rooms/notebook/plan.md)', first: false });
-
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI is not ready on this computer" });
-  expect(infoCalls(hosted)).toEqual([{ path: 'rooms/notebook/plan.md', long: true }]);
-  await until(async () => (await bridgeSockets(hosted)).length === 0);
 });
 
 it("refuses a conversation whose connection cannot open in the Kit's words, and logs why", async () => {

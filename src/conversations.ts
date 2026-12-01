@@ -29,25 +29,23 @@ import { join } from 'node:path';
 import { unlessAborted } from './abort.ts';
 import { signedOut, startAdapter, type Adapter } from './acp.ts';
 import type { Agents } from './agents.ts';
-import { finalRefusal, HouseRefusal, type House } from './api.ts';
+import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
 import { openBridge, type Bridge } from './bridge.ts';
 import { CLIS } from './clis.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type Message, type Reader, type Spent, type Stop } from './events.ts';
-import { fileInfo, linkedPaths, storeRefusal, uploaded, type Address, type Finished, type UploadParts } from './files.ts';
+import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
 import type { Calls } from './calls.ts';
 import { copyInstructions, instructions, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
-import type { ToolResult } from './mcp.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { RunWaits } from './run-waits.ts';
 import { holdSecretInput } from './secret-input.ts';
-import { transcribe } from './transcription.ts';
 import { workFor, type Work } from './work.ts';
 
 export interface Kit {
@@ -277,12 +275,6 @@ function refusal(conversation: Conversation, error: unknown): string {
   return causeOf(error);
 }
 
-function audioOf(result: ToolResult): Address | null {
-  if (result.isError === true) return null;
-  const file = fileInfo(result.content.map((content) => content.text).join('\n'));
-  return file?.media_type?.startsWith('audio/') === true ? file : null;
-}
-
 function marker(bridge: Bridge): string {
   return `HOUSE_BRIDGE=${bridge.env.HOUSE_BRIDGE}`;
 }
@@ -316,7 +308,6 @@ class Turn {
 
 interface Running {
   adapter: Adapter;
-  bridging: Promise<Bridge>;
   bridge: Bridge;
   sessionId: string;
   killed: boolean;
@@ -364,7 +355,6 @@ class Conversation {
   readonly subagents = new Set<string>();
   opening: Bridge | null = null;
   steering: Steering | null = null;
-  bridge: Promise<Bridge> | null = null;
   launch: Launch | null = null;
   prompted: string | null = null;
   kills = 0;
@@ -660,7 +650,6 @@ export class Conversations {
       .then(() => {
         if (conversation.launch !== launch) return;
         conversation.launch = null;
-        this.closeIdleBridge(conversation);
         this.next(conversation);
       });
     this.next(conversation);
@@ -681,7 +670,6 @@ export class Conversations {
       if (call.message_id !== null) content.push(...(await this.transcribed(conversation, call.message_id, text)));
       if (conversation.kills > 0) throw new Error(KILLED);
     } catch (error) {
-      this.closeIdleBridge(conversation);
       this.prepares(conversation, null);
       return { result: Promise.resolve({ refused: refusal(conversation, error) }) };
     }
@@ -876,73 +864,24 @@ export class Conversations {
   private async transcribed(conversation: Conversation, messageId: string, text: string): Promise<ContentBlock[]> {
     const paths = linkedPaths(text);
     if (paths.length === 0) return [];
-    const killed = conversation.killed.signal;
     const interrupted = conversation.interrupted.signal;
-    const transcribing = AbortSignal.any([killed, interrupted]);
-    let signal = killed;
+    const signal = AbortSignal.any([conversation.killed.signal, interrupted]);
+    this.prepares(conversation, 'transcription');
     const blocks: ContentBlock[] = [];
     try {
-      const read = async (path: string): Promise<Address | null> => {
-        const bridging = this.bridged(conversation);
-        const bridge = await step(unbridged, unlessAborted(bridging, signal));
-        try {
-          return audioOf(await unlessAborted(bridge.tool('info', { path }), signal));
-        } catch (error) {
-          if (signal.aborted || conversation.bridge === bridging) throw new NotStarted(unbridged(error), { cause: error });
-          return read(path);
-        }
-      };
       for (const path of paths) {
-        let answered = await read(path);
-        if (answered === null) continue;
-        signal = transcribing;
-        this.prepares(conversation, 'transcription');
-        const said = await transcribe(async () => {
-          const address = answered ?? (await read(path));
-          answered = null;
-          if (address === null) throw new Error(`${path} is no longer an audio file`);
-          return address;
-        }, signal);
-        await step(
-          unbridged,
-          unlessAborted(
-            this.kit.house.deliver('agent_update.transcript_keep', { conversation: conversation.id, message: messageId, path, text: said }, () => !signal.aborted),
-            signal,
-          ),
-        );
-        blocks.push({ type: 'text', text: `${path}\nTranscript: ${said}` });
+        const linked = { conversation: conversation.id, message: messageId, path };
+        const asked = hold(this.kit.house, 'agent_update.transcript_make', linked, (answer) => answer.outcome === 'released', () => !signal.aborted, signal);
+        const made = await step(unbridged, asked);
+        if (made === null) throw signal.reason;
+        if (made.outcome === 'refused') throw new NotStarted(made.cause);
+        if (made.outcome === 'transcript') blocks.push({ type: 'text', text: `${path}\nTranscript: ${made.text}` });
       }
     } catch (error) {
-      if (signal === transcribing && interrupted.aborted && conversation.kills === 0) throw new NotStarted(INTERRUPTED, { cause: error });
+      if (interrupted.aborted && conversation.kills === 0) throw new NotStarted(INTERRUPTED, { cause: error });
       throw error;
     }
     return blocks;
-  }
-
-  private bridged(conversation: Conversation): Promise<Bridge> {
-    if (conversation.bridge === null) {
-      const bridging = openBridge(this.kit.copies, this.kit.waits, conversation.id, () => this.kit.connected());
-      conversation.bridge = bridging;
-      bridging.catch(() => {
-        if (conversation.bridge === bridging) conversation.bridge = null;
-      });
-    }
-    return conversation.bridge;
-  }
-
-  private closeBridge(conversation: Conversation, bridging: Promise<Bridge>, bridge: Bridge): void {
-    bridge.close();
-    if (conversation.bridge === bridging) conversation.bridge = null;
-  }
-
-  private closeIdleBridge(conversation: Conversation): void {
-    const bridging = conversation.bridge;
-    if (bridging === null || conversation.running !== null || conversation.launch !== null) return;
-    conversation.bridge = null;
-    void bridging.then(
-      (bridge) => bridge.close(),
-      () => undefined,
-    );
   }
 
   private async interrupt(conversation: Conversation, turnId: string): Promise<void> {
@@ -1047,8 +986,7 @@ export class Conversations {
         throw RequestError.methodNotFound('_x.ai/mcp/elicit');
       });
     const cli = await unlessAborted(this.kit.agents.cli(route.kind), conversation.killed.signal);
-    const bridging = this.bridged(conversation);
-    const bridge = await step(unbridged, bridging);
+    const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, conversation.id, () => this.kit.connected()));
     let place: Place;
     try {
       if (conversation.kills > 0) throw new Error(KILLED);
@@ -1058,7 +996,7 @@ export class Conversations {
       );
       if (conversation.kills > 0) throw new Error(KILLED);
     } catch (error) {
-      this.closeBridge(conversation, bridging, bridge);
+      bridge.close();
       throw conversation.kills > 0 ? new Error(KILLED) : error;
     }
     conversation.place = place;
@@ -1093,7 +1031,7 @@ export class Conversations {
           processStart,
         ),
       );
-      void adapter.exited.then(() => this.closeBridge(conversation, bridging, bridge));
+      void adapter.exited.then(() => bridge.close());
       const agent = adapter.connection.agent;
       const cwd = place.directory;
       const _meta = CLIS[route.kind]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
@@ -1106,7 +1044,7 @@ export class Conversations {
         await step(unopened(NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== conversation.session) conversation.state = QUIET;
-      const running: Running = { adapter, bridging, bridge, sessionId: opened.sessionId, killed: false, reader, work };
+      const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       conversation.running = running;
       conversation.session = running.sessionId;
@@ -1120,7 +1058,7 @@ export class Conversations {
     } catch (error) {
       adapter?.retire();
       work.close();
-      this.closeBridge(conversation, bridging, bridge);
+      bridge.close();
       throw conversation.kills > 0 ? new Error(KILLED) : error;
     } finally {
       conversation.opening = null;
@@ -1174,7 +1112,6 @@ export class Conversations {
   }
 
   private detach(conversation: Conversation, running: Running): void {
-    if (conversation.bridge === running.bridging) conversation.bridge = null;
     running.work.close();
     conversation.running = null;
     this.timeIdleEnd(conversation);

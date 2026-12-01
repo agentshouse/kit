@@ -56,7 +56,7 @@ it('holds every call and every opening of its connection for the 120 seconds a r
   const listed = reached(hosted, '/kit/agents/desired/list');
   relay.limit({ status: 429, headers: { 'Retry-After': '120' } });
 
-  hosted.transcribe(false);
+  hosted.refresh();
   await until(() => refusedAt(relay, '/kit/agents/desired/list') > 0);
   const sent = relay.requests.length;
   hosted.connection.close(1012, 'deploy');
@@ -78,7 +78,7 @@ it('holds every call and every opening of its connection after a 429 that names 
   const listed = reached(hosted, '/kit/agents/desired/list');
   relay.limit({ status: 429 });
 
-  hosted.transcribe(false);
+  hosted.refresh();
   await until(() => refusedAt(relay, '/kit/agents/desired/list') > 0);
   const sent = relay.requests.length;
   hosted.connection.close(1012, 'deploy');
@@ -104,7 +104,7 @@ it('sends a call again on the jittered curve after a 503 that names no Retry-Aft
   const listed = reached(hosted, '/kit/agents/desired/list');
   relay.limit({ status: 503 }, 2);
 
-  hosted.transcribe(false);
+  hosted.refresh();
 
   await until(() => reached(hosted, '/kit/agents/desired/list') > listed);
   expect(refusedAt(relay, '/kit/agents/desired/list')).toBe(2);

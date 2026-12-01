@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, expect, it } from 'vitest';
 import { RELEASES, placeUserCli } from './cli.ts';
-import { serveKitFiles } from './building.ts';
 import { startHouse, until, type House } from './double.ts';
 import { LOGIN_SHELL, placeUserClis, placeRelease, userBin } from './environment.ts';
 import { accountOf, fakeBin, HOST_KEY, placeHostKey, runKit, temporaryHome, type KitRun } from './kit.ts';
@@ -32,7 +31,6 @@ beforeEach(async () => {
     JSON.stringify({ house: house.origin, environment: 'environment-one', credential: 'ahk_held' }),
   );
   reports.length = 0;
-  serveKitFiles(house, home);
   house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: desired, routes: [] } }));
   house.route('POST', '/kit/agents/report', ({ body }) => {
     reports.push(body as Record<string, unknown>);
@@ -118,7 +116,7 @@ it('pins in its package only the Codex and Claude Code adapters, no CLI and no G
   expect(Object.keys({ ...KIT_PACKAGE.dependencies, ...PINNED }).join(' ')).not.toMatch(/grok|@openai\/codex|claude-code/);
 });
 
-it("reports the release of each CLI the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the CLI's own default, the model and the effort the CLI starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire, its settings and its transcription engine", async () => {
+it("reports the release of each CLI the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the CLI's own default, the model and the effort the CLI starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire and its settings, and no transcription engine", async () => {
   desired = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   await signIn(...desired);
   await start();
@@ -190,7 +188,6 @@ it("reports the release of each CLI the login shell finds, its sign-in state, th
         full_access: null,
       },
     ],
-    transcription: { installed: false, failure: null },
   });
 });
 

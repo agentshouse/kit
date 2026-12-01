@@ -90,7 +90,7 @@ it('kills a process still opening its session and refuses the open, and the next
   expect(await hosted.result(lastCall())).toHaveProperty('provider_session_id');
 });
 
-it('kills a running process the moment the kill arrives while House holds the read of a file its first message links, and refuses that message', async () => {
+it('kills a running process the moment the kill arrives while House holds the transcript of a file its first message links, and refuses that message', async () => {
   const hosted = await hostKit();
   await opened(hosted);
   const adapter = (await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!.pid as number;
@@ -98,11 +98,11 @@ it('kills a running process the moment the kill arrives while House holds the re
   const held = new Promise<Answer>((resolve) => {
     release = resolve;
   });
-  onTestFinished(() => release({ body: {} }));
-  hosted.house.route('POST', '/', () => held);
+  onTestFinished(() => release({ body: { outcome: 'none' } }));
+  hosted.transcribed = () => held;
   hosted.call({ kind: 'message', text: '@say [file.txt](rooms/private/file.txt)', first: true });
   const message = lastCall();
-  await until(() => hosted.house.requests.find((request) => request.path === '/'));
+  await until(() => hosted.transcripts[0]);
 
   hosted.call({ kind: 'kill' });
 

@@ -139,7 +139,7 @@ it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's conversation 
     effort: 'route-effort',
     auto_compact: CHANGED[kind],
   };
-  hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [kind], routes: [changed], transcribe: false } }));
+  hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [kind], routes: [changed] } }));
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   await until(() => desiredReads(hosted) > read);
   hosted.call({ kind: 'kill' });

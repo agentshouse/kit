@@ -24,10 +24,10 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.4.0",
-    "@agentshouse/kit-wire": "0.1.0-cb8302d957e8b",
+    "@agentshouse/kit-wire": "0.1.0-c9e6689cdb938",
     "@agentshouse/mdmodel": "0.1.0-c51de22a2a9d4",
     "@agentshouse/session-content": "0.1.0-c4fbf3096f963",
-    "@agentshouse/skills": "0.1.0-cb7f2a23489de",
+    "@agentshouse/skills": "0.1.0-c4b5492d32203",
     "@lydell/node-pty": "1.2.0-beta.15",
     "micromark": "4.0.2",
     "smol-toml": "1.9.1",

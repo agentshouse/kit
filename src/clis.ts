@@ -290,7 +290,7 @@ export function run(
   });
 }
 
-export function failureOf(ran: Ran, program: string): string {
+function failureOf(ran: Ran, program: string): string {
   return ran.output.trim().slice(-CAUSE_CHARACTERS) || `${program} exited with ${ran.status ?? 'a signal'}`;
 }
 

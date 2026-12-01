@@ -8,7 +8,6 @@ import type { House } from './api.ts';
 import { CLIS, KIT_RELEASE, below, cliEnvironment, installCli, locate, run, updateCli, versionOf } from './clis.ts';
 import { agentBase, kitHome, reinstall } from './home.ts';
 import { heldSettings } from './settings.ts';
-import { holdTranscription, transcriptionReport } from './transcription.ts';
 
 type Model = ReportedAgentKind['models'][number];
 
@@ -215,7 +214,7 @@ async function hostForm(): Promise<Form | undefined> {
 }
 
 export class Agents {
-  desired: KitActAnswer<'agents/desired/list'> = { agents: [], routes: [], transcribe: false };
+  desired: KitActAnswer<'agents/desired/list'> = { agents: [], routes: [] };
   private readonly house: House;
   private reading: Promise<unknown> = Promise.resolve();
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -263,19 +262,14 @@ export class Agents {
     const reading = this.read().then(async () => {
       const held = this.desired.agents;
       this.desired = await this.house.deliver('agents/desired/list', {});
-      return { chosen: this.desired.agents.filter((kind) => !held.includes(kind)), transcribe: this.desired.transcribe };
+      return this.desired.agents.filter((kind) => !held.includes(kind));
     });
     this.reading = reading;
     this.loaded = reading
-      .then(({ chosen, transcribe }) =>
-        Promise.all([
-          holdTranscription(transcribe)
-            .then((changed) => (changed ? this.report() : undefined))
-            .catch(logged),
-          Promise.all(chosen.map((kind) => this.load(kind)))
-            .then(() => this.report())
-            .catch(logged),
-        ]),
+      .then((chosen) =>
+        Promise.all(chosen.map((kind) => this.load(kind)))
+          .then(() => this.report())
+          .catch(logged),
       )
       .catch(() => undefined)
       .finally(() => {
@@ -500,7 +494,6 @@ export class Agents {
       ...(reinstall() === undefined ? {} : { reinstall: reinstall() }),
       settings: await heldSettings(),
       agents,
-      transcription: transcriptionReport(),
       ...(hostKey === null ? {} : { ssh_host_key: hostKey }),
     };
     const state = JSON.stringify(body);
