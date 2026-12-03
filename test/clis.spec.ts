@@ -424,6 +424,35 @@ it.each([
   expect(hosted.idles).toHaveLength(idles);
 });
 
+it("reads a CLI's models once, at its new version, when its link is repointed while Kit reads its version", async () => {
+  const hosted = await hostKit([{ kind: 'grok-build' }], {
+    prepare: async (home) => {
+      linkUserCli(home, userBin(home), 'grok-build');
+      await signIn(home, 'grok-build');
+    },
+  });
+  await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
+  await settle();
+  const probed = await probes(hosted);
+  const hold = join(hosted.home, 'version-hold');
+  const reading = join(hosted.home, 'version-reading');
+  const cli = join(hosted.home, 'versions', RELEASES['grok-build']!, BINS['grok-build']!);
+  // The held version read looks for its gate every twentieth of a second, so it answers only once the spec lets it, through whatever the link then names.
+  const held = `if [ "$1" = --version ] && [ -e "${hold}" ]; then : > "${reading}"; while [ -e "${hold}" ]; do sleep 0.05; done; exec "$0" "$@"; fi\n`;
+  await writeFile(cli, (await readFile(cli, 'utf8')).replace('#!/bin/sh\n', `#!/bin/sh\n${held}`));
+  await writeFile(hold, '');
+
+  await writeFile(join(userBin(hosted.home), 'other-tool'), '');
+  await until(() => existsSync(reading));
+  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
+  await settle();
+  await rm(hold);
+  await report(hosted, (agents) => agents.some((agent) => agent.release === NEXT['grok-build']));
+  await settle();
+
+  expect(await probes(hosted)).toBe(probed + 1);
+});
+
 it("reads a CLI whose --version named no version again once a reinstall changes its folder, and reports its version with its models", async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {

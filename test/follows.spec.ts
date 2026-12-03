@@ -168,7 +168,7 @@ it('sends a refused file again only with the next change, and the whole set a re
   expect(doorSaves(hosted).map(changesOf)).toEqual([[held, { op: 'write', path: 'rooms/notebook/plan.md', content: 'Plant beans\nand peas\n', base: expect.any(String) }], [expect.objectContaining({ path: 'rooms/notebook/plan.md' })]]);
   const settled = await until(async () => {
     const record = await recordOf(hosted, notes);
-    return record.pending === undefined ? record : undefined;
+    return record.pending === undefined && record.refused !== undefined ? record : undefined;
   });
   expect(settled).toMatchObject({ refused: { 'capture/x.md': PROTECTED } });
 

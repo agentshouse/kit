@@ -22,6 +22,8 @@ const HOUSE = agentInstructions().join('\n');
 const SAVED_MS = 20_000;
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 const MINUTE = 60_000;
+// A permission case starts about 150 hook processes one after another, each a Node.js start that takes up to half a second on a loaded runner, so two minutes outlast them where thirty seconds did not.
+const HOOK_CALLS_MS = 2 * MINUTE;
 
 interface Staged {
   hosted: Hosted;
@@ -881,7 +883,7 @@ it("records the copy's path before it makes the copy, and answers a call into a 
   expect(rooms.edits()).toEqual([]);
 });
 
-it('answers allow only where the permission mode would have run the call in the working folder without asking', async () => {
+it('answers allow only where the permission mode would have run the call in the working folder without asking', { timeout: HOOK_CALLS_MS }, async () => {
   const stage = await staged();
   const { hosted, notes } = stage;
   const room = notes.repository;
@@ -932,7 +934,7 @@ it('answers allow only where the permission mode would have run the call in the 
   expect(await decided('default', 'Read', { file_path: join(room, 'linked', 'hostname') })).toBeUndefined();
 });
 
-it("answers no allow where one of the person's ask or deny rules may name the call", async () => {
+it("answers no allow where one of the person's ask or deny rules may name the call", { timeout: HOOK_CALLS_MS }, async () => {
   const stage = await staged();
   const { hosted, notes } = stage;
   const room = notes.repository;

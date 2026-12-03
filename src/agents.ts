@@ -447,8 +447,9 @@ export class Agents {
   private async readLink(kind: string): Promise<{ cli: string; release: string } | null> {
     const link = this.links.get(kind);
     if (link === undefined) return null;
-    const [target, release] = await Promise.all([realpath(link.cli).catch(() => null), versionOf(kind, link.cli)]);
-    if (target === null) return null;
+    const target = await realpath(link.cli).catch(() => null);
+    const release = await versionOf(kind, link.cli);
+    if (target === null || (await realpath(link.cli).catch(() => null)) !== target) return null;
     this.links.set(kind, { ...link, target, release });
     return release === null || (target === link.target && release === link.release) ? null : { cli: link.cli, release };
   }

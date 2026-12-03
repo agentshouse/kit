@@ -1,6 +1,7 @@
 import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { listSkills } from '@agentshouse/skills';
 import { beforeEach, expect, it } from 'vitest';
 import { catalogue, type OwnSkills } from './catalogue.ts';
@@ -66,19 +67,26 @@ async function folderTree(folder: string): Promise<string[]> {
   return trees[0]!;
 }
 
+async function filesOf(root: string): Promise<Record<string, string>> {
+  return Object.fromEntries(await Promise.all((await tree(root)).map(async (path) => [path, await readFile(join(root, path), 'utf8')] as const)));
+}
+
 async function written(folder: string, name: string): Promise<Record<string, string>> {
-  const files: Record<string, string>[] = [];
-  for (const skills of FOLDERS) {
-    const root = join(folder, skills, name);
-    files.push(Object.fromEntries(await Promise.all((await tree(root)).map(async (path) => [path, await readFile(join(root, path), 'utf8')] as const))));
-  }
+  const files = await Promise.all(FOLDERS.map((skills) => filesOf(join(folder, skills, name))));
   expect(files[1], `.claude/skills/${name}`).toEqual(files[0]);
   return files[0]!;
 }
 
-async function packaged(name: string): Promise<Record<string, string>> {
-  const root = join(SKILL_SET, name);
-  return Object.fromEntries(await Promise.all((await tree(root)).map(async (path) => [path, await readFile(join(root, path), 'utf8')] as const)));
+async function holds(folder: string, name: string, files: Readonly<Record<string, string>>): Promise<void> {
+  const read = () => Promise.all(FOLDERS.map((skills) => filesOf(join(folder, skills, name)).catch(() => null)));
+  await until(async () => (await read()).every((held) => isDeepStrictEqual(held, files))).catch(async (error: unknown) => {
+    for (const [index, held] of (await read()).entries()) expect(held, `${FOLDERS[index]}/${name}`).toEqual(files);
+    throw error;
+  });
+}
+
+function packaged(name: string): Promise<Record<string, string>> {
+  return filesOf(join(SKILL_SET, name));
 }
 
 async function absent(path: string): Promise<void> {
@@ -98,6 +106,10 @@ function noticed(hosted: Hosted, room: Room): void {
 
 async function recorded(room: Room): Promise<unknown> {
   return ((await manifestOf(room)) as { skills?: unknown }).skills;
+}
+
+async function recordedWhole(room: Room): Promise<void> {
+  await until(async () => ((await recorded(room)) as { digest?: string } | undefined)?.digest !== '');
 }
 
 function record(names: readonly string[], listed: readonly string[], approved: number | null = 1): Record<string, unknown> {
@@ -238,12 +250,10 @@ it("rewrites a conversation's copy's skills and its Room's folder's at the notic
   notes.approved = 2;
   notes.skills = [owned(EDITED_FILES)];
   noticed(hosted, notes);
-  await until(async () => (await readFile(join(copy, '.agents', 'skills', OWNED, 'steps', 'first.md'), 'utf8').catch(() => null)) === EDITED_FILES['steps/first.md']);
+  await holds(copy, OWNED, EDITED_FILES);
+  await holds(notes.repository, OWNED, EDITED_FILES);
+  await recordedWhole(notes);
 
-  await until(async () => (await readFile(join(notes.repository, '.agents', 'skills', OWNED, 'steps', 'first.md'), 'utf8').catch(() => null)) === EDITED_FILES['steps/first.md']);
-
-  expect(await written(copy, OWNED)).toEqual(EDITED_FILES);
-  expect(await written(notes.repository, OWNED)).toEqual(EDITED_FILES);
   expect(await recorded(notes)).toEqual(record([OWNED], [OWNED], 2));
 });
 
@@ -281,15 +291,12 @@ it("rewrites the skills at the notice naming the Private Room once the member's 
 
   own = { [OWNED]: MINE };
   noticed(hosted, privateRoom);
-  await until(async () => (await readFile(join(notes.repository, '.agents', 'skills', OWNED, 'SKILL.md'), 'utf8').catch(() => null)) === MINE['SKILL.md']);
-
-  expect(await written(notes.repository, OWNED)).toEqual(MINE);
+  await holds(notes.repository, OWNED, MINE);
 
   own = {};
   noticed(hosted, privateRoom);
-  await until(async () => (await tree(join(notes.repository, '.agents', 'skills', OWNED))).length === 2);
-
-  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+  await holds(notes.repository, OWNED, OWNED_FILES);
+  await recordedWhole(notes);
 
   const manifest = (await manifestOf(notes)) as { skills: { sources: Record<string, string>; digest: string } };
   const { sources, digest } = manifest.skills;
@@ -300,9 +307,9 @@ it("rewrites the skills at the notice naming the Private Room once the member's 
 
   await hosted.restart();
   await until(async () => ((await recorded(notes)) as { digest: string }).digest === digest);
-
   expect(await written(notes.repository, SECOND)).toEqual(await packaged(SECOND));
   expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+
   expect(await recorded(notes)).toEqual({ ...record([OWNED, SECOND], [OWNED, SECOND]), sources });
 });
 
@@ -330,7 +337,7 @@ it("asks House nothing of a Room's skills at a connection's opening or a notice 
 
   own = { [OWNED]: MINE };
   noticed(hosted, privateRoom);
-  await until(async () => (await readFile(join(notes.repository, '.agents', 'skills', OWNED, 'SKILL.md'), 'utf8').catch(() => null)) === MINE['SKILL.md']);
+  await holds(notes.repository, OWNED, MINE);
   await settle();
 
   expect(roomAsks(hosted).slice(asked)).toEqual([{ op: 'skill', room: notes.ref, long: true }]);
