@@ -250,6 +250,7 @@ export class Room {
   files = new Map<string, Stored>();
   binaries = new Map<string, Binary>();
   readonly history = new Map<string, string>();
+  readonly located = new Map<string, string>();
   readonly binaryHistory = new Map<string, Binary & { path: string }>();
   readonly folders = new Set<string>();
   readonly log: { position: number; paths: string[] }[] = [];
@@ -306,6 +307,7 @@ export class Room {
   put(path: string, content: string, provenance?: string): string {
     const stored = this.stored(content, provenance);
     this.files.set(path, stored);
+    this.located.set(stored.revision, path);
     this.binaries.delete(path);
     this.advance([path]);
     return stored.revision;
@@ -327,6 +329,7 @@ export class Room {
   }
 
   move(from: string, to: string): void {
+    this.relocated(from, to);
     if (this.files.has(from)) {
       this.files.set(to, this.files.get(from)!);
       this.files.delete(from);
@@ -339,6 +342,11 @@ export class Room {
 
   revision(path: string): string {
     return (this.files.get(path) ?? this.binaries.get(path))!.revision;
+  }
+
+  relocated(from: string, to: string): void {
+    for (const [revision, path] of this.located) if (path === from) this.located.set(revision, to);
+    for (const [revision, version] of this.binaryHistory) if (version.path === from) this.binaryHistory.set(revision, { ...version, path: to });
   }
 
   merged(content: string): Record<string, unknown> {
@@ -487,8 +495,10 @@ export class Room {
     const conflicts: Conflict[] = [];
     const missing: Missing[] = [];
     const removed = new Set<string>();
+    const placing: (() => void)[] = [];
     const set = (path: string, content: string, extra: Partial<Write> = {}) => {
       const stored = this.stored(content);
+      placing.push(() => this.located.set(stored.revision, path));
       next.set(path, stored);
       writes.set(path, { path, op: 'write', content, revision: stored.revision, ...extra });
     };
@@ -554,6 +564,7 @@ export class Room {
           conflicts.push({ change: index, path: change.to!, code: 'path_exists', state: 'current', revision: there.revision });
         } else {
           removed.add(path);
+          placing.push(() => this.relocated(path, to!));
           if (current !== undefined) {
             next.delete(path);
             next.set(to!, current);
@@ -592,6 +603,7 @@ export class Room {
     if (!admitted()) return { limited: true };
     this.files = next;
     this.binaries = binaries;
+    for (const place of placing) place();
     this.batches.push(changes);
     const changed = [...writes.values()].filter((write) => write.proposal === undefined);
     this.advance([...new Set([...changed.flatMap((write) => [write.path, ...(write.from === undefined ? [] : [write.from])]), ...removed])]);
@@ -860,7 +872,8 @@ export function serveRooms(hosted: Hosted): Rooms {
     if (!REVISION.test(revision)) return INVALID;
     const refused = state.refusesReads.shift();
     if (refused !== undefined) return refused;
-    const content = roomOf(path).history.get(revision);
+    const room = roomOf(path);
+    const content = room.located.get(revision) === path.slice(path.indexOf('/', 'rooms/'.length) + 1) ? room.history.get(revision) : undefined;
     return { body: { path, revisions: content === undefined ? [] : [{ revision, content }], next_before: null } };
   });
   hosted.house.route('POST', '/kit/door/update', (request) => {
@@ -894,6 +907,11 @@ export function serveRooms(hosted: Hosted): Rooms {
     }
     const local = path.slice(room.root.length + 1);
     const scoped = REVISION.test(local);
+    const text = scoped ? room.history.get(local) : undefined;
+    if (text !== undefined) {
+      const at = `${room.root}/${room.located.get(local)}`;
+      return { content: [{ type: 'text', text: `${stringify({ kind: 'revision', ref: local, path: at, url: `${hosted.house.origin}/${at}` })}${text}` }] };
+    }
     const version = scoped ? room.binaryHistory.get(local) : undefined;
     if (scoped && version === undefined) {
       return { isError: true, content: [{ type: 'text', text: 'not_found: nothing you can reach is there; check what you passed\n' }] };
@@ -905,6 +923,7 @@ export function serveRooms(hosted: Hosted): Rooms {
       const expired = state.expiring > 0;
       if (expired) state.expiring--;
       const text = stringify({
+        ...(version === undefined ? {} : { kind: 'attachment', ref: local }),
         path: version === undefined ? path : `${room.root}/${version.path}`,
         revision: binary.revision,
         file: binary.revision.replace(REVISION, 'at_$1.x'),

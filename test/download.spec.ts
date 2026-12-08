@@ -553,3 +553,87 @@ it('keeps a file holding the conflict markers an upload wrote through a download
   expect(room.files.get('plan.md')!.content).toBe('one\nTWO, both\nthree\nfour\nFIVE\n');
   expect(await text(room, 'plan.md')).toBe('one\nTWO, both\nthree\nfour\nFIVE\n');
 });
+
+it("brings a copy back from a Kit's time away to the moves House made meanwhile: a file unchanged here follows its move, a file changed here takes its change to where House moved it, and no moved-away path comes back", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  room.put('old/plan.md', 'plan\n');
+  room.put('old/memo.md', 'one\ntwo\nthree\n');
+  await rooms.download([room]);
+
+  await hosted.restart(async () => {
+    room.move('old/plan.md', 'plan.md');
+    room.move('old/memo.md', 'memo.md');
+    room.put('memo.md', 'ONE\ntwo\nthree\n');
+    await writeFile(join(room.repository, 'old/memo.md'), 'one\ntwo\nTHREE\n');
+  });
+  const saved = await upload(hosted, room);
+
+  expect([...room.files.keys()].sort()).toEqual(['memo.md', 'plan.md']);
+  expect(room.files.get('memo.md')!.content).toBe('ONE\ntwo\nTHREE\n');
+  expect(existsSync(join(room.repository, 'old'))).toBe(false);
+  expect(await text(room, 'plan.md')).toBe('plan\n');
+  expect(await text(room, 'memo.md')).toBe('ONE\ntwo\nTHREE\n');
+  expect(saved.status).toBe(0);
+});
+
+it('takes a document and an attachment changed here to where House moved them, names each, and the next save sends them there', async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  room.put('old/memo.md', 'one\ntwo\nthree\n');
+  room.upload('old/photo.jpg', JPEG);
+  await rooms.download([room], '--with-attachments');
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn here')]);
+  await writeFile(join(room.repository, 'old/memo.md'), 'one\ntwo\nTHREE\n');
+  await writeFile(join(room.repository, 'old/photo.jpg'), redrawn);
+
+  room.move('old/memo.md', 'memo.md');
+  room.move('old/photo.jpg', 'photo.jpg');
+  const downloaded = await house(hosted, '/', 'download');
+
+  expect(downloaded).toEqual({
+    status: 0,
+    stdout: [
+      'rooms/notebook/old/memo.md: changed here, and House moved it to rooms/notebook/memo.md, so the change moved there; the next save merges it',
+      'rooms/notebook/old/photo.jpg: changed here, and House moved it to rooms/notebook/photo.jpg, so the change moved there; the next save merges it',
+      '',
+    ].join('\n'),
+    stderr: '',
+  });
+  expect(existsSync(join(room.repository, 'old'))).toBe(false);
+  expect(await text(room, 'memo.md')).toBe('one\ntwo\nTHREE\n');
+  expect(await readFile(join(room.repository, 'photo.jpg'))).toEqual(redrawn);
+
+  expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'House accepted 2 files of rooms/notebook.\n' });
+  expect([...room.files.keys(), ...room.binaries.keys()].sort()).toEqual(['memo.md', 'photo.jpg']);
+  expect(room.files.get('memo.md')!.content).toBe('one\ntwo\nTHREE\n');
+  expect(room.binaries.get('photo.jpg')!.bytes).toEqual(redrawn);
+});
+
+it('keeps a file changed here where House moved it onto a path this copy also changed, losing neither change', async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  room.put('old/memo.md', 'one\ntwo\nthree\n');
+  room.put('memo.md', 'memo\n');
+  await rooms.download([room]);
+  await writeFile(join(room.repository, 'old/memo.md'), 'one\ntwo\nTHREE\n');
+  await writeFile(join(room.repository, 'memo.md'), 'memo, mine\n');
+
+  room.remove('memo.md');
+  room.move('old/memo.md', 'memo.md');
+
+  expect(await house(hosted, '/', 'download')).toEqual({
+    status: 0,
+    stdout: [
+      "rooms/notebook/memo.md: changed here, so House's change was not brought; the next save merges it",
+      "rooms/notebook/old/memo.md: changed here, so House's change was not brought; the next save merges it",
+      '',
+    ].join('\n'),
+    stderr: '',
+  });
+  expect(await text(room, 'memo.md')).toBe('memo, mine\n');
+  expect(await text(room, 'old/memo.md')).toBe('one\ntwo\nTHREE\n');
+});

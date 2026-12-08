@@ -10,7 +10,7 @@ import { finalRefusal, HouseRefusal, retrying, type House } from './api.ts';
 import { Changed, eachAtOnce, isDocument, mediaType, receivedBinary, sentBinary, type Staged, type StagedUpload } from './binaries.ts';
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
 import { sessionsMoved } from './cli-sessions.ts';
-import { linkedFrom, revisionInfo, roomInstructions, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
+import { linkedFrom, revisionInfo, roomInstructions, versionPath, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
 import { conversationsFolder, copiesFolder, kitHome, readHome, roomFolder, roomsFolder, writeHome } from './home.ts';
 import {
   covered,
@@ -325,6 +325,7 @@ interface Report {
   touched: Map<string, string | null>;
   kept: Set<string>;
   revised: Set<string>;
+  followed: Map<string, string>;
 }
 
 type Linking = (path: string, held: { revision: string; sha256: string }, target: string) => Promise<boolean>;
@@ -387,6 +388,7 @@ export interface Caller {
   ): Promise<Submitted>;
   finish(upload: string, path: string, partSha256: string[]): Promise<Finished<Staged>>;
   revision(handle: string, revision: string): Promise<FileInfo | null>;
+  located(handle: string, revision: string): Promise<string | null>;
   instructions(root: string): Promise<RoomInstructions>;
 }
 
@@ -536,7 +538,7 @@ function revisedLine(root: string, paths: readonly string[]): string {
 }
 
 function blankReport(): Report {
-  return { touched: new Map<string, string | null>(), kept: new Set<string>(), revised: new Set<string>() };
+  return { touched: new Map<string, string | null>(), kept: new Set<string>(), revised: new Set<string>(), followed: new Map<string, string>() };
 }
 
 function expiredAuthority(error: unknown): string | undefined {
@@ -847,6 +849,7 @@ class Applying {
   private readonly bytesOf: (change: KitBinaryChange) => Promise<string>;
   private readonly link: Linking;
   private readonly meanwhile: Meanwhile;
+  private readonly located: (revision: string) => Promise<string | null>;
 
   constructor(
     repository: string,
@@ -858,6 +861,7 @@ class Applying {
     bytesOf: (change: KitBinaryChange) => Promise<string>,
     link: Linking,
     meanwhile: Meanwhile,
+    located: (revision: string) => Promise<string | null>,
   ) {
     this.repository = repository;
     this.manifest = manifest;
@@ -868,6 +872,7 @@ class Applying {
     this.bytesOf = bytesOf;
     this.link = link;
     this.meanwhile = meanwhile;
+    this.located = located;
   }
 
   async start(): Promise<void> {
@@ -1048,11 +1053,31 @@ class Applying {
       return;
     }
     if (!entry.read_only && (local.sha256 !== entry.sha256 || !(await this.untouched(path)))) {
-      this.report.kept.add(path);
+      if (!(await this.followed(path, entry))) this.report.kept.add(path);
       return;
     }
     await this.drop(path);
     delete this.manifest.files[path];
+  }
+
+  private async followed(path: string, entry: Entry): Promise<boolean> {
+    if (entry.conflicted || !(await this.untouched(path))) return false;
+    const to = await this.located(entry.revision);
+    if (to === null || to === path || leaves(this.left, to)) return false;
+    const there = this.manifest.files[to];
+    if (there === undefined || there.read_only || there.conflicted) return false;
+    if ((there.skipped ? this.present.has(to) : this.present.get(to)?.sha256 !== there.sha256) || !(await this.untouched(to))) return false;
+    const local = this.present.get(path)!;
+    const target = join(this.repository, this.nameOf(to));
+    this.touch(to);
+    await mkdir(dirname(target), { recursive: true });
+    await rename(join(this.repository, this.nameOf(path)), target);
+    this.present.set(to, { name: this.nameOf(to), sha256: local.sha256, bytes: local.bytes });
+    this.manifest.files[to] = { revision: entry.revision, sha256: entry.sha256, bytes: entry.bytes };
+    await this.drop(path);
+    delete this.manifest.files[path];
+    this.report.followed.set(path, to);
+    return true;
   }
 }
 
@@ -1111,6 +1136,7 @@ export class LocalCopies {
         }
       },
       revision: (handle, revision) => revisionInfo((args) => environmentTool('info', args), handle, revision),
+      located: (handle, revision) => versionPath((args) => environmentTool('info', args), handle, revision),
       instructions: (root) => roomInstructions((args) => environmentTool('info', args), root),
     };
   }
@@ -1425,12 +1451,14 @@ export class LocalCopies {
 
   private async reported(copy: Held, report: Report): Promise<string[]> {
     const root = rootOf(copy.room_handle);
+    const moved = new Set([...report.followed].flat());
     let updated = 0;
-    for (const [path, before] of report.touched) if (((await hashed(join(copy.repository, path)))?.sha256 ?? null) !== before) updated++;
+    for (const [path, before] of report.touched) if (!moved.has(path) && ((await hashed(join(copy.repository, path)))?.sha256 ?? null) !== before) updated++;
     return [
       ...(updated === 0 ? [] : [`${root}: ${counted(updated, 'file')} updated from House`]),
       ...(report.revised.size === 0 ? [] : [revisedLine(root, [...report.revised].sort())]),
       ...[...report.kept].sort().map((path) => `${root}/${path}: changed here, so House's change was not brought; ${this.nextOf(copy.key)} merges it`),
+      ...[...report.followed].sort(([left], [right]) => (left < right ? -1 : 1)).map(([path, to]) => `${root}/${path}: changed here, and House moved it to ${root}/${to}, so the change moved there; ${this.nextOf(copy.key)} merges it`),
     ];
   }
 
@@ -2896,6 +2924,10 @@ export class LocalCopies {
         }),
       this.linking(copy.room_ref, copy.key),
       this.meanwhileOf(copy.key),
+      async (revision) => {
+        const at = await caller.located(copy.room_handle, revision);
+        return at === null ? null : parseRoomPath(at)!.path;
+      },
     );
   }
 
@@ -3673,12 +3705,19 @@ export class LocalCopies {
   }
 
   private async revisionRead(path: string, wanted: string): Promise<string | null> {
+    const held = await this.revisionAt(path, wanted);
+    if (held !== undefined) return held;
+    const moved = await this.owner.located(parseRoomPath(path)!.handle, wanted);
+    return moved === null || moved === path ? null : ((await this.revisionAt(moved, wanted)) ?? null);
+  }
+
+  private async revisionAt(path: string, wanted: string): Promise<string | undefined> {
     const page = await this.house.door<{ revisions: { revision: string; content?: string | null }[] }>('files/revisions/list', {
       path,
       revision: wanted,
     });
     const found = page.revisions.find((entry) => entry.revision === wanted);
-    if (found === undefined) return null;
+    if (found === undefined) return undefined;
     if (typeof found.content !== 'string') throw new Error(`House's text of ${path} at ${wanted} is not readable yet`);
     return found.content;
   }

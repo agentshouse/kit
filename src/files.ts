@@ -13,6 +13,7 @@ import { workspaceRoot } from './home.ts';
 import { answerDocument, Unsettled } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { proxyUnlessRelayed, relayed } from './relay.ts';
+import { refusalOf } from './refusals.ts';
 
 export interface UploadParts {
   id: string;
@@ -123,6 +124,17 @@ export function linkedFrom(file: string, folder: string, text: string): string {
 
 export async function revisionInfo(info: (args: Record<string, unknown>) => Promise<string>, handle: string, revision: string): Promise<FileInfo | null> {
   return fileInfo(await info({ path: writeRoomPath({ handle, path: revision }) }));
+}
+
+export async function versionPath(info: (args: Record<string, unknown>) => Promise<string>, handle: string, revision: string): Promise<string | null> {
+  let answer: string;
+  try {
+    answer = await info({ path: writeRoomPath({ handle, path: revision }) });
+  } catch (error) {
+    if (refusalOf((error as Error).message)?.code === 'not_found') return null;
+    throw error;
+  }
+  return (parseDocument(answer.split('\n', 3).join('\n')).toJS() as { path: string }).path;
 }
 
 export function fileInfo(answer: string): FileInfo | null {

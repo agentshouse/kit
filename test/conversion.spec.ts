@@ -119,7 +119,7 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
   expect(git(repository, 'log', '--format=%s')).toBe('House rooms/notebook\n');
 });
 
-async function earlierCopy(hosted: Hosted, room: Room, files: Record<string, string>, manifests: string[][]): Promise<string> {
+async function earlierCopy(hosted: Hosted, room: Room, files: Record<string, string>, manifests: string[][], position = room.position): Promise<string> {
   for (const [path, content] of Object.entries(files)) await put(join(room.repository, path), content);
   git(room.repository, 'init', '-q', '-b', 'main');
   git(room.repository, 'add', '-A');
@@ -134,7 +134,7 @@ async function earlierCopy(hosted: Hosted, room: Room, files: Record<string, str
       room_handle: room.handle,
       repository: room.repository,
       house: commits.at(-1),
-      position: String(room.position),
+      position: String(position),
       log_epoch: room.logEpoch,
       write: [''],
       protected: ['capture', 'collaboration'],
@@ -307,4 +307,40 @@ it('downloads every other Room when one copy an earlier Kit kept cannot be conve
 
   expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 1 file updated from House\n', stderr: '' });
   expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('one, later\n');
+});
+
+it("converts a copy an earlier Kit kept across the moves House made while it was away, so a file unchanged here follows its move, a file changed here takes its change to where House moved it, and its first save sends nothing to a path House moved away", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  const plan = room.put('old/plan.md', 'plan\n');
+  const memo = room.put('old/memo.md', 'memo\n');
+  const draft = room.put('old/draft.md', 'one\ntwo\nthree\n');
+  const before = room.position;
+  room.move('old/plan.md', 'plan.md');
+  room.move('old/memo.md', 'memo.md');
+  room.move('old/draft.md', 'draft.md');
+  room.put('memo.md', 'memo, later\n');
+  room.put('draft.md', 'ONE\ntwo\nthree\n');
+  rooms.answered = [room];
+  await earlierCopy(
+    hosted,
+    room,
+    { 'old/plan.md': 'plan\n', 'old/memo.md': 'memo\n', 'old/draft.md': 'one\ntwo\nTHREE\n' },
+    [[`old/plan.md=${plan}`, `old/memo.md=${memo}`, `old/draft.md=${draft}`]],
+    before,
+  );
+
+  await hosted.restart();
+  await until(() => (existsSync(join(room.repository, 'memo.md')) ? true : undefined));
+  await upload(hosted, room);
+
+  expect([...room.files.keys()].sort()).toEqual(['draft.md', 'memo.md', 'plan.md']);
+  expect(room.files.get('draft.md')!.content).toBe('ONE\ntwo\nTHREE\n');
+  const sent = hosted.house.requests.filter((request) => request.path === '/kit/door/update').flatMap((request) => (request.body as { changes: { path: string }[] }).changes);
+  expect(sent.map((change) => change.path)).toEqual(['rooms/notebook/draft.md']);
+  expect(existsSync(join(room.repository, 'old'))).toBe(false);
+  expect(await readFile(join(room.repository, 'plan.md'), 'utf8')).toBe('plan\n');
+  expect(await readFile(join(room.repository, 'memo.md'), 'utf8')).toBe('memo, later\n');
+  expect(await readFile(join(room.repository, 'draft.md'), 'utf8')).toBe('ONE\ntwo\nTHREE\n');
 });
