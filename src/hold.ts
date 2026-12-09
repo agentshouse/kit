@@ -21,6 +21,10 @@ export function judgement(status: number, retryAfter: string | null, said: strin
 
 export const THROUGH = judgement(200, null, null);
 
+export function doubled(first: number, step: number, cap: number): number {
+  return Math.min(cap, first * 2 ** step);
+}
+
 // A 429 that names no time first holds the Kit's calls for two minutes, about as long as a rate limit of what carries them lasts.
 const FIRST_HOLD_MS = 120_000;
 // Each further such answer doubles the hold up to a quarter hour, so a limit that lasts the day, as the Kit relay's daily allowance does, costs four requests an hour and one that lifts is found within fifteen minutes.
@@ -107,7 +111,7 @@ export function answered(pass: Pass, answer: Answer | null): void {
     const at = retryAt(answer.retryAfter);
     if (at !== null) holdUntil(at);
     else if (answer.status === 429 && pass.round === round) {
-      holdUntil(Date.now() + Math.min(HOLD_CAP_MS, FIRST_HOLD_MS * 2 ** steps));
+      holdUntil(Date.now() + doubled(FIRST_HOLD_MS, steps, HOLD_CAP_MS));
       steps++;
     }
   }

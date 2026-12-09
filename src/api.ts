@@ -9,7 +9,7 @@ import {
 } from '@agentshouse/kit-wire';
 import { setTimeout as delay } from 'node:timers/promises';
 import { signInAgain } from './end.ts';
-import { carried, holding, Superseded } from './hold.ts';
+import { carried, doubled, holding, Superseded } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { namedWait, retryable } from './refusals.ts';
 import { endUnserved } from './wire.ts';
@@ -31,7 +31,7 @@ export function finalRefusal(error: unknown): error is HouseRefusal {
 
 export function retryDelay(attempt: number): number {
   // Full jitter, doubling from one second to a 30-second cap, spreads the Kit processes one outage dropped and retries within half a minute of House's return.
-  return Math.random() * Math.min(30_000, 1000 * 2 ** attempt);
+  return Math.random() * doubled(1000, attempt, 30_000);
 }
 
 export function resendDelay(error: unknown, attempt: number): number {

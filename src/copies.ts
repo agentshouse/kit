@@ -11,6 +11,7 @@ import { Changed, eachAtOnce, isDocument, mediaType, receivedBinary, sentBinary,
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
 import { sessionsMoved } from './cli-sessions.ts';
 import { linkedFrom, revisionInfo, roomInstructions, versionPath, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
+import { doubled } from './hold.ts';
 import { conversationsFolder, copiesFolder, kitHome, readHome, roomFolder, roomsFolder, writeHome } from './home.ts';
 import {
   covered,
@@ -63,6 +64,7 @@ const PROVENANCE = '_provenance';
 const BATCH_FILES = 1000;
 const BATCH_BYTES = 15_000_000;
 const MEGABYTE = 1_000_000;
+const MINUTE_MS = 60_000;
 const KIT_IGNORES = ['.gitignore', '.ignore'];
 const KIT_GIT = ['.git/refs/house/received', '.git/house-chunks', '.git/house-uploads', '.git/house-downloads'];
 const KIT_FILES = ['AGENTS.md', 'CLAUDE.md'];
@@ -75,6 +77,10 @@ const NOTHING_NEW = 'Nothing new from House.';
 const SCHEMA = 'settings/schema.md';
 const COPY_MOVE = 'copy-move.json';
 const RECORDS = ['rooms', 'conversations', 'sessions'];
+// A copy an earlier Kit kept whose conversion failed is tried again no sooner than a minute later, since each try reads its Room whole from House.
+const CONVERSION_WAIT_MS = MINUTE_MS;
+// Each further failure in a row doubles that wait up to an hour, so a conversion House keeps refusing reads its Room at most once an hour.
+const CONVERSION_WAIT_CAP_MS = 60 * MINUTE_MS;
 
 interface RoomFolder {
   name: string;
@@ -274,6 +280,12 @@ interface EarlierCopy extends Copied {
 }
 
 type Held = Copy | EarlierCopy;
+
+type Version = string | { sha256: string; bytes: number };
+
+interface RevisionsPage {
+  revisions: { revision: string; content?: string | null; sha256: string; bytes: number }[];
+}
 
 interface Authority {
   room_ref: string;
@@ -837,6 +849,7 @@ function recordedRevisions(copy: EarlierCopy, path: string): string[] {
 class Applying {
   private present = new Map<string, Present>();
   private left: string[] = [];
+  private within: string[] | undefined;
   private readonly binaries: KitBinaryChange[] = [];
   private readonly gone: string[] = [];
 
@@ -875,11 +888,20 @@ class Applying {
     this.located = located;
   }
 
-  async start(): Promise<void> {
-    const scan = await scanned(this.repository);
+  async start(named?: readonly string[]): Promise<void> {
+    const scan = named === undefined ? await scanned(this.repository) : await scannedAt(this.repository, named.flatMap((path) => [path, sidecar(path)]));
     this.present = scan.present;
     this.left = scan.left;
+    this.within = scan.within;
     adopt(this.manifest, changeSet(this.manifest, scan).adopted);
+  }
+
+  private async seen(path: string): Promise<void> {
+    if (this.within === undefined || this.within.includes(path)) return;
+    const scan = await scannedAt(this.repository, [path]);
+    for (const [name, file] of scan.present) this.present.set(name, file);
+    this.left = [...new Set([...this.left, ...scan.left])].sort();
+    this.within.push(path.normalize('NFC'));
   }
 
   private nameOf(path: string): string {
@@ -1063,7 +1085,9 @@ class Applying {
   private async followed(path: string, entry: Entry): Promise<boolean> {
     if (entry.conflicted || !(await this.untouched(path))) return false;
     const to = await this.located(entry.revision);
-    if (to === null || to === path || leaves(this.left, to)) return false;
+    if (to === null || to === path) return false;
+    await this.seen(to);
+    if (leaves(this.left, to)) return false;
     const there = this.manifest.files[to];
     if (there === undefined || there.read_only || there.conflicted) return false;
     if ((there.skipped ? this.present.has(to) : this.present.get(to)?.sha256 !== there.sha256) || !(await this.untouched(to))) return false;
@@ -1099,6 +1123,7 @@ export class LocalCopies {
   private readonly waiting = new Set<string>();
   private readonly asking = new Set<string>();
   private readonly owed = new Set<string>();
+  private readonly conversionWaits = new Map<string, { text: string; failures: number; until: number }>();
   private readonly instructing = new Set<string>();
   private marks = 0;
   private sweep: Promise<void> | null = null;
@@ -3110,7 +3135,7 @@ export class LocalCopies {
     const manifest = await readManifest(manifestOf(copy.key));
     const work = await staging();
     const applying = this.applying(copy, manifest, copy, work, report, fetching, caller);
-    await applying.start();
+    await applying.start(view.changes.map((change) => change.path));
     try {
       for (const change of view.changes) {
         if ('removed' in change) applying.removal(change.path);
@@ -3127,6 +3152,8 @@ export class LocalCopies {
 
   private async converted(held: Held): Promise<Copy> {
     if (!earlier(held)) return held;
+    const failed = this.conversionWaits.get(held.key);
+    if (failed !== undefined && Date.now() < failed.until) throw new Error(failed.text);
     const copy: Copy = {
       key: held.key,
       room_ref: held.room_ref,
@@ -3177,6 +3204,10 @@ export class LocalCopies {
         const now = current.get(path);
         const read = now?.revision === revision ? null : await this.revisionRead(named, revision);
         if (now?.revision !== revision && read === null) continue;
+        if (read !== null && typeof read !== 'string') {
+          manifest.files[path] = present.has(path) ? { revision, ...read } : { revision, ...read, skipped: true };
+          continue;
+        }
         const latest = now?.revision === revision ? now : { revision, sha256: digest(read!), bytes: Buffer.byteLength(read!) };
         const local = present.get(path);
         if (local === undefined) {
@@ -3193,7 +3224,7 @@ export class LocalCopies {
         let closest = { revision, text: latestText, apart: differing(latestText, edited) };
         for (const before of recordedRevisions(held, path).filter((other) => other !== revision)) {
           const text = await this.revisionRead(named, before);
-          if (text === null) continue;
+          if (typeof text !== 'string') continue;
           const apart = differing(text, edited);
           if (apart < closest.apart) closest = { revision: before, text, apart };
         }
@@ -3222,10 +3253,15 @@ export class LocalCopies {
       await writeManifest(manifestOf(copy.key), manifest);
     } catch (error) {
       if (error instanceof NotReady) throw error;
-      throw new Error(`${root}: Kit could not convert the copy an earlier Kit kept yet (${houseCause(error)}); ${this.nextOf(held.key)} converts it`);
+      const failures = (failed?.failures ?? 0) + 1;
+      const until = Math.ceil((Date.now() + doubled(CONVERSION_WAIT_MS, failures - 1, CONVERSION_WAIT_CAP_MS)) / MINUTE_MS) * MINUTE_MS;
+      const text = `${root}: Kit could not convert the copy an earlier Kit kept yet (${houseCause(error)}); ${this.nextOf(held.key)} from ${new Date(until).toISOString().slice(11, 16)} UTC converts it`;
+      this.conversionWaits.set(held.key, { text, failures, until });
+      throw new Error(text);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+    this.conversionWaits.delete(held.key);
     return this.save(copy);
   }
 
@@ -3517,7 +3553,7 @@ export class LocalCopies {
       const target = join(copy.repository, nameOf(path));
       if (isDocument(path)) {
         const text = await this.revisionRead(named, revision);
-        if (text === null) return false;
+        if (typeof text !== 'string') return false;
         await placed(work, target, text);
         manifest.files[path] = { revision, sha256: digest(text), bytes: Buffer.byteLength(text) };
       } else {
@@ -3698,33 +3734,35 @@ export class LocalCopies {
     const attachments = Object.values(held.manifests).flatMap((manifest) => (manifest.binary?.[path] === undefined ? [] : [manifest.binary[path].sha256]));
     if (attachments.length > 0) return attachments.includes(sha256);
     for (const revision of recordedRevisions(held, path)) {
-      const text = await this.revisionRead(named, revision);
-      if (text !== null && digest(text) === sha256) return true;
+      const read = await this.revisionRead(named, revision);
+      if (read !== null && (typeof read === 'string' ? digest(read) : read.sha256) === sha256) return true;
     }
     return false;
   }
 
-  private async revisionRead(path: string, wanted: string): Promise<string | null> {
+  private async revisionRead(path: string, wanted: string): Promise<Version | null> {
     const held = await this.revisionAt(path, wanted);
     if (held !== undefined) return held;
     const moved = await this.owner.located(parseRoomPath(path)!.handle, wanted);
     return moved === null || moved === path ? null : ((await this.revisionAt(moved, wanted)) ?? null);
   }
 
-  private async revisionAt(path: string, wanted: string): Promise<string | undefined> {
-    const page = await this.house.door<{ revisions: { revision: string; content?: string | null }[] }>('files/revisions/list', {
-      path,
-      revision: wanted,
-    });
+  private async revisionAt(path: string, wanted: string): Promise<Version | undefined> {
+    let page: RevisionsPage;
+    try {
+      page = await this.house.door<RevisionsPage>('files/revisions/list', { path, revision: wanted });
+    } catch (error) {
+      if (error instanceof HouseRefusal && refusalOf(error.text)?.code === 'invalid_selection') return undefined;
+      throw error;
+    }
     const found = page.revisions.find((entry) => entry.revision === wanted);
     if (found === undefined) return undefined;
-    if (typeof found.content !== 'string') throw new Error(`House's text of ${path} at ${wanted} is not readable yet`);
-    return found.content;
+    return typeof found.content === 'string' ? found.content : { sha256: found.sha256, bytes: found.bytes };
   }
 
   private async revisionText(path: string, wanted: string): Promise<string> {
     const text = await this.revisionRead(path, wanted);
-    if (text === null) throw new Error(`House holds no revision ${wanted} of ${path}`);
+    if (typeof text !== 'string') throw new Error(`House holds no revision ${wanted} of ${path}`);
     return text;
   }
 }

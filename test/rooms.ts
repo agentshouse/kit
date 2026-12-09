@@ -251,6 +251,7 @@ export class Room {
   binaries = new Map<string, Binary>();
   readonly history = new Map<string, string>();
   readonly located = new Map<string, string>();
+  readonly unadmitted = new Set<string>();
   readonly binaryHistory = new Map<string, Binary & { path: string }>();
   readonly folders = new Set<string>();
   readonly log: { position: number; paths: string[] }[] = [];
@@ -873,8 +874,13 @@ export function serveRooms(hosted: Hosted): Rooms {
     const refused = state.refusesReads.shift();
     if (refused !== undefined) return refused;
     const room = roomOf(path);
-    const content = room.located.get(revision) === path.slice(path.indexOf('/', 'rooms/'.length) + 1) ? room.history.get(revision) : undefined;
-    return { body: { path, revisions: content === undefined ? [] : [{ revision, content }], next_before: null } };
+    const local = path.slice(path.indexOf('/', 'rooms/'.length) + 1);
+    if (room.unadmitted.has(local)) return { status: 400, body: { error: { code: 'invalid_selection', prefix: path, message: 'invalid_selection', retryable: false } } };
+    const content = room.located.get(revision) === local ? room.history.get(revision) : undefined;
+    if (content !== undefined) return { body: { path, revisions: [{ revision, content }], next_before: null } };
+    const version = room.binaryHistory.get(revision);
+    const attached = version?.path === local ? [{ revision, content: null, bytes: version.bytes.length, sha256: digest(version.bytes), media_type: 'text/plain; charset=utf-8' }] : [];
+    return { body: { path, revisions: attached, next_before: null } };
   });
   hosted.house.route('POST', '/kit/door/update', (request) => {
     const refused = state.refusesBatches.shift();

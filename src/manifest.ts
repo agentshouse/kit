@@ -142,10 +142,25 @@ export async function workTreeOn(repository: string, name: string): Promise<stri
   return null;
 }
 
+async function heldAs(repository: string, name: string, listed: Map<string, Promise<string[]>>): Promise<string> {
+  if ((await lstat(join(repository, name)).catch(() => null)) !== null) return name;
+  const segments = name.split('/');
+  let held = '';
+  for (const [index, segment] of segments.entries()) {
+    if (!listed.has(held)) listed.set(held, readdir(join(repository, held)).catch(() => [] as string[]));
+    const entries = await listed.get(held)!;
+    const found = entries.includes(segment) ? segment : entries.find((entry) => entry.normalize('NFC') === segment.normalize('NFC'));
+    if (found === undefined) return [held, ...segments.slice(index)].filter((part) => part !== '').join('/');
+    held = held === '' ? found : `${held}/${found}`;
+  }
+  return held;
+}
+
 export async function scannedAt(repository: string, names: Iterable<string>): Promise<Scan> {
   const present = new Map<string, Present>();
   const left = new Set<string>();
   const within = new Set<string>();
+  const listed = new Map<string, Promise<string[]>>();
   const file = async (name: string) => {
     const held = await hashed(join(repository, name));
     if (held !== null) present.set(name.normalize('NFC'), { name, ...held });
@@ -154,14 +169,15 @@ export async function scannedAt(repository: string, names: Iterable<string>): Pr
     const root = name.normalize('NFC');
     if (root === MANIFEST || root === GIT || root.startsWith(`${GIT}/`)) continue;
     within.add(root);
-    const holder = await workTreeOn(repository, name);
+    const held = await heldAs(repository, name, listed);
+    const holder = await workTreeOn(repository, held);
     if (holder !== null) {
       left.add(holder.normalize('NFC'));
       continue;
     }
-    const found = await lstat(join(repository, name)).catch(() => null);
-    if (found?.isFile()) await file(name);
-    else if (found?.isDirectory()) for (const folder of await walked(repository, file, name)) left.add(folder);
+    const found = await lstat(join(repository, held)).catch(() => null);
+    if (found?.isFile()) await file(held);
+    else if (found?.isDirectory()) for (const folder of await walked(repository, file, held)) left.add(folder);
   }
   return { present, left: [...left].sort(), within: [...within] };
 }

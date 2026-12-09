@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
@@ -201,6 +201,51 @@ it("says nothing came from House when a download reads back only the copy's own 
   expect(await upload(hosted, room)).toMatchObject({ status: 0 });
 
   expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'Nothing new from House.\n', stderr: '' });
+});
+
+it("brings House's changes into a copy reading only the files they name, so a file here no change names is never read", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  room.put('a.md', 'a\n');
+  room.put('b.md', 'b\n');
+  room.upload('photo.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+  await rooms.download([room]);
+  await writeFile(join(room.repository, 'mine.md'), 'mine\n');
+  await chmod(join(room.repository, 'mine.md'), 0);
+  await chmod(join(room.repository, 'b.md'), 0);
+
+  room.put('a.md', 'a, from House\n');
+  room.put('c.md', 'c\n');
+  room.remove('photo.jpg');
+
+  expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 2 files updated from House\n', stderr: '' });
+  expect(await text(room, 'a.md')).toBe('a, from House\n');
+  expect(await text(room, 'c.md')).toBe('c\n');
+  expect(existsSync(join(room.repository, 'photo.jpg'))).toBe(false);
+  const { files } = await manifestOf(room);
+  expect(Object.keys(files).sort()).toEqual(['a.md', 'b.md', 'c.md']);
+});
+
+it("brings House's change and removal into files the copy holds under a decomposed form of their names", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  const changed = 'Notes/Café.md';
+  const removed = 'Notes/Résumé.md';
+  room.put(changed, 'one\n');
+  room.put(removed, 'two\n');
+  await rooms.download([room]);
+  for (const path of [changed, removed]) await rename(join(room.repository, path), join(room.repository, path.normalize('NFD')));
+
+  room.put(changed, 'one, from House\n');
+  room.remove(removed);
+
+  expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 2 files updated from House\n', stderr: '' });
+  expect(await readdir(join(room.repository, 'Notes'))).toEqual(['Café.md']);
+  expect(await readFile(join(room.repository, changed.normalize('NFD')), 'utf8')).toBe('one, from House\n');
+  expect(Object.keys((await manifestOf(room)).files)).toEqual([changed]);
+  expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n' });
 });
 
 it('moves or removes each attachment the copy holds as the Room does, records every skipped one, and brings skipped ones up to --max-size with --with-attachments', async () => {
