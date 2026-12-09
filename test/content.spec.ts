@@ -352,6 +352,24 @@ it.each([
   },
 );
 
+const RETRY = `@play ${events('claude-retry')} 2 3`;
+
+it.each([
+  ['a sub-agent the stretch started', () => [`@play ${events('claude-subagents')} 28 37`, RETRY, `@play ${events('claude-subagents')} 51 64`], counts({ commands: 1 })],
+  ['the Agent', () => [`@play ${events('claude-retry')} 9 16`, RETRY, `@play ${events('claude-retry')} 17 25`], counts({ edited: 1, added: 1, removed: 1 })],
+] as [string, () => string[], PartOf<'counts'>][])(
+  "counts a call %s makes after a retry notice in a part of counts after the notice, so the notice stops being the running turn's latest part",
+  async (_caller, script, after) => {
+    const { hosted, ended } = await composed('claude-agent-acp', async () => script());
+    const notice = { type: 'notice', kind: 'retry', text: 'Retrying Claude, attempt 1 of 10.' };
+
+    expect(ended.content.parts).toEqual([counts({ other: 1 }), notice, after]);
+    const live = operationsOf(hosted, idOf(hosted.turns.find((turn) => turn.path === '/kit/turns/end')!, 'turn'));
+    const shown = live.findIndex((operation) => operation.op === 'start' && operation.part.type === 'notice');
+    expect(live[shown + 1]).toMatchObject({ op: 'start', index: 2, part: { type: 'counts' } });
+  },
+);
+
 it.each(['claude-subagents', 'grok-subagent'])(
   "counts the background sub-agent recorded in %s only in the turn that started it, while the session's state shows it running, and none of what it does after that turn",
   async (fixture) => {
@@ -384,7 +402,7 @@ it.each([
 it.each(['claude-schedule', 'grok-schedule'])("shows the native schedule recorded in %s in the session's state as one schedule until it is deleted, and no part of it", async (fixture) => {
   const { hosted, turns } = await replayed(fixture);
 
-  expect(types(turns[0]!.content.parts).filter((type) => type !== 'notice')).toEqual(fixture === 'claude-schedule' ? ['counts', 'text'] : ['text', 'counts', 'text']);
+  expect(types(turns[0]!.content.parts).filter((type) => type !== 'notice')).toEqual(fixture === 'claude-schedule' ? ['counts', 'text'] : ['text', 'counts', 'counts', 'text']);
   expect(states(hosted).map((state) => state.running)).toContainEqual([{ kind: 'schedule', count: 1 }]);
   expect(turns[0]!.content.state.running).toEqual([]);
 });

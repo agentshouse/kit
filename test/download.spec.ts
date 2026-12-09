@@ -1,11 +1,14 @@
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
-import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
+import { accountOf, runKit, stop, temporaryDirectory, temporaryHome } from './kit.ts';
 import { digest, fileReads, house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+
+const DISK_WRITES = fileURLToPath(new URL('./disk-writes.ts', import.meta.url));
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 
@@ -48,6 +51,40 @@ function stores(hosted: Hosted): number {
 
 async function text(room: Room, path: string): Promise<string> {
   return readFile(join(room.repository, path), 'utf8');
+}
+
+function moved(paths: Set<string>, from: string, to: string): string[] {
+  const arrived = [...paths].filter((held) => held.startsWith(`${from}/`)).map((held) => [held, `${to}${held.slice(from.length)}`] as const);
+  for (const [held, now] of arrived) {
+    paths.delete(held);
+    paths.add(now);
+  }
+  return arrived.map(([, now]) => now);
+}
+
+async function stopAfter(log: string): Promise<{ placed: string[]; emptied: string[] }> {
+  const entries = (await readFile(log, 'utf8')).split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as Record<string, string>);
+  const placed = new Set<string>();
+  const unsynced = new Set<string>();
+  const emptied = new Set<string>();
+  for (const entry of entries) {
+    if (entry.wrote !== undefined) {
+      placed.add(entry.wrote);
+      unsynced.add(entry.wrote);
+    }
+    if (entry.synced !== undefined) unsynced.delete(entry.synced);
+    if (entry.renamed !== undefined && entry.to !== undefined) {
+      moved(placed, entry.renamed, entry.to);
+      for (const now of moved(unsynced, entry.renamed, entry.to)) emptied.add(now);
+      if (placed.delete(entry.renamed)) placed.add(entry.to);
+      unsynced.delete(entry.to);
+      if (unsynced.delete(entry.renamed)) {
+        unsynced.add(entry.to);
+        emptied.add(entry.to);
+      }
+    }
+  }
+  return { placed: [...placed].sort(), emptied: [...emptied].sort() };
 }
 
 function updated(...rooms: Room[]): string {
@@ -681,4 +718,28 @@ it('keeps a file changed here where House moved it onto a path this copy also ch
   });
   expect(await text(room, 'memo.md')).toBe('memo, mine\n');
   expect(await text(room, 'old/memo.md')).toBe('one\ntwo\nTHREE\n');
+});
+
+it('places every file of a copy and every record of it only once its bytes are on disk, so a machine that stops at any moment of a download finds none of them emptied', async () => {
+  const writes = join(await temporaryDirectory(), 'writes.jsonl');
+  const hosted = await hostKit([{}], { node: ['--import', DISK_WRITES], environment: { KIT_DISK_WRITES: writes } });
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  room.instructions = 'Write dates as YYYY-MM-DD.\n';
+  room.put('a.md', 'a\n');
+  room.put('plans/q4.md', 'Ship it\n');
+  room.upload('photos/small.jpg', JPEG);
+
+  expect(await rooms.download([room], '--with-attachments')).toMatchObject({ status: 0 });
+  room.put('a.md', 'a, from House\n');
+  room.put('plans/q1.md', 'Plan it\n');
+  expect(await rooms.download([room])).toMatchObject({ status: 0 });
+
+  expect(await readFile(join(room.repository, 'photos/small.jpg'))).toEqual(JPEG);
+  expect(await text(room, 'a.md')).toBe('a, from House\n');
+  const record = join(hosted.home, 'local-copies/rooms', `${room.ref}.json`);
+  const copied = ['AGENTS.md', 'CLAUDE.md', 'a.md', 'plans/q4.md', 'plans/q1.md', 'photos/small.jpg'].map((path) => join(room.repository, path));
+  const stopped = await stopAfter(writes);
+  expect(stopped.placed).toEqual(expect.arrayContaining([...copied, manifestPath(hosted.home, room.repository), record]));
+  expect(stopped.emptied.filter((path) => [room.repository, join(hosted.home, 'local-copies')].some((folder) => path.startsWith(`${folder}/`)))).toEqual([]);
 });

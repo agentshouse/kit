@@ -48,6 +48,7 @@ export class Content {
   parts: readonly Part[] = [];
   private readonly emit: (operation: Operation) => void;
   private readonly calls = new Map<string, Counted>();
+  private readonly carries = new Map<number, number>();
   private writing: Writing | null = null;
   private stretch: number | null = null;
 
@@ -88,12 +89,26 @@ export class Content {
     }
     if (parent !== null && !this.calls.has(parent)) return;
     if (parent === null) this.writing = null;
-    const stretch = parent === null ? this.stretch : this.calls.get(parent)!.stretch;
-    const at = stretch ?? this.parts.length;
+    const counting = this.carried(parent === null ? this.stretch : this.calls.get(parent)!.stretch);
+    const carrying = counting !== null && this.retrying() ? counting : null;
+    const at = counting === null || carrying !== null ? this.parts.length : counting;
     this.calls.set(key, { stretch: at, kind: called.kind, files: filesOf(called.files), failed: called.failed });
     const tallied = this.tally();
-    if (stretch === null) this.stretch = this.started(tallied.get(at)!);
+    if (at === this.parts.length) this.started(tallied.get(at)!);
+    if (carrying !== null) this.carries.set(carrying, at);
+    if (parent === null || (carrying !== null && this.stretch === null)) this.stretch = at;
     this.settle(tallied);
+  }
+
+  private carried(stretch: number | null): number | null {
+    let at = stretch;
+    while (at !== null && this.carries.has(at)) at = this.carries.get(at)!;
+    return at;
+  }
+
+  private retrying(): boolean {
+    const last = this.parts.at(-1);
+    return last?.type === 'notice' && last.kind === 'retry';
   }
 
   operations(): Operation[] {

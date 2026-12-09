@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { destinationText, isRoomHandle, linkSpans, parseRoomPath, relativePath, retarget, roomPathLink, writeRoomPath, type LinkSpan } from '@agentshouse/mdmodel';
 import { parseDocument } from 'yaml';
 import { resendDelay, retryDelay } from './api.ts';
+import { synced } from './manifest.ts';
 import { workspaceRoot } from './home.ts';
 import { answerDocument, Unsettled } from './mcp.ts';
 import { operationId } from './operation.ts';
@@ -317,6 +318,7 @@ export async function downloaded(
     try {
       await pipeline(answer.body, hashed, createWriteStream(partial, { flags: 'wx' }));
       if (digest.digest('hex') !== sha256) throw new Error(`${name} did not arrive whole; download it again`);
+      await synced(partial);
       await rename(partial, destination);
     } catch (error) {
       await rm(partial, { force: true });

@@ -2,7 +2,7 @@ import type { KitBinaryChange, KitNotSavedFile, KitRun, LocalCopyRoom } from '@a
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
-import { link, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseRoomPath, writeRoomPath } from '@agentshouse/mdmodel';
@@ -29,6 +29,7 @@ import {
   scanned,
   scannedAt,
   writeManifest,
+  written,
   type Entry,
   type Manifest,
   type Present,
@@ -694,7 +695,7 @@ async function kitFiles(folder: string, text: string): Promise<void> {
     if (content === undefined) await rm(target, { force: true });
     else if ((await readFile(target, 'utf8').catch(() => null)) !== content) {
       const temporary = `${await staging()}${randomUUID()}`;
-      await writeFile(temporary, content, { mode: 0o444 });
+      await written(temporary, content, 0o444);
       await rename(temporary, target);
     }
   }
@@ -919,7 +920,7 @@ class Applying {
 
   private async replaced(path: string, content: string): Promise<boolean> {
     const temporary = `${this.staging}${randomUUID()}`;
-    await writeFile(temporary, content);
+    await written(temporary, content);
     if (!(await this.untouched(path))) {
       await rm(temporary, { force: true });
       return false;
@@ -2288,11 +2289,7 @@ export class LocalCopies {
   }
 
   private async savePlace(conversation: string, place: Placed): Promise<void> {
-    const path = placeOf(conversation);
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}`;
-    await writeFile(temporary, JSON.stringify(place), { mode: 0o600 });
-    await rename(temporary, path);
+    await keptFile(placeOf(conversation), JSON.stringify(place));
     this.places.set(conversation, place);
     if (place.copy !== undefined) this.watched(copyKey(conversation, place.copy.room));
   }
@@ -2626,11 +2623,7 @@ export class LocalCopies {
   }
 
   private async save<T extends Held>(copy: T): Promise<T> {
-    const path = recordOf(copy.key);
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}`;
-    await writeFile(temporary, JSON.stringify(copy), { mode: 0o600 });
-    await rename(temporary, path);
+    await keptFile(recordOf(copy.key), JSON.stringify(copy));
     this.copies.set(copy.key, copy);
     this.watched(copy.key);
     return copy;
@@ -2677,11 +2670,7 @@ export class LocalCopies {
   }
 
   private async savedFolders(): Promise<void> {
-    const path = join(kitHome(), 'local-copies', FOLDERS);
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${process.pid}`;
-    await writeFile(temporary, JSON.stringify(Object.fromEntries(this.folders)), { mode: 0o600 });
-    await rename(temporary, path);
+    await keptFile(join(kitHome(), 'local-copies', FOLDERS), JSON.stringify(Object.fromEntries(this.folders)));
   }
 
   private async heldFolder(ref: string, handle: string, chosen: readonly string[]): Promise<string | null> {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { RoomSkillsRecord } from './skills.ts';
 
@@ -63,9 +63,28 @@ export async function readManifest(file: string): Promise<Manifest> {
   return JSON.parse(await readFile(file, 'utf8')) as Manifest;
 }
 
+export async function written(file: string, content: Buffer | string, mode?: number): Promise<void> {
+  const handle = await open(file, 'w', mode);
+  try {
+    await handle.writeFile(content);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function synced(file: string): Promise<void> {
+  const handle = await open(file, 'r+');
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function placed(staging: string, target: string, content: Buffer | string): Promise<void> {
   const temporary = `${staging}${randomUUID()}`;
-  await writeFile(temporary, content);
+  await written(temporary, content);
   await mkdir(dirname(target), { recursive: true });
   await rename(temporary, target);
 }
@@ -80,7 +99,7 @@ export async function writeManifest(file: string, manifest: Manifest): Promise<v
 export async function keptFile(file: string, content: string): Promise<void> {
   const temporary = `${file}.${randomUUID()}`;
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-  await writeFile(temporary, content, { mode: 0o600 });
+  await written(temporary, content, 0o600);
   await rename(temporary, file);
 }
 
