@@ -1,21 +1,26 @@
-import { KIT_WAITED_RUNS, KIT_WAITED_RUNS_MAX, type KitRunState } from '@agentshouse/kit-wire';
+import { KIT_WAITED_RUNS_MAX, type KitRunState } from '@agentshouse/kit-wire';
+import { apply, create, definitionAt, HOUSE_ROOM_TYPES, HOUSE_TYPED_PATHS, serialize, writeRoomPath, type Change } from '@agentshouse/mdmodel';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
 import { text as textOf } from 'node:stream/consumers';
 import { answerDocument } from './mcp.ts';
+import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<card>","payload":"<brief>"}]}', each Run with agent_update request_send's arguments, or house agent run '{"refs":["<Run reference or name>"]}' to wait again; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<card>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or name>"]}' to wait again; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 
-export const OUTPUT_BYTES_MAX = 32 * 1024;
+export const OUTPUT_MAX = 30_000;
 
-const STARTS_BYTES_MAX = OUTPUT_BYTES_MAX / 2;
+const WRITES_MAX = OUTPUT_MAX / 2;
 
-const LINE_BYTES_MAX = 1024;
+const LINE_MAX = 1000;
 
-const CUT_NOTE_BYTES = 80;
+const CUT_NOTE = 80;
 
+const BRIEF_FIELDS = ['model', 'effort', 'repository', 'code', 'branch', 'worktree_path', 'read_only'] as const;
+
+const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function', 'payload', ...BRIEF_FIELDS]);
 
 const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'not_started', 'declined', 'withdrawn', 'deleted']);
 
@@ -34,13 +39,8 @@ const WORDS: Readonly<Record<KitRunState, string>> = {
 // A quarter second finds the Kit's owner socket soon after the Kit starts again, and costs only a local connect.
 const KIT_BACK_MS = 250;
 
-export interface Asked {
-  run?: string;
-  name?: string;
-}
-
 export interface Heard {
-  run: string;
+  document: string;
   name?: string;
   state: KitRunState;
   cause?: string;
@@ -50,8 +50,8 @@ export interface Again {
   again: true;
 }
 
-export interface Resolved {
-  runs: { run: string; name: string | null }[];
+export interface Found {
+  documents: string[];
 }
 
 export interface Asking {
@@ -60,24 +60,24 @@ export interface Asking {
   inside: boolean;
 }
 
+interface Entry {
+  room: string;
+  agent_function: string;
+  payload?: string;
+  [field: string]: unknown;
+}
+
 interface Waited {
-  run: string;
+  document: string;
   name: string | null;
   state: KitRunState | null;
   cause: string | null;
 }
 
-type Given = { runs: Record<string, unknown>[] } | { refs: string[] };
+type Given = { runs: Entry[] } | { refs: string[] };
 
-export function isRunReference(text: string): boolean {
-  return KIT_WAITED_RUNS.element.safeParse(text).success;
-}
-
-function cutTo(text: string, bytes: number): string {
-  if (Buffer.byteLength(text) <= bytes) return text;
-  let kept = text.slice(0, bytes);
-  while (Buffer.byteLength(`${kept}…`) > bytes) kept = kept.slice(0, -1);
-  return `${kept}…`;
+function cutTo(text: string, length: number): string {
+  return text.length <= length ? text : `${text.slice(0, length - 1)}…`;
 }
 
 class Printed {
@@ -85,29 +85,39 @@ class Printed {
   private cut = 0;
 
   line(text: string, limit: number): void {
-    const line = `${cutTo(text.replaceAll('\n', ' '), LINE_BYTES_MAX)}\n`;
-    const bytes = Buffer.byteLength(line);
-    if (this.used + bytes > limit) {
+    const line = `${cutTo(text.replaceAll('\n', ' '), LINE_MAX)}\n`;
+    if (this.used + line.length > limit) {
       this.cut++;
       return;
     }
-    this.used += bytes;
+    this.used += line.length;
     process.stdout.write(line);
   }
 
   note(text: string): void {
     const line = `house: ${text}\n`;
-    this.used += Buffer.byteLength(line);
+    this.used += line.length;
     process.stderr.write(line);
   }
 
   left(): number {
-    return OUTPUT_BYTES_MAX - this.used - CUT_NOTE_BYTES;
+    return OUTPUT_MAX - this.used - CUT_NOTE;
   }
 
   end(): void {
-    if (this.cut > 0) process.stdout.write(`${this.cut} more lines cut to stay within 32 kB\n`);
+    if (this.cut > 0) process.stdout.write(`${this.cut} more lines cut to stay within 30,000 characters\n`);
   }
+}
+
+function entryOf(run: unknown, index: number): Entry {
+  if (typeof run !== 'object' || run === null || Array.isArray(run)) throw new Error(`each of "runs" is an object; ${AGENT_RUN_USAGE}`);
+  const other = Object.keys(run).find((key) => !ENTRY_KEYS.has(key));
+  if (other !== undefined) throw new Error(`runs[${index}] takes no "${other}"; ${AGENT_RUN_USAGE}`);
+  const { room, agent_function: card, payload } = run as Record<string, unknown>;
+  if (typeof room !== 'string' || room === '' || typeof card !== 'string' || card === '' || (payload !== undefined && typeof payload !== 'string')) {
+    throw new Error(`runs[${index}] names its "room" and "agent_function", and its "payload" is text; ${AGENT_RUN_USAGE}`);
+  }
+  return run as Entry;
 }
 
 function given(parsed: unknown): Given {
@@ -117,11 +127,8 @@ function given(parsed: unknown): Given {
   const listed = object[keys[0]!];
   if (!Array.isArray(listed) || listed.length === 0) throw new Error(`"${keys[0]}" lists one or more entries; ${AGENT_RUN_USAGE}`);
   if (listed.length > KIT_WAITED_RUNS_MAX) throw new Error(`house agent run waits on at most ${KIT_WAITED_RUNS_MAX} Runs at once`);
-  if (keys[0] === 'runs') {
-    if (!listed.every((run) => typeof run === 'object' && run !== null && !Array.isArray(run))) throw new Error(`each of "runs" is an object; ${AGENT_RUN_USAGE}`);
-    return { runs: listed as Record<string, unknown>[] };
-  }
-  if (!listed.every((ref) => typeof ref === 'string' && ref !== '')) throw new Error(`each of "refs" is a Run's reference or name; ${AGENT_RUN_USAGE}`);
+  if (keys[0] === 'runs') return { runs: listed.map(entryOf) };
+  if (!listed.every((ref) => typeof ref === 'string' && ref !== '')) throw new Error(`each of "refs" is a Run document or a conversation's name; ${AGENT_RUN_USAGE}`);
   return { refs: listed as string[] };
 }
 
@@ -138,32 +145,70 @@ async function argument(args: string[]): Promise<Given | null> {
   return given(parsed);
 }
 
-async function started(runs: Record<string, unknown>[], asking: Asking, printed: Printed): Promise<{ asked: Asked[]; refused: boolean }> {
-  const asked: Asked[] = [];
-  let refused = false;
-  for (const [index, run] of runs.entries()) {
-    let answer: { request: string; runName?: string };
+function written(at: Date): string {
+  return at.toISOString().slice(0, 19).replace('T', '-').replaceAll(':', '');
+}
+
+function documentText(path: string, entry: Entry): string {
+  const definition = definitionAt(HOUSE_ROOM_TYPES, path, HOUSE_TYPED_PATHS)(undefined);
+  const blank = create(undefined, definition);
+  const changes: Change[] = [
+    ...BRIEF_FIELDS.flatMap((name): Change[] => (entry[name] === undefined ? [] : [{ kind: 'field', name, value: entry[name], prior: blank.fields[name] }])),
+    ...(entry.payload === undefined || entry.payload === '' ? [] : [{ kind: 'text' as const, value: entry.payload, prior: '' }]),
+  ];
+  const applied = apply(blank, changes, definition);
+  if (applied.outcome === 'refuse') throw new Error(`${applied.refusal.rule}${applied.refusal.location === undefined ? '' : ` at ${applied.refusal.location}`}`);
+  return serialize(applied.document);
+}
+
+function clashed(error: unknown): boolean {
+  const refusal = error instanceof Error ? refusalOf(error.message) : null;
+  return refusal?.code === 'edit_conflict' && refusal.conflicts.some((conflict) => conflict.code === 'path_exists');
+}
+
+async function writtenRun(entry: Entry, asking: Asking, tried: Map<string, number>): Promise<string> {
+  const name = written(new Date());
+  const stamp = writeRoomPath({ handle: entry.room, path: `house/agent-runs/${entry.agent_function}/${name}` });
+  for (let clash = (tried.get(stamp) ?? 0) + 1; ; clash++) {
+    const path = `house/agent-runs/${entry.agent_function}/${clash === 1 ? name : `${name}-${clash}`}.md`;
+    const content = documentText(path, entry);
     try {
-      answer = answerDocument(await asking.call('agent_update', { ...run, op: 'request_send' }));
+      const answer = answerDocument<{ results: { path: string }[] }>(
+        await asking.call('update', { changes: [{ op: 'write', path: writeRoomPath({ handle: entry.room, path }), content }] }),
+      );
+      tried.set(stamp, clash);
+      return answer.results[0]!.path;
+    } catch (error) {
+      if (!clashed(error)) throw error;
+      tried.set(stamp, clash);
+    }
+  }
+}
+
+async function writtenRuns(runs: Entry[], asking: Asking, printed: Printed): Promise<{ documents: string[]; refused: boolean }> {
+  const documents: string[] = [];
+  const tried = new Map<string, number>();
+  let refused = false;
+  for (const [index, entry] of runs.entries()) {
+    try {
+      const document = await writtenRun(entry, asking, tried);
+      documents.push(document);
+      printed.line(document, WRITES_MAX);
     } catch (error) {
       refused = true;
-      printed.line(`runs[${index}] refused: ${error instanceof Error ? error.message : String(error)}`, STARTS_BYTES_MAX);
-      continue;
+      printed.line(`runs[${index}] refused: ${error instanceof Error ? error.message : String(error)}`, WRITES_MAX);
     }
-    const { request: ref, runName: name } = answer;
-    asked.push({ run: ref, ...(name === undefined ? {} : { name }) });
-    printed.line(`${name ?? ref} ${ref}`, STARTS_BYTES_MAX);
   }
-  return { asked, refused };
+  return { documents, refused };
 }
 
 function ended(waited: Waited[]): boolean {
   return waited.length > 0 && waited.every(({ state }) => state !== null && ENDS.has(state));
 }
 
-function stateLine({ run, name, state, cause }: Waited): string {
+function stateLine({ document, name, state, cause }: Waited): string {
   const word = WORDS[state!];
-  const named = name === null ? run : `${name} ${run}`;
+  const named = name === null ? document : `${name} ${document}`;
   return cause === null ? `${named} ${word}` : `${named} ${word}: ${cause}`;
 }
 
@@ -173,7 +218,7 @@ function refusedWait(answer: IncomingMessage, text: string): Error {
 
 class Lost extends Error {}
 
-function waitedOnce(asking: Asking, asked: Asked[], waited: Waited[]): Promise<void> {
+function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (one: Waited) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     let sent: ClientRequest;
     let settled = false;
@@ -195,8 +240,9 @@ function waitedOnce(asking: Asking, asked: Asked[], waited: Waited[]): Promise<v
         if (line === '') return;
         if (first) {
           first = false;
-          const resolved = JSON.parse(line) as Resolved;
-          waited.splice(0, waited.length, ...resolved.runs.map(({ run, name }) => ({ run, name, state: null, cause: null })));
+          const { documents } = JSON.parse(line) as Found;
+          const known = new Map(waited.map((one) => [one.document, one]));
+          waited.splice(0, waited.length, ...[...new Set(documents)].map((document) => ({ document, name: known.get(document)?.name ?? null, state: null, cause: null })));
           return;
         }
         const heard = JSON.parse(line) as Heard | Again;
@@ -205,10 +251,13 @@ function waitedOnce(asking: Asking, asked: Asked[], waited: Waited[]): Promise<v
           return;
         }
         for (const one of waited) {
-          if (one.run !== heard.run) continue;
+          if (one.document !== heard.document) continue;
           one.state = heard.state;
           one.cause = heard.cause ?? null;
-          if (heard.name !== undefined) one.name = heard.name;
+          if (heard.name !== undefined && one.name === null) {
+            one.name = heard.name;
+            named(one);
+          }
         }
         if (ended(waited)) settle();
       });
@@ -217,17 +266,16 @@ function waitedOnce(asking: Asking, asked: Asked[], waited: Waited[]): Promise<v
       answer.on('close', () => settle(new Lost()));
     });
     sent.on('error', () => settle(new Lost()));
-    sent.end(JSON.stringify({ runs: asked }));
+    sent.end(JSON.stringify({ refs }));
   });
 }
 
-async function waitedOn(asking: Asking, asked: Asked[], printed: Printed): Promise<Waited[] | null> {
+async function waitedOn(asking: Asking, refs: string[], printed: Printed, named: (one: Waited) => void): Promise<Waited[] | null> {
   const waited: Waited[] = [];
   let told = false;
   for (;;) {
-    const again = waited.length === 0 ? asked : waited.map(({ run, name }) => ({ run, ...(name === null ? {} : { name }) }));
     try {
-      await waitedOnce(asking, again, waited);
+      await waitedOnce(asking, waited.length === 0 ? refs : waited.map(({ document }) => document), waited, named);
       return waited;
     } catch (error) {
       if (!(error instanceof Lost)) throw error;
@@ -239,17 +287,17 @@ async function waitedOn(asking: Asking, asked: Asked[], printed: Printed): Promi
   }
 }
 
-function waitAgain(waited: Waited[], asked: Asked[], bytes: number): string {
-  const refs = waited.length === 0 ? asked.map(({ run, name }) => run ?? name!) : waited.map(({ run }) => run);
+function waitAgain(waited: Waited[], asked: string[], length: number): string {
+  const refs = waited.length === 0 ? asked : waited.map(({ document }) => document);
   const said = (kept: string[]) => `the Kit ended this wait before its Runs ended; house agent run '${JSON.stringify({ refs: kept })}' waits again`;
   const whole = said(refs);
-  if (Buffer.byteLength(whole) <= bytes) return whole;
-  const cutNote = (cut: number) => `; ${cut} more of its Runs cut to stay within 32 kB`;
-  let used = Buffer.byteLength(said([])) + Buffer.byteLength(cutNote(refs.length));
+  if (whole.length <= length) return whole;
+  const cutNote = (cut: number) => `; ${cut} more of its Runs cut to stay within 30,000 characters`;
+  let used = said([]).length + cutNote(refs.length).length;
   const kept: string[] = [];
   for (const ref of refs) {
-    used += Buffer.byteLength(JSON.stringify(ref)) + 1;
-    if (used > bytes) break;
+    used += JSON.stringify(ref).length + 1;
+    if (used > length) break;
     kept.push(ref);
   }
   return `${said(kept)}${cutNote(refs.length - kept.length)}`;
@@ -262,27 +310,25 @@ export async function agentRun(args: string[], asking: Asking, about: string): P
     return;
   }
   const printed = new Printed();
-  const { asked, refused } =
-    'runs' in input
-      ? await started(input.runs, asking, printed)
-      : { asked: input.refs.map((ref): Asked => (isRunReference(ref) ? { run: ref } : { name: ref })), refused: false };
+  const { documents: refs, refused } = 'runs' in input ? await writtenRuns(input.runs, asking, printed) : { documents: input.refs, refused: false };
   process.exitCode = 1;
-  if (asked.length === 0) {
+  if (refs.length === 0) {
     printed.end();
     return;
   }
+  const named = 'runs' in input ? (one: Waited) => printed.line(`${one.name} ${one.document}`, WRITES_MAX) : () => undefined;
   let waited: Waited[] | null;
   try {
-    waited = await waitedOn(asking, asked, printed);
+    waited = await waitedOn(asking, refs, printed, named);
   } catch (error) {
     printed.end();
     throw new Error(cutTo(error instanceof Error ? error.message : String(error), printed.left()));
   }
   if (waited === null || !ended(waited)) {
     printed.end();
-    throw new Error(waitAgain(waited ?? [], asked, printed.left()));
+    throw new Error(waitAgain(waited ?? [], refs, printed.left()));
   }
-  for (const one of waited) printed.line(stateLine(one), OUTPUT_BYTES_MAX - CUT_NOTE_BYTES);
+  for (const one of waited) printed.line(stateLine(one), OUTPUT_MAX - CUT_NOTE);
   printed.end();
   if (!refused && waited.every(({ state }) => state === 'idle')) process.exitCode = 0;
 }

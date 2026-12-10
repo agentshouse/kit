@@ -176,7 +176,10 @@ export async function resident(): Promise<void> {
   };
   await copies.swept();
   let connection: Connection | null = null;
-  const waits = new RunWaits((oneWayCall) => connection?.send(oneWayCall) ?? false);
+  const waits = new RunWaits(
+    (oneWayCall) => connection?.send(oneWayCall) ?? false,
+    async (refs, current) => (await house.deliver('runs/find', { refs }, current)).runs,
+  );
   await serveOwner(lock, copies, waits, { settle, answered }, () => connection?.open() ?? false);
   await started().catch((error: unknown) => {
     report(error);

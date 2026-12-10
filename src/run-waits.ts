@@ -1,22 +1,14 @@
-import { KIT_WAITED_RUNS_MAX, KIT_WAITS_MAX, type HouseOneWayCallOf, type KitOneWayCall } from '@agentshouse/kit-wire';
+import { KIT_WAITED_RUNS_MAX, KIT_WAITS_MAX, type HouseOneWayCallOf, type KitActAnswer, type KitOneWayCall } from '@agentshouse/kit-wire';
+import { parseRoomPath } from '@agentshouse/mdmodel';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { isRunReference, type Again, type Asked, type Heard, type Resolved } from './agent-run.ts';
+import type { Again, Found, Heard } from './agent-run.ts';
 import { received } from './bridge.ts';
 import { kitHome, readHome, writeHome } from './home.ts';
 
 const RECORDS = 'run-waits';
-
-const NAMES = 'run-names.json';
-
-const NAMES_KEPT = 1000;
-
-interface Named {
-  name: string;
-  run: string;
-}
 
 interface WaitRecord {
   conversation_id: string;
@@ -25,19 +17,25 @@ interface WaitRecord {
 
 interface Wait {
   id: string;
-  runs: ReadonlySet<string>;
+  documents: ReadonlyMap<string, string>;
   heard(line: string): void;
 }
+
+export type FoundRuns = KitActAnswer<'runs/find'>['runs'];
+
+export type FindRuns = (refs: string[], current: () => boolean) => Promise<FoundRuns>;
 
 export interface EndedWaits {
   waits: WaitRecord[];
   forget(): Promise<void>;
 }
 
-class Refused extends Error {}
-
 function recordOf(id: string): string {
   return join(RECORDS, `${id}.json`);
+}
+
+function isRoomPath(ref: string): boolean {
+  return parseRoomPath(ref) !== null;
 }
 
 export async function endedWaits(): Promise<EndedWaits> {
@@ -48,11 +46,14 @@ export async function endedWaits(): Promise<EndedWaits> {
     const record = await readHome<WaitRecord>(join(RECORDS, file));
     if (record === null) continue;
     const runs = byConversation.get(record.conversation_id) ?? new Set<string>();
-    for (const run of record.runs) runs.add(run);
+    for (const run of record.runs.filter(isRoomPath)) runs.add(run);
     byConversation.set(record.conversation_id, runs);
   }
   return {
-    waits: [...byConversation].map(([conversation, runs]) => ({ conversation_id: conversation, runs: [...runs].slice(0, KIT_WAITED_RUNS_MAX) })).slice(0, KIT_WAITS_MAX),
+    waits: [...byConversation]
+      .filter(([, runs]) => runs.size > 0)
+      .map(([conversation, runs]) => ({ conversation_id: conversation, runs: [...runs].slice(0, KIT_WAITED_RUNS_MAX) }))
+      .slice(0, KIT_WAITS_MAX),
     forget: async () => {
       await Promise.all(files.map((file) => rm(join(folder, file), { force: true })));
     },
@@ -61,12 +62,13 @@ export async function endedWaits(): Promise<EndedWaits> {
 
 export class RunWaits {
   private readonly waits = new Map<string, Wait>();
-  private names: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private readonly send: (oneWayCall: KitOneWayCall) => boolean;
+  private readonly find: FindRuns;
 
-  constructor(send: (oneWayCall: KitOneWayCall) => boolean) {
+  constructor(send: (oneWayCall: KitOneWayCall) => boolean, find: FindRuns) {
     this.send = send;
+    this.find = find;
   }
 
   async serve(conversation: string | null, request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -76,39 +78,40 @@ export class RunWaits {
       gone = true;
       if (wait !== null) void this.end(wait, conversation !== null);
     });
-    let asked: Asked[];
+    let refs: string[];
     try {
-      ({ runs: asked } = JSON.parse(await received(request)) as { runs: Asked[] });
+      ({ refs } = JSON.parse(await received(request)) as { refs: string[] });
     } catch {
       response.writeHead(400).end('house agent run sent no Runs to wait on');
       return;
     }
-    let resolved: Resolved['runs'];
-    try {
-      resolved = await this.resolved(asked);
-    } catch (error) {
-      if (!(error instanceof Refused)) throw error;
-      response.writeHead(409, { 'content-type': 'text/plain; charset=utf-8' }).end(error.message);
+    const found = await this.find(refs, () => !gone);
+    const unnamed = refs.find((ref, index) => found[index] === null && !isRoomPath(ref));
+    if (unnamed !== undefined) {
+      response
+        .writeHead(409, { 'content-type': 'text/plain; charset=utf-8' })
+        .end(`${unnamed} names no Run, or more than one; wait on its Run document, the Room path house agent run printed when it wrote it, rooms/<handle>/house/agent-runs/<agent run>/<YYYY-MM-DD-HHMMSS>.md`);
       return;
     }
+    const documents = new Map(found.flatMap((one) => (one === null ? [] : [[one.run, one.document] as const])));
     const id = randomUUID();
-    const runs = [...new Set(resolved.map(({ run }) => run))];
     if (conversation !== null) {
       await mkdir(join(kitHome(), RECORDS), { recursive: true, mode: 0o700 });
-      await writeHome(recordOf(id), { conversation_id: conversation, runs } satisfies WaitRecord);
+      await writeHome(recordOf(id), { conversation_id: conversation, runs: [...new Set(documents.values())] } satisfies WaitRecord);
     }
-    const held = [...this.waits.values()].reduce((sum, one) => sum + one.runs.size, 0);
-    if (held + runs.length > KIT_WAITED_RUNS_MAX) {
+    const held = [...this.waits.values()].reduce((sum, one) => sum + one.documents.size, 0);
+    if (held + documents.size > KIT_WAITED_RUNS_MAX) {
       if (conversation !== null) await rm(join(kitHome(), recordOf(id)), { force: true });
       response
         .writeHead(409, { 'content-type': 'text/plain; charset=utf-8' })
-        .end(`this computer's waiting house agent run commands already wait on ${held} Runs, and together they wait on at most ${KIT_WAITED_RUNS_MAX}; wait on these ${runs.length} once one ends`);
+        .end(`this computer's waiting house agent run commands already wait on ${held} Runs, and together they wait on at most ${KIT_WAITED_RUNS_MAX}; wait on these ${documents.size} once one ends`);
       return;
     }
-    wait ={ id, runs: new Set(runs), heard: (line) => response.write(line) };
+    wait = { id, documents, heard: (line) => response.write(line) };
     this.waits.set(id, wait);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });
-    response.write(`${JSON.stringify({ runs: resolved } satisfies Resolved)}\n`);
+    response.write(`${JSON.stringify({ documents: refs.map((ref, index) => found[index]?.document ?? ref) } satisfies Found)}\n`);
+    for (const [index, ref] of refs.entries()) if (found[index] === null) wait.heard(`${JSON.stringify({ document: ref, state: 'deleted' } satisfies Heard)}\n`);
     this.name(wait);
     if (gone) void this.end(wait, conversation !== null);
   }
@@ -121,9 +124,11 @@ export class RunWaits {
   }
 
   heard(call: HouseOneWayCallOf<'run'>): void {
-    const { type: _type, ...run } = call;
-    const line = `${JSON.stringify(run satisfies Heard)}\n`;
-    for (const wait of this.waits.values()) if (wait.runs.has(run.run)) wait.heard(line);
+    const { type: _type, run, ...state } = call;
+    for (const wait of this.waits.values()) {
+      const document = wait.documents.get(run);
+      if (document !== undefined) wait.heard(`${JSON.stringify({ document, ...state } satisfies Heard)}\n`);
+    }
   }
 
   stop(): void {
@@ -131,7 +136,7 @@ export class RunWaits {
   }
 
   private name(wait: Wait): void {
-    this.send({ type: 'waiting', wait: wait.id, runs: [...wait.runs] });
+    this.send({ type: 'waiting', wait: wait.id, runs: [...wait.documents.keys()] });
   }
 
   private async end(wait: Wait, recorded: boolean): Promise<void> {
@@ -139,27 +144,5 @@ export class RunWaits {
     this.waits.delete(wait.id);
     this.send({ type: 'waiting', wait: wait.id, runs: [] });
     if (recorded) await rm(join(kitHome(), recordOf(wait.id)), { force: true });
-  }
-
-  private resolved(asked: Asked[]): Promise<Resolved['runs']> {
-    const reading = this.names.then(async () => {
-      const kept = (await readHome<Named[]>(NAMES)) ?? [];
-      const learned = asked.filter((one): one is Named => one.run !== undefined && one.name !== undefined && isRunReference(one.run));
-      const resolved = asked.map(({ run, name }) => {
-        if (run !== undefined) {
-          if (!isRunReference(run)) throw new Refused(`${run} is no Run reference`);
-          return { run, name: name ?? null };
-        }
-        const runs = new Set([...learned, ...kept].filter((one) => one.name === name).map((one) => one.run));
-        if (runs.size === 0) throw new Refused(`${name} names no Run started on this computer; wait on its reference`);
-        if (runs.size > 1) throw new Refused(`${name} names more than one Run started on this computer; wait on its reference`);
-        return { run: [...runs][0]!, name: name! };
-      });
-      const fresh = learned.filter((one) => !kept.some((held) => held.run === one.run));
-      if (fresh.length > 0) await writeHome(NAMES, [...kept, ...fresh.map(({ name, run }) => ({ name, run }))].slice(-NAMES_KEPT));
-      return resolved;
-    });
-    this.names = reading.catch(() => undefined);
-    return reading;
   }
 }

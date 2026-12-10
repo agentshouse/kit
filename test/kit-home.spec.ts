@@ -145,22 +145,19 @@ it("catches a Local copy up from the position its record keeps, reading the Room
   ]);
 });
 
-it("reports the waiting Runs of a wait record an earlier Kit kept at its start, and waits on a Run by a name an earlier Kit kept", async () => {
-  const [conversation, run] = ['019a0000-0000-7000-8000-0000000000c1', '019a0000-0000-7000-8000-000000000001'];
+it("reports the Runs of a wait record by their Run documents' Room paths at its start, leaving out each Run an earlier Kit's record names by id, and a wait it leaves with none, and removes both records", async () => {
+  const [conversation, earlier, run] = ['019a0000-0000-7000-8000-0000000000c1', '019a0000-0000-7000-8000-0000000000c2', '019a0000-0000-7000-8000-000000000001'];
+  const document = 'rooms/garden-club/house/agent-runs/review/2026-12-03-100000.md';
+  const records = ['019a0000-0000-7000-8000-0000000000d1.json', '019a0000-0000-7000-8000-0000000000d2.json'];
   const hosted = await hostKit([], {
     prepare: async (home) => {
       await mkdir(join(home, 'run-waits'), { recursive: true });
-      await writeFile(join(home, 'run-waits', '019a0000-0000-7000-8000-0000000000d1.json'), `{"conversation_id":"${conversation}","runs":["${run}"]}\n`);
-      await writeFile(join(home, 'run-names.json'), `[{"name":"rev-1","run":"${run}"}]\n`);
+      await writeFile(join(home, 'run-waits', records[0]!), `{"conversation_id":"${conversation}","runs":["${run}","${document}"]}\n`);
+      await writeFile(join(home, 'run-waits', records[1]!), `{"conversation_id":"${earlier}","runs":["${run}"]}\n`);
     },
   });
 
   const report = await until(() => hosted.house.requests.find((request) => request.path === '/kit/kits/report-restart'));
-  expect(report.body).toEqual({ waits: [{ conversation_id: conversation, runs: [run] }] });
-  const command = runHouse(hosted.home, ['agent', 'run', '{"refs":["rev-1"]}']);
-  const connection = hosted.house.connections.at(-1)!;
-  await until(() => connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'waiting' && JSON.stringify(oneWayCall.runs) === JSON.stringify([run])));
-  connection.send({ type: 'run', run, state: 'idle', name: 'rev-1' });
-  expect(await command).toEqual({ status: 0, stdout: `rev-1 ${run} idle\n`, stderr: '' });
-  await until(() => access(join(hosted.home, 'run-waits', '019a0000-0000-7000-8000-0000000000d1.json')).then(() => false, () => true));
+  expect(report.body).toEqual({ waits: [{ conversation_id: conversation, runs: [document] }] });
+  for (const record of records) await until(() => access(join(hosted.home, 'run-waits', record)).then(() => false, () => true));
 });

@@ -11,7 +11,7 @@ import { MODELS, SESSION_OPTIONS, type CliModel } from './fixtures/clis/session-
 import { recordStart } from './started.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
-const WAITED_RUN = '019a0000-0000-7000-8000-000000000a17';
+const WAITED_RUN = 'rooms/garden-club/house/agent-runs/review/2026-12-03-090000.md';
 const EVENTS = fileURLToPath(new URL('./fixtures/events/', import.meta.url));
 const kind = process.env.ADAPTER_KIND ?? 'codex-acp';
 const home = join(process.env.HOME ?? '/tmp', '.agents', 'house');
