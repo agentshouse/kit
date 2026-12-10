@@ -215,6 +215,40 @@ it("prints House's own line for a refused call, and no route, status or body", a
   ]);
 });
 
+it("prints House's own line for a refused query, whose code holds a hyphen", async () => {
+  const hosted = await hostKit();
+  hosted.tools.search = () => ({
+    isError: true,
+    content: [{ type: 'text', text: 'invalid-query: query.where names no field of the type\n' }],
+  });
+  await opened(hosted);
+  hosted.house.route('POST', '/', (request) => {
+    const message = request.body as McpCall & { id: string };
+    if (message.params.name !== 'info') {
+      return { body: { jsonrpc: '2.0', id: message.id, result: hosted.tools.search!(message.params.arguments ?? {}, request) } };
+    }
+    return {
+      status: 400,
+      body: {
+        jsonrpc: '2.0',
+        id: message.id,
+        error: {
+          code: -32000,
+          message: 'unknown-type: no type named task in rooms/private',
+          data: { code: 'unknown-type', retryable: false },
+        },
+      },
+    };
+  });
+
+  directed(hosted, '@house search {"query":"one"}\n@house info {"path":"rooms/private"}');
+
+  expect((await runs(hosted, 2)).map((ran) => [ran.status, ran.stderr])).toEqual([
+    [1, 'house: invalid-query: query.where names no field of the type\n'],
+    [1, 'house: unknown-type: no type named task in rooms/private\n'],
+  ]);
+});
+
 it("says the conversation no longer has House access when House refuses its label as no longer live", async () => {
   const hosted = await hostKit();
   hosted.tools.search = () => ({
