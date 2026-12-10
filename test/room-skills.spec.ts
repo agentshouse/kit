@@ -36,11 +36,8 @@ interface Staged {
   notes: Room;
 }
 
-async function staged(hosting: Hosting = {}, skills: RoomSkill[] = [], routes = 1): Promise<Staged> {
-  const hosted = await hostKit(
-    Array.from({ length: routes }, () => ({})),
-    { skills: [], ...hosting, tools: { guide: catalogue(UPSTREAM, () => own), ...hosting.tools } },
-  );
+async function staged(hosting: Hosting = {}, skills: RoomSkill[] = []): Promise<Staged> {
+  const hosted = await hostKit([{}], { skills: [], ...hosting, tools: { guide: catalogue(UPSTREAM, () => own), ...hosting.tools } });
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'a\n');
@@ -116,9 +113,9 @@ function record(names: readonly string[], listed: readonly string[], approved: n
   return { approved, listed: [...listed].sort(), sources: expect.any(Object), names: [...names].sort(), digest: names.length === 0 ? expect.any(String) : expect.stringMatching(/^[0-9a-f]{64}$/u) };
 }
 
-async function opened(hosted: Hosted, index: number, room: Room, name: string, copy?: { kind: 'none' } | { kind: 'new' }): Promise<void> {
-  const run = copy === undefined ? {} : { run: { name, copy, repository: null } };
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...run });
+async function opened(hosted: Hosted, index: number, room: Room, name: string, run = false): Promise<void> {
+  const ran = run ? { run: { name, repository: null } } : {};
+  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
   const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
   if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
 }
@@ -177,8 +174,8 @@ it("writes a member's own skill of a listed name in place of the Room owner's, a
   expect(await recorded(notes)).toEqual(record([OWNED], [OWNED, SECOND], 2));
 });
 
-it("writes none for a member at no version, asking House nothing of the Room's skills, none into the launch directory of a Run whose Agent run names no copy, and the version's skills into a Run's new copy", async () => {
-  const { hosted, rooms, notes } = await staged({}, [owned()], 2);
+it("writes none for a member at no version, asking House nothing of the Room's skills, and the version's skills into a Run's new copy", async () => {
+  const { hosted, rooms, notes } = await staged({}, [owned()]);
   notes.approved = null;
 
   await rooms.download([notes]);
@@ -189,11 +186,8 @@ it("writes none for a member at no version, asking House nothing of the Room's s
   expect(roomAsks(hosted)).toEqual([]);
 
   notes.approved = 1;
-  await opened(hosted, 1, notes, 'Nowhere', { kind: 'none' });
-  await opened(hosted, 2, notes, 'Fresh', { kind: 'new' });
+  await opened(hosted, 1, notes, 'Fresh', true);
 
-  expect(await tree(join(hosted.workingDirectory, '.agents'))).toEqual([]);
-  expect(await tree(join(hosted.workingDirectory, '.claude'))).toEqual([]);
   expect(await written(copyOf(hosted, 'notebook', 'Fresh'), OWNED)).toEqual(OWNED_FILES);
 });
 
@@ -260,7 +254,7 @@ it("rewrites a conversation's copy's skills and its Room's folder's at the notic
 it("rewrites the skills in every copy, a Run's among them, when house settings changes the Environment's skills, a name the Environment now holds going and one it no longer holds coming back", async () => {
   const { hosted, rooms, notes } = await staged({}, [{ name: SECOND, files: {} }, owned()]);
   await rooms.download([notes]);
-  await opened(hosted, 1, notes, 'Fresh', { kind: 'new' });
+  await opened(hosted, 1, notes, 'Fresh', true);
   const fresh = copyOf(hosted, 'notebook', 'Fresh');
   expect(await folderTree(notes.repository)).toContain(join(SECOND, 'SKILL.md'));
   expect(await written(fresh, SECOND)).toEqual(await packaged(SECOND));

@@ -349,7 +349,7 @@ it("removes a Run's copy once the idle end ends its idle process, and the Run's 
   rooms.answered = [notes];
   await rooms.download([notes]);
   hosted.idleEnd(WINDOW_SECONDS);
-  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'imp-1', run: { name: 'imp-1', copy: { kind: 'new' }, repository: null } });
+  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'imp-1', run: { name: 'imp-1', repository: null } });
   await hosted.result(lastCall());
   await said(hosted, '@sh echo mine >> plan.md');
   await until(() => notes.files.get('plan.md')!.content === 'Plant beans\nmine\n', SAVED_MS);

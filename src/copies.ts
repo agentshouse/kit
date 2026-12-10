@@ -3,7 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
 import { link, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseRoomPath, writeRoomPath } from '@agentshouse/mdmodel';
 import { finalRefusal, HouseRefusal, retrying, type House } from './api.ts';
@@ -89,7 +89,7 @@ interface RoomFolder {
 }
 
 interface Ran {
-  copy: KitRun['copy']['kind'];
+  copy: 'none' | 'new' | 'existing';
   code?: string;
   follows?: true;
 }
@@ -1844,11 +1844,6 @@ export class LocalCopies {
     return lines;
   }
 
-  private async recordedAt(physical: string): Promise<string | undefined> {
-    for (const copy of this.copies.values()) if ((await realpath(copy.repository).catch(() => copy.repository)) === physical) return copy.key;
-    return undefined;
-  }
-
   private async keyAt(cwd: string): Promise<string | undefined> {
     const held = new Map<string, string>();
     for (const copy of this.copies.values()) held.set(await realpath(copy.repository).catch(() => copy.repository), copy.key);
@@ -1887,22 +1882,9 @@ export class LocalCopies {
   }
 
   private async placedCopy(conversation: string, opening: Opening, caller: Caller, launch: string, code: string | undefined): Promise<Place> {
-    const kind = opening.run?.copy.kind;
     const name = opening.run?.name ?? opening.name;
-    const run =
-      opening.run === undefined
-        ? undefined
-        : { copy: opening.run.copy.kind, ...(code === undefined ? {} : { code }), ...(kind === 'new' ? { follows: true as const } : {}) };
+    const run: Ran | undefined = opening.run === undefined ? undefined : { copy: 'new', ...(code === undefined ? {} : { code }), follows: true };
     const place = (directory: string, copy: boolean): Place => ({ directory, copy, synced: this.followsAt(directory), name, code: null });
-    if (opening.run?.copy.kind === 'none') {
-      await this.session(conversation, launch, run, name);
-      return place(launch, false);
-    }
-    if (opening.run?.copy.kind === 'existing') {
-      const directory = await this.existing(opening.run.copy.path, opening.room_ref, caller);
-      await this.session(conversation, directory, run, name);
-      return place(directory, true);
-    }
     const reached = opening.room_ref === null ? null : await this.reachedRoom(opening.room_ref);
     if (reached === null) {
       await this.session(conversation, launch, run, name);
@@ -1948,21 +1930,6 @@ export class LocalCopies {
       const folder = held.folder ?? (held.copy === undefined ? await this.freeFolder(name) : undefined);
       await this.savePlace(conversation, { ...held, session: directory, ...(folder === undefined ? {} : { folder }), ...(run === undefined ? {} : { run }) });
     });
-  }
-
-  private async existing(path: string, room: string | null, caller: Caller): Promise<string> {
-    const physical = await realpath(path).catch(() => resolve(path));
-    let owner: { conversation: string; room: string; path: string } | null = null;
-    for (const [conversation, { copy }] of this.places) {
-      if (copy?.room === room && (await realpath(copy.path).catch(() => copy.path)) === physical) owner = { conversation, room: copy.room, path: copy.path };
-    }
-    if (owner !== null) await this.ensured(owner.conversation, owner.room, owner.path, caller, () => this.reachedRoom(owner.room));
-    const directory = owner?.path ?? physical;
-    const key = owner === null ? await this.recordedAt(physical) : copyKey(owner.conversation, owner.room);
-    const manifest = key === undefined ? null : await readManifest(manifestOf(key)).catch(() => null);
-    if (manifest === null) throw new PlaceRefused(`${path} holds no Local copy of a Room`);
-    if (manifest.room_ref !== room) throw new PlaceRefused(`${path} is a Local copy of another Room`);
-    return directory;
   }
 
   async turnEnded(directory: string): Promise<void> {

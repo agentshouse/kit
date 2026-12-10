@@ -14,7 +14,6 @@ const CLAUDE: RouteOverrides = { kind: 'claude-agent-acp' };
 const NO_COPY = "the Agent's computer could not copy this conversation's Room; try again";
 
 type Code = { kind: 'main' } | { kind: 'new_worktree'; branch?: string } | { kind: 'existing'; path: string; branch: string };
-type Copy = { kind: 'none' } | { kind: 'new' } | { kind: 'existing'; path: string };
 
 interface Origin {
   url: string;
@@ -100,9 +99,8 @@ async function opened(
   room: Room,
   name: string,
   repository: { url: string; code: Code } | null,
-  copy: Copy = { kind: 'new' },
 ): Promise<{ provider_session_id?: string; refused?: string }> {
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, copy, repository }, mode: null });
+  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, repository }, mode: null });
   return (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
 }
 

@@ -20,8 +20,6 @@ const NO_SAVE_MS = 4_000;
 // A save of what the first fifteen seconds wrote comes within three more, so twenty seconds see it on a loaded runner.
 const SAVED_MS = 20_000;
 
-type Copy = { kind: 'new' } | { kind: 'existing'; path: string };
-
 interface Staged {
   hosted: Hosted;
   rooms: Rooms;
@@ -46,9 +44,9 @@ function copyOf(hosted: Hosted, name: string): string {
   return join(hosted.workspace, 'copies', name, 'notebook');
 }
 
-async function opened(hosted: Hosted, index: number, room: Room, name: string, copy?: Copy): Promise<void> {
-  const run = copy === undefined ? {} : { run: { name, copy, repository: null } };
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...run });
+async function opened(hosted: Hosted, index: number, room: Room, name: string, run = false): Promise<void> {
+  const ran = run ? { run: { name, repository: null } } : {};
+  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
   const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
   if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
 }
@@ -105,7 +103,7 @@ async function recordOf(hosted: Hosted, room: Room): Promise<{ refused?: Record<
 it("saves a write in a Room's folder, in a conversation's copy and in a Run's copy as one batch 3 seconds after the last change, while each turn runs and under each conversation's label", { timeout: 60_000 }, async () => {
   const { hosted, rooms, notes, arrivals } = await staged([{}, {}]);
   await opened(hosted, 1, notes, 'Plan');
-  await opened(hosted, 2, notes, 'imp-1', { kind: 'new' });
+  await opened(hosted, 2, notes, 'imp-1', true);
   await settle();
 
   await writeFile(join(notes.repository, 'first.md'), 'first\n');
