@@ -17,15 +17,15 @@ const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-it("opens a Run's provider session in the launch directory with the route settings and the full access its call names, and reports its id", async () => {
+it("opens a Run's harness session in the launch directory with the route settings and the full access its call names, and reports its id", async () => {
   const hosted = await hostKit([{ model: 'gpt-route', effort: 'high' }]);
 
   hosted.call({ kind: 'open', mode: null });
 
-  const result = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const result = (await hosted.result(lastCall())) as { harness_session_id: string };
   const log = await hosted.adapterLog();
   const opened = log.find((entry) => entry.method === 'session/new')!;
-  expect(result).toEqual({ provider_session_id: opened.sessionId });
+  expect(result).toEqual({ harness_session_id: opened.sessionId });
   expect(opened.params).toMatchObject({ cwd: hosted.workingDirectory });
   expect(log.filter((entry) => entry.method === 'session/set_config_option').map((entry) => entry.params)).toEqual([
     { sessionId: opened.sessionId, configId: 'mode', value: 'agent-full-access' },
@@ -76,7 +76,7 @@ it.each([
   ['codex-acp', 'read-only', ['agent-full-access']],
   ['claude-agent-acp', 'plan', ['bypassPermissions']],
   ['grok-build', null, []],
-])("opens a %s session in the mode its call names, in the CLI's full access where the call names that, and sets no mode where the call carries none", async (kind, named, full) => {
+])("opens a %s session in the mode its call names, in the harness's full access where the call names that, and sets no mode where the call carries none", async (kind, named, full) => {
   if (named !== null) expect(await launchedModes(kind, { mode: named })).toEqual([named]);
   expect(await launchedModes(kind, { mode: null })).toEqual(full);
   expect(await launchedModes(kind, {})).toEqual([]);
@@ -85,7 +85,7 @@ it.each([
 it('resumes a session in the mode its call names, as it opens one', async () => {
   const hosted = await hostKit();
 
-  hosted.call({ kind: 'message', provider_session_id: 'session-stored', text: 'hello', first: false, mode: 'read-only' });
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false, mode: 'read-only' });
 
   expect(await hosted.result(lastCall())).toEqual({});
   const log = await until(async () => {
@@ -185,10 +185,10 @@ it('opens a conversation of an Agent House added after the Kit read its Agents',
 
   hosted.call({ kind: 'open', agent_id: 'agent-2' });
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
 });
 
-it('opens a conversation of an Agent whose CLI House added once the Kit has installed that CLI', async () => {
+it('opens a conversation of an Agent whose harness House added once the Kit has installed that harness', async () => {
   const hosted = await hostKit();
   const hold = await installHeld(hosted);
 
@@ -198,11 +198,11 @@ it('opens a conversation of an Agent whose CLI House added once the Kit has inst
   await new Promise((resolve) => setTimeout(resolve, 500));
   await rm(hold);
 
-  expect(await hosted.result(open)).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(open)).toEqual({ harness_session_id: expect.any(String) });
   expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/new')).toBeDefined();
 });
 
-it('opens a conversation with the CLI its route named after House moved that Agent to another CLI during installs', async () => {
+it('opens a conversation with the harness its route named after House moved that Agent to another harness during installs', async () => {
   const hosted = await hostKit();
   const hold = await installHeld(hosted);
   const agentId = `agent-${randomUUID()}`;
@@ -233,7 +233,7 @@ it('opens a conversation with the CLI its route named after House moved that Age
   await new Promise((resolve) => setTimeout(resolve, 100));
   await rm(hold);
 
-  expect(await hosted.result(open)).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(open)).toEqual({ harness_session_id: expect.any(String) });
 });
 
 it('opens a conversation with the launch settings House changed while the Kit was still reading them', async () => {
@@ -256,7 +256,7 @@ it('opens a conversation with the launch settings House changed while the Kit wa
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   hosted.call({ kind: 'open', mode: null });
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   const settings = (await hosted.adapterLog()).filter((entry) => entry.method === 'session/set_config_option');
   expect(settings.map((entry) => entry.params)).toEqual([
     expect.objectContaining({ configId: 'mode', value: 'agent-full-access' }),
@@ -282,7 +282,7 @@ async function reportHeld(hosted: Hosted): Promise<void> {
   await until(() => reporting);
 }
 
-it('writes a message to a running process while the Kit is still reporting its CLIs', async () => {
+it('writes a message to a running process while the Kit is still reporting its harnesses', async () => {
   const hosted = await hostKit();
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
@@ -311,15 +311,15 @@ it.each([
   ['claude-agent-acp', '/compact', '/compact'],
   ['codex-acp', '/compact Keep the open Runs', '/compact'],
   ['grok-build', '/compact Keep the open Runs', '/compact'],
-])("runs House's compact message on %s as the CLI's own compact command, `%s` reaching it as `%s`", async (kind, text, reached) => {
+])("runs House's compact message on %s as the harness's own compact command, `%s` reaching it as `%s`", async (kind, text, reached) => {
   expect(await promptOf(await hostKit([{ kind }]), { text, compact: true })).toEqual([{ type: 'text', text: reached }]);
 });
 
-it("sends a person's own compact command to a CLI whose command takes no words as typed", async () => {
+it("sends a person's own compact command to a harness whose command takes no words as typed", async () => {
   expect(await promptOf(await hostKit([{ kind: 'codex-acp' }]), { text: '/compact Keep the open Runs' })).toEqual([{ type: 'text', text: '/compact Keep the open Runs' }]);
 });
 
-it("asks House for no transcript of a link in House's compaction words that a CLI's compact command does not take", async () => {
+it("asks House for no transcript of a link in House's compaction words that a harness's compact command does not take", async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
   const voice = link(`${ATTACHMENTS}/voice.ogg?key=k_1`);
 
@@ -327,7 +327,7 @@ it("asks House for no transcript of a link in House's compaction words that a CL
   expect(hosted.transcripts).toEqual([]);
 });
 
-it('opens a conversation with the launch settings House changed while the Kit was still reporting its CLIs', async () => {
+it('opens a conversation with the launch settings House changed while the Kit was still reporting its harnesses', async () => {
   const hosted = await hostKit();
   await reportHeld(hosted);
   const changed: DesiredAgentRoute = {
@@ -343,7 +343,7 @@ it('opens a conversation with the launch settings House changed while the Kit wa
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   hosted.call({ kind: 'open', mode: null });
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   const settings = (await hosted.adapterLog()).filter((entry) => entry.method === 'session/set_config_option');
   expect(settings.map((entry) => entry.params)).toEqual([
     expect.objectContaining({ configId: 'mode', value: 'agent-full-access' }),
@@ -360,7 +360,7 @@ it("creates an absent default launch directory beneath the workspace's agents be
 
   hosted.call({ kind: 'open', agent_id: agentId });
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   expect((await stat(directory)).isDirectory()).toBe(true);
   const opened = (await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!;
   expect(opened.params).toMatchObject({ cwd: directory });
@@ -378,7 +378,7 @@ it('creates an absent default launch directory beneath the native workspace root
   );
 
   hosted.call({ kind: 'open', agent_id: agentId });
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   hosted.call({ kind: 'open', agent_id: rootAgentId, conversation_id: 'conversation-2' });
   expect(await hosted.result(lastCall())).toEqual({ refused: expect.any(String) });
 
@@ -389,10 +389,10 @@ it('creates an absent default launch directory beneath the native workspace root
   ]);
 });
 
-it('resumes the stored provider session for a message with no process and prompts it', async () => {
+it('resumes the stored harness session for a message with no process and prompts it', async () => {
   const hosted = await hostKit();
 
-  hosted.call({ kind: 'message', provider_session_id: 'session-stored', text: 'hello', first: false });
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
   expect(await hosted.result(lastCall())).toEqual({});
   const log = await until(async () => {
@@ -409,37 +409,37 @@ it('resumes the stored provider session for a message with no process and prompt
   });
 });
 
-it("reports a refused resume in the Kit's words, never the CLI's, marked as a refused resume, and logs the CLI's cause", async () => {
+it("reports a refused resume in the Kit's words, never the harness's, marked as a refused resume, and logs the harness's cause", async () => {
   const hosted = await hostKit();
   await writeFile(join(hosted.home, 'refuse-resume'), '');
 
-  hosted.call({ kind: 'message', provider_session_id: 'session-stored', text: 'hello', first: false });
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI could not resume this conversation", resume_refused: true });
-  expect(hosted.kit.stderr()).toMatch(/^kit: conversation .+ did not start: the Agent's CLI could not resume this conversation: .*the session cannot be resumed/m);
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this conversation", resume_refused: true });
+  expect(hosted.kit.stderr()).toMatch(/^kit: conversation .+ did not start: the Agent's AI could not resume this conversation: .*the session cannot be resumed/m);
 });
 
-it('refuses a message whose CLI does not start before resuming its session with that reason and no mark of a refused resume', async () => {
+it('refuses a message whose harness does not start before resuming its session with that reason and no mark of a refused resume', async () => {
   const hosted = await hostKit();
   await writeFile(join(hosted.home, 'refuse-initialize'), '');
 
-  hosted.call({ kind: 'message', provider_session_id: 'session-stored', text: 'hello', first: false });
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI did not start" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI did not start" });
   expect((await hosted.adapterLog()).some((entry) => entry.method === 'session/resume')).toBe(false);
 });
 
 it.each([
   ['opening', null],
   ['resuming', 'session-stored'],
-])("refuses a message whose CLI is not signed in when %s its session, saying so in the Kit's words", async (_step, stored) => {
+])("refuses a message whose harness is not signed in when %s its session, saying so in the Kit's words", async (_step, stored) => {
   const hosted = await hostKit();
   await writeFile(join(hosted.home, 'signed-out'), '');
 
-  hosted.call({ kind: 'message', provider_session_id: stored, text: 'hello', first: stored === null });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: 'hello', first: stored === null });
 
   expect(await hosted.result(lastCall())).toEqual({
-    refused: "the Agent's CLI is not signed in; sign it in on the Agent's machine",
+    refused: "the Agent's AI is not signed in; sign it in on the Agent's machine",
   });
 });
 
@@ -451,11 +451,11 @@ it('reports the start-up step of a message whose session takes over a second to 
   hosted.call({ kind: 'message', text: '@say Hello', first: true });
 
   await until(() => starting().length > 0);
-  expect(starting()).toEqual([{ type: 'starting', conversation_id: 'conversation-1', step: 'session' }]);
+  expect(starting()).toEqual([{ type: 'starting', conversation_id: 'conversation-1', step: 'harness_session' }]);
   await rm(join(hosted.home, 'hold-new'));
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(starting()).toEqual([
-    { type: 'starting', conversation_id: 'conversation-1', step: 'session' },
+    { type: 'starting', conversation_id: 'conversation-1', step: 'harness_session' },
     { type: 'starting', conversation_id: 'conversation-1', step: null },
   ]);
 });
@@ -475,7 +475,7 @@ it('writes a start-up step that changed while its Kit connection was closed once
   const reopened = await until(() => hosted.house.connections[1]);
 
   await until(() => starting(reopened).length > 0);
-  expect(starting(hosted.house.connections[0])).toEqual(['session']);
+  expect(starting(hosted.house.connections[0])).toEqual(['harness_session']);
   expect(starting(reopened)).toEqual([null]);
 });
 
@@ -491,15 +491,15 @@ it('writes the start-up step it is still in on a Kit connection that reopens', a
   const reopened = await until(() => hosted.house.connections[1]);
 
   await until(() => starting(reopened).length > 0);
-  expect(starting(hosted.house.connections[0])).toEqual(['session']);
-  expect(starting(reopened)).toEqual(['session']);
+  expect(starting(hosted.house.connections[0])).toEqual(['harness_session']);
+  expect(starting(reopened)).toEqual(['harness_session']);
   await rm(join(hosted.home, 'hold-new'));
   await hosted.result(lastCall());
   await until(() => starting(reopened).length > 1);
-  expect(starting(reopened)).toEqual(['session', null]);
+  expect(starting(reopened)).toEqual(['harness_session', null]);
 });
 
-it("prepares a new conversation's first message, asking House for the transcript of what it links while its CLI opens the session", async () => {
+it("prepares a new conversation's first message, asking House for the transcript of what it links while its harness opens the session", async () => {
   const hosted = await hostKit();
   const photo = `${ATTACHMENTS}/photo.jpg?key=k_1`;
   await writeFile(join(hosted.home, 'hold-new'), '');
@@ -520,18 +520,18 @@ it("prepares a new conversation's first message, asking House for the transcript
   expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), photo]]);
 });
 
-it("prompts a first message with House's instructions through the CLI it starts itself when its open's start failed", async () => {
+it("prompts a first message with House's instructions through the harness it starts itself when its open's start failed", async () => {
   const hosted = await hostKit();
   await writeFile(join(hosted.home, 'refuse-new'), '');
 
   hosted.call({ kind: 'open' });
   const open = lastCall();
 
-  expect(await hosted.result(open)).toEqual({ refused: "the Agent's CLI did not open a session" });
+  expect(await hosted.result(open)).toEqual({ refused: "the Agent's AI did not open a session" });
   await rm(join(hosted.home, 'refuse-new'));
   hosted.call({ kind: 'message', text: '@say hello', first: true });
   const message = lastCall();
-  expect(await hosted.result(message)).toHaveProperty('provider_session_id');
+  expect(await hosted.result(message)).toHaveProperty('harness_session_id');
   const prompted = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt'));
   expect((prompted.params as { prompt: { text: string }[] }).prompt.map((block) => block.text)).toEqual([
     [...agentInstructions(), '', 'Be useful.'].join('\n'),
@@ -561,7 +561,7 @@ it("writes a running process's facts, its latest commands and options included, 
   expect(
     (facts(reopened)[2]!.options as { id: string; currentValue: string }[]).find((option) => option.id === 'reasoning_effort')!
       .currentValue,
-  ).toBe('from-cli');
+  ).toBe('from-harness');
 });
 
 it('writes the exit of a process a closed Kit connection did not take once the connection reopens', async () => {
@@ -615,7 +615,7 @@ it.each([
   ]);
 });
 
-it('starts no CLI once it stops while House has not answered its close, neither for the message that waited behind the turn it killed, which stays with House for the next Kit process, nor for a conversation whose start was under way', async () => {
+it('starts no harness once it stops while House has not answered its close, neither for the message that waited behind the turn it killed, which stays with House for the next Kit process, nor for a conversation whose start was under way', async () => {
   const hosted = await hostKit();
   hosted.call({ kind: 'message', text: '@wait', first: true });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
@@ -652,11 +652,11 @@ it('keeps the start-up step of the message being started while a later one arriv
 
   hosted.call({ kind: 'message', text: '@say second', first: true });
   await settle();
-  expect(starting()).toEqual(['session']);
+  expect(starting()).toEqual(['harness_session']);
 
   await rm(join(hosted.home, 'hold-new'));
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/end').length === 2);
-  expect(starting()).toEqual(['session', null]);
+  expect(starting()).toEqual(['harness_session', null]);
 });
 
 it('returns the result of a message it prompted before a restart lost its result once House sends it again, and prompts it no second time', async () => {
@@ -673,12 +673,12 @@ it('returns the result of a message it prompted before a restart lost its result
 
   hosted.call({ kind: 'message', input_id: sent, text: '@say once', first: true });
 
-  expect(await hosted.result(sent)).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(sent)).toEqual({ harness_session_id: expect.any(String) });
   await settle();
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt')).toHaveLength(1);
 });
 
-it('prompts no second time a message whose CLI asked a question about it before a restart lost its result', async () => {
+it('prompts no second time a message whose harness asked a question about it before a restart lost its result', async () => {
   const hosted = await hostKit();
   hosted.house.route('POST', '/kit/kit-calls/results/return', () => ({ drop: true }));
   hosted.call({ kind: 'message', text: '@ask', first: true });
@@ -692,12 +692,12 @@ it('prompts no second time a message whose CLI asked a question about it before 
 
   hosted.call({ kind: 'message', input_id: sent, text: '@ask', first: true });
 
-  expect(await hosted.result(sent)).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(sent)).toEqual({ harness_session_id: expect.any(String) });
   await settle();
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt')).toHaveLength(1);
 });
 
-it('prompts again a message House sends again after a restart when its CLI showed nothing of it before the restart', async () => {
+it('prompts again a message House sends again after a restart when its harness showed nothing of it before the restart', async () => {
   const hosted = await hostKit();
   hosted.house.route('POST', '/kit/kit-calls/results/return', () => ({ drop: true }));
   hosted.call({ kind: 'message', text: '@gate never-opened', first: true });
@@ -711,7 +711,7 @@ it('prompts again a message House sends again after a restart when its CLI showe
 
   hosted.call({ kind: 'message', input_id: sent, text: '@say again', first: true });
 
-  expect(await hosted.result(sent)).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(sent)).toEqual({ harness_session_id: expect.any(String) });
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(outcome(ended.body)).toEqual({ text: 'again' });
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt')).toHaveLength(2);
@@ -722,11 +722,11 @@ it.each([
   ['claude-agent-acp', 'a kill', 'Resource not found'],
   ['codex-acp', 'a Kit restart', 'Internal error'],
 ])(
-  'starts the first message of a %s conversation in a new session it names when the CLI wrote nothing of the opened one before %s',
+  'starts the first message of a %s conversation in a new session it names when the harness wrote nothing of the opened one before %s',
   async (kind, ending, refused) => {
     const hosted = await hostKit([{ kind }]);
     hosted.call({ kind: 'open' });
-    const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
+    const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
     if (ending === 'a kill') {
       hosted.call({ kind: 'kill' });
       await hosted.result(lastCall());
@@ -734,24 +734,24 @@ it.each([
       await hosted.restart();
     }
 
-    hosted.call({ kind: 'message', provider_session_id: stored, text: '@say started', first: true });
+    hosted.call({ kind: 'message', harness_session_id: stored, text: '@say started', first: true });
 
-    const { provider_session_id: opened } = (await hosted.result(lastCall())) as { provider_session_id: string };
+    const { harness_session_id: opened } = (await hosted.result(lastCall())) as { harness_session_id: string };
     expect(opened).not.toBe(stored);
     const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
     expect(outcome(ended.body)).toEqual({ text: 'started' });
     expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt')!.params).toMatchObject({ sessionId: opened });
-    expect(hosted.kit.stderr()).toContain(`opens a new session: the Agent's CLI could not resume this conversation: ${refused}`);
+    expect(hosted.kit.stderr()).toContain(`opens a new session: the Agent's AI could not resume this conversation: ${refused}`);
   },
 );
 
 it('resumes the session Grok Build wrote when the conversation opened for its first message after a Kit restart', async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }]);
   hosted.call({ kind: 'open' });
-  const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
 
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say resumed', first: true });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say resumed', first: true });
 
   expect(await hosted.result(lastCall())).toEqual({});
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
@@ -764,60 +764,60 @@ it('resumes the session Grok Build wrote when the conversation opened for its fi
 it('names the new session in the result of every first message House sent before it learned of it', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open' });
-  const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
 
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say one', first: true });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say one', first: true });
   const one = lastCall();
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say two', first: true });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say two', first: true });
 
-  const opened = ((await hosted.result(one)) as { provider_session_id: string }).provider_session_id;
+  const opened = ((await hosted.result(one)) as { harness_session_id: string }).harness_session_id;
   expect(opened).not.toBe(stored);
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: opened });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: opened });
 });
 
-it('refuses a first message whose session this Kit already prompted when the CLI cannot resume it, and opens no other session', async () => {
+it('refuses a first message whose session this Kit already prompted when the harness cannot resume it, and opens no other session', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open' });
-  const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say one', first: true });
+  const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say one', first: true });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   hosted.call({ kind: 'kill' });
   await hosted.result(lastCall());
   await writeFile(join(hosted.home, 'refuse-resume'), '');
 
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say two', first: true });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say two', first: true });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI could not resume this conversation", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this conversation", resume_refused: true });
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
 });
 
-it('refuses a first message whose resume the CLI refuses for another reason than not holding the session, and opens no other session', async () => {
+it('refuses a first message whose resume the harness refuses for another reason than not holding the session, and opens no other session', async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
   hosted.call({ kind: 'open' });
-  const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
   await writeFile(join(hosted.home, 'refuse-resume'), '');
 
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say lost', first: true });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say lost', first: true });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI could not resume this conversation", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this conversation", resume_refused: true });
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
 });
 
-it('refuses a later message of a Claude Code conversation whose session the CLI cannot resume, and opens no other session', async () => {
+it('refuses a later message of a Claude Code conversation whose session the harness cannot resume, and opens no other session', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open' });
-  const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
 
-  hosted.call({ kind: 'message', provider_session_id: stored, text: '@say lost', first: false });
+  hosted.call({ kind: 'message', harness_session_id: stored, text: '@say lost', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI could not resume this conversation", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this conversation", resume_refused: true });
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
 });
 
-it("refuses a conversation whose CLI does not install in the Kit's words, never the installer's, and logs the installer's cause", async () => {
+it("refuses a conversation whose harness does not install in the Kit's words, never the installer's, and logs the installer's cause", async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     prepare: async (home) => {
       await rm(join(userBin(home), 'claude'));
@@ -828,7 +828,7 @@ it("refuses a conversation whose CLI does not install in the Kit's words, never 
 
   hosted.call({ kind: 'open' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI is not ready on this computer" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI is not ready on this computer" });
   expect(hosted.kit.stderr()).toContain('claude-agent-acp did not install: Claude installer private diagnostic\nChecksum verification failed');
 });
 
@@ -1090,7 +1090,7 @@ it('steers an at-once message into a turn whose question waits, and the question
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
 });
 
-it('interrupts the turn of a CLI that takes no message during a turn for at-once messages, which run in the order they arrived as the next turns before the message that waited', async () => {
+it('interrupts the turn of a harness that takes no message during a turn for at-once messages, which run in the order they arrived as the next turns before the message that waited', async () => {
   const hosted = await opened('grok-build');
   hosted.call({ kind: 'message', text: '@wait 1500', first: false });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
@@ -1169,7 +1169,7 @@ it('settles each of two at-once messages Codex answers by starting a turn whose 
   await release();
 });
 
-it("refuses an at-once message in the Kit's words when the CLI refuses to take it into its running turn, which goes on", async () => {
+it("refuses an at-once message in the Kit's words when the harness refuses to take it into its running turn, which goes on", async () => {
   const hosted = await opened();
   const release = gated(hosted, 'first');
   hosted.call({ kind: 'message', text: '@gate first\n@say first', first: false });
@@ -1178,8 +1178,8 @@ it("refuses an at-once message in the Kit's words when the CLI refuses to take i
 
   hosted.call({ kind: 'message', text: '@say steered', first: false, at_once: true });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI did not take the message into its running turn" });
-  expect(hosted.kit.stderr()).toMatch(/did not start: the Agent's CLI did not take the message into its running turn: the steer was refused/);
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI did not take the message into its running turn" });
+  expect(hosted.kit.stderr()).toMatch(/did not start: the Agent's AI did not take the message into its running turn: the steer was refused/);
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'first' }]);
   expect(await prompts(hosted)).toEqual(['@gate first\n@say first']);
@@ -1267,7 +1267,7 @@ it('answers a steer naming a message its queue no longer holds, one started or o
   expect(log.filter((entry) => entry.method === '_session/steering' || entry.method === 'session/cancel')).toEqual([]);
 });
 
-it('interrupts the turn of a CLI that takes no message during a turn for steered messages, which run in the order they were steered as the next turns before the message that waited', async () => {
+it('interrupts the turn of a harness that takes no message during a turn for steered messages, which run in the order they were steered as the next turns before the message that waited', async () => {
   const hosted = await opened('grok-build');
   hosted.call({ kind: 'message', text: '@wait 1500', first: false });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
@@ -1328,7 +1328,7 @@ function claudeResult(fields: Record<string, unknown>): string {
   return emit('_claude/sdkMessage', { message });
 }
 
-it('ends a recorded Claude Code turn at its result while the sub-agent it started runs on in the background, sends a message that arrives then at once, and shows the follow-up as a turn the CLI started', async () => {
+it('ends a recorded Claude Code turn at its result while the sub-agent it started runs on in the background, sends a message that arrives then at once, and shows the follow-up as a turn the harness started', async () => {
   const hosted = await opened('claude-agent-acp');
   const release = gated(hosted, 'held');
   hosted.call({ kind: 'message', text: HOLDING, first: false });
@@ -1451,7 +1451,7 @@ it('ends a Claude Code turn whose sub-agent runs on refused at its result, and a
 
 it.each([
   ['whose result came after a message was steered into it', true, [claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn' })]],
-  ['for the result of a cycle the CLI started itself', false, [claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn', origin: { kind: 'task-notification' } })]],
+  ['for the result of a cycle the harness started itself', false, [claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn', origin: { kind: 'task-notification' } })]],
 ])('keeps a Claude Code turn whose sub-agent runs on open until its answer %s', async (_how, steering, result) => {
   const hosted = await opened('claude-agent-acp');
   const release = gated(hosted, 'held');
@@ -1470,7 +1470,7 @@ it.each([
   expect(await ends(hosted, 1)).toHaveLength(1);
 });
 
-it('ends a Claude Code turn whose sub-agent runs on at the result of a cycle the CLI started itself that took its prompt in', async () => {
+it('ends a Claude Code turn whose sub-agent runs on at the result of a cycle the harness started itself that took its prompt in', async () => {
   const hosted = await opened('claude-agent-acp');
   onTestFinished(gated(hosted, 'held'));
   const folded = claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn', origin: { kind: 'task-notification' }, user_message_uuids: ['prompt-folded'] });
@@ -1536,16 +1536,16 @@ it.each(['codex-acp', 'claude-agent-acp'])('cancels a turn %s reported ended bef
 it('ends the running process, every process still descending from it and its bridge for an open, opens a new session in a new process, answers its id and resumes only that session after', async () => {
   const hosted = await hostKit();
   hosted.call({ kind: 'open' });
-  const { provider_session_id: old } = (await hosted.result(lastCall())) as { provider_session_id: string };
-  hosted.call({ kind: 'message', provider_session_id: old, text: '@background\n@say before', first: true });
+  const { harness_session_id: old } = (await hosted.result(lastCall())) as { harness_session_id: string };
+  hosted.call({ kind: 'message', harness_session_id: old, text: '@background\n@say before', first: true });
   await ends(hosted, 1);
   const [before] = await sessionsOpened(hosted);
   const job = await until(async () => (await hosted.adapterLog()).find((entry) => entry.background));
   expect(alive(job.background as number)).toBe(true);
 
-  hosted.call({ kind: 'open', provider_session_id: old });
+  hosted.call({ kind: 'open', harness_session_id: old });
 
-  const { provider_session_id: fresh } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: fresh } = (await hosted.result(lastCall())) as { harness_session_id: string };
   const sessions = await sessionsOpened(hosted);
   expect(sessions.map((entry) => entry.sessionId)).toEqual([old, fresh]);
   expect(fresh).not.toBe(old);
@@ -1553,9 +1553,9 @@ it('ends the running process, every process still descending from it and its bri
   await until(() => !alive(job.background as number));
   expect(alive(sessions[1]!.pid as number)).toBe(true);
   expect(processes(hosted)).toEqual([true, false, true]);
-  hosted.call({ kind: 'message', provider_session_id: old, text: '@say after\n@exit 3', first: false });
+  hosted.call({ kind: 'message', harness_session_id: old, text: '@say after\n@exit 3', first: false });
   await ends(hosted, 2);
-  hosted.call({ kind: 'message', provider_session_id: old, text: '@say again', first: false });
+  hosted.call({ kind: 'message', harness_session_id: old, text: '@say again', first: false });
   expect(await ends(hosted, 3)).toEqual([{ text: 'before' }, { failed: 'exited' }, { text: 'again' }]);
   const log = await hosted.adapterLog();
   expect(log.filter((entry) => entry.method === 'session/prompt').map((entry) => (entry.params as { sessionId: string }).sessionId)).toEqual([
@@ -1566,7 +1566,7 @@ it('ends the running process, every process still descending from it and its bri
   expect(log.filter((entry) => entry.method === 'session/resume').map((entry) => (entry.params as { sessionId: string }).sessionId)).toEqual([fresh]);
 });
 
-it('resumes the provider session for a message that waited while the process crashed and sends it as the next turn', async () => {
+it('resumes the harness session for a message that waited while the process crashed and sends it as the next turn', async () => {
   const hosted = await opened();
   const session = ((await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!.sessionId) as string;
   const release = gated(hosted, 'crash');
@@ -1621,7 +1621,7 @@ it("does not return a result for a waiting message, so a restarted Kit process r
     message_id: 'message-again',
     conversation_id: 'conversation-1',
     agent_id: 'agent-1',
-    provider_session_id: session,
+    harness_session_id: session,
     text: '@say again',
     first: false,
   });
@@ -1656,16 +1656,16 @@ it('ends a turn failed as exited when its process exits during it, with the part
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(saved(ended)).toEqual({ parts: [{ type: 'text', text: 'partial' }], failed: 'exited' });
-  expect(hosted.kit.stderr()).toMatch(/^kit: conversation conversation-1 turn \S+ failed: the CLI exited with 3/m);
+  expect(hosted.kit.stderr()).toMatch(/^kit: conversation conversation-1 turn \S+ failed: the harness exited with 3/m);
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 });
 
 const FAST_HOLDS = fileURLToPath(new URL('./fast-holds.ts', import.meta.url));
 
-// The CLI says nothing for three seconds, ten times the third of a second fast-holds gives every wait longer than a minute, so a Kit that ended a quiet CLI on any long wait would have ended it.
+// The harness says nothing for three seconds, ten times the third of a second fast-holds gives every wait longer than a minute, so a Kit that ended a quiet harness on any long wait would have ended it.
 const QUIET_MS = 3_000;
 
-it.each(KINDS)('keeps a turn whose %s sends nothing past every long wait the Kit holds, until the CLI ends it', async (kind) => {
+it.each(KINDS)('keeps a turn whose %s sends nothing past every long wait the Kit holds, until the harness ends it', async (kind) => {
   const hosted = await hostKit([{ kind }], { environment: { NODE_OPTIONS: `--import=${FAST_HOLDS}` } });
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
@@ -1675,7 +1675,7 @@ it.each(KINDS)('keeps a turn whose %s sends nothing past every long wait the Kit
   expect(await ends(hosted, 1)).toEqual([{ text: 'done' }]);
 });
 
-it('opens a session its CLI answers only after saying nothing past every long wait the Kit holds', async () => {
+it('opens a session its harness answers only after saying nothing past every long wait the Kit holds', async () => {
   const hosted = await hostKit([{}], { environment: { NODE_OPTIONS: `--import=${FAST_HOLDS}` } });
   await writeFile(join(hosted.home, 'hold-new'), '');
   hosted.call({ kind: 'open' });
@@ -1684,7 +1684,7 @@ it('opens a session its CLI answers only after saying nothing past every long wa
   await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
   await rm(join(hosted.home, 'hold-new'));
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
 });
 
 it.each(['codex-acp', 'claude-agent-acp'])(
@@ -1697,7 +1697,7 @@ it.each(['codex-acp', 'claude-agent-acp'])(
 
     expect(await ends(hosted, 1)).toEqual([{ failed: 'error' }]);
     await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
-    hosted.call({ kind: 'message', text: '@say back', first: false, provider_session_id: session });
+    hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: session });
     expect(await ends(hosted, 2)).toEqual([{ failed: 'error' }, { text: 'back' }]);
     const log = await hosted.adapterLog();
     expect(log.find((entry) => entry.method === 'session/resume')!.params).toMatchObject({ sessionId: session });
@@ -1705,7 +1705,7 @@ it.each(['codex-acp', 'claude-agent-acp'])(
   },
 );
 
-it('sends a message that waited on a prompt the CLI failed to a fresh process that resumes the session', async () => {
+it('sends a message that waited on a prompt the harness failed to a fresh process that resumes the session', async () => {
   const hosted = await opened();
   const release = gated(hosted, 'failing');
   hosted.call({ kind: 'message', text: '@gate failing\n@fail provider request failed', first: false });
@@ -1723,7 +1723,7 @@ it('sends a message that waited on a prompt the CLI failed to a fresh process th
 it.each(KINDS)('ends a turn failed as an error when %s fails the prompt after it ends the turn, its answer only in the Kit log', async (kind) => {
   const hosted = await opened(kind);
 
-  // The prompt fails a tenth of a second after the CLI ends its turn, so the failure arrives after the end.
+  // The prompt fails a tenth of a second after the harness ends its turn, so the failure arrives after the end.
   hosted.call({ kind: 'message', text: '@say partial\n@ended\n@hold 100\n@fail provider request failed', first: true });
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
@@ -1734,7 +1734,7 @@ it.each(KINDS)('ends a turn failed as an error when %s fails the prompt after it
   ]);
 });
 
-it("ends a turn failed as a limit when Claude answers its prompt with an exhausted limit, keeps the CLI's words as an error notice and keeps the process", async () => {
+it("ends a turn failed as a limit when Claude answers its prompt with an exhausted limit, keeps the harness's words as an error notice and keeps the process", async () => {
   const hosted = await opened('claude-agent-acp');
   const limit = "You've hit your weekly limit · resets 11am (UTC)";
 
@@ -1785,10 +1785,10 @@ it('ends a turn when Claude answers its prompt without an end notice, as it does
   expect(await ends(hosted, 1)).toEqual([{ text: 'local output' }]);
 });
 
-it.each(KINDS)('reports a turn the CLI starts by itself like any other, its start naming no message where the prompted one names its own, and ends it when %s ends it', async (kind) => {
+it.each(KINDS)('reports a turn the harness starts by itself like any other, its start naming no message where the prompted one names its own, and ends it when %s ends it', async (kind) => {
   const hosted = await opened(kind);
 
-  // The CLI starts its own turn half a second after the prompted one ends, so the two stay apart.
+  // The harness starts its own turn half a second after the prompted one ends, so the two stay apart.
   hosted.call({ kind: 'message', text: '@later 500 by itself', first: true });
   const prompted = lastMessage();
 
@@ -1829,7 +1829,7 @@ it("returns a message's Result only once House has answered the start of the tur
 it.each(KINDS)('reports a turn %s starts by itself when it starts it, before it writes any text', async (kind) => {
   const hosted = await opened(kind);
 
-  // The CLI starts its own turn half a second after the prompted one ends, so the two stay apart.
+  // The harness starts its own turn half a second after the prompted one ends, so the two stay apart.
   hosted.call({ kind: 'message', text: '@later 500', first: true });
 
   expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: '' }]);
@@ -1974,7 +1974,7 @@ it.each([false, true])('reports a working run at most once a period, watched %s,
   expect(order.filter((event) => event === 'report')).toHaveLength(arrivals.length);
 });
 
-it('reports a run only when its CLI did something, so a run that stopped is reported no more', async () => {
+it('reports a run only when its harness did something, so a run that stopped is reported no more', async () => {
   const hosted = await hostKit([{}], fastReports());
   hosted.starts.push({ run: true });
 

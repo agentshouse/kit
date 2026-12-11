@@ -74,7 +74,7 @@ async function reads(log: string): Promise<number> {
   return (await readFile(log, 'utf8').catch(() => '')).split('\n').filter((line) => line !== '').length;
 }
 
-it('reports the process idle once its turn ends while what it started runs that its CLI tracks as no unfinished work, reading no process for it: an MCP server it started with its session, a language server it started in the turn and a server the agent left running', async () => {
+it('reports the process idle once its turn ends while what it started runs that its harness tracks as no unfinished work, reading no process for it: an MCP server it started with its session, a language server it started in the turn and a server the agent left running', async () => {
   const log = join(await temporaryDirectory(), 'process-reads');
   const hosted = await opened({
     environment: { KIT_PROCESS_READS: log },
@@ -130,7 +130,7 @@ it('reports background work while its evidence is uncertain, a schedule file the
 it.each([
   ['by its name', `house agent run '{"refs":["019a0000-0000-7000-8000-000000000a17"]}'`],
   ['by a path', '/usr/local/bin/house agent run -'],
-])('reports waiting on Runs while all its background work is background commands its CLI reports running house agent run %s, and background work once anything else runs beside them', async (_form, command) => {
+])('reports waiting on Runs while all its background work is background commands its harness reports running house agent run %s, and background work once anything else runs beside them', async (_form, command) => {
   const hosted = await opened();
   const idles = hosted.idles.length;
 
@@ -172,7 +172,7 @@ it("reports each running process's activity again on a Kit connection that reope
   expect(activities(reopened)).toEqual([IDLE]);
 });
 
-it('tells a reopened Kit connection the activity a closed one did not take, after the background work its CLI keeps ended', async () => {
+it('tells a reopened Kit connection the activity a closed one did not take, after the background work its harness keeps ended', async () => {
   const hosted = await opened();
   await mkdir(join(hosted.workingDirectory, '.claude'));
   const tasks = join(hosted.workingDirectory, '.claude', 'scheduled_tasks.json');

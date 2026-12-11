@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { Agents } from './agents.ts';
 import type { House } from './api.ts';
-import { CLIS, cliEnvironment } from './clis.ts';
+import { HARNESSES, harnessEnvironment } from './harnesses.ts';
 import type { Calls, Carried } from './calls.ts';
 import { killTree } from './kill.ts';
 import { holdSecretInput } from './secret-input.ts';
@@ -69,44 +69,44 @@ export class SignIns {
     const timer = setTimeout(() => ending.abort(), call.ends_in * 1000);
     const ended = await Promise.race([this.signedIn(call, ending.signal), endOf(ending.signal)]);
     clearTimeout(timer);
-    if (ended) process.stderr.write(`kit: the ${call.cli} sign-in reached the end House set for it\n`);
+    if (ended) process.stderr.write(`kit: the ${call.harness} sign-in reached the end House set for it\n`);
     return { result: {} };
   }
 
   private async signedIn(call: SignInCall, signal: AbortSignal): Promise<false> {
     await (call.api_key === true ? this.keyed(call, signal) : this.login(call, signal));
-    if (!signal.aborted) await this.agents.recheck(call.cli, signal);
+    if (!signal.aborted) await this.agents.recheck(call.harness, signal);
     return false;
   }
 
   private async keyed(call: SignInCall, signal: AbortSignal): Promise<void> {
-    const { name, key } = CLIS[call.cli]!;
+    const { name, key } = HARNESSES[call.harness]!;
     let secret = '';
     try {
-      const cli = await this.agents.located(call.cli, signal);
+      const harness = await this.agents.located(call.harness, signal);
       const given = await holdSecretInput(this.house, call.input_id, keySteps(name), () => !signal.aborted);
       if (given === null || signal.aborted) return;
       secret = given.key!.trim();
-      await key.write(secret, endpointOf(given.endpoint!), cli, signal);
+      await key.write(secret, endpointOf(given.endpoint!), harness, signal);
     } catch (error) {
       const cause = secret === '' ? causeOf(error) : causeOf(error).replaceAll(secret, 'the key');
-      if (!signal.aborted) process.stderr.write(`kit: the ${call.cli} sign-in failed: ${cause}\n`);
+      if (!signal.aborted) process.stderr.write(`kit: the ${call.harness} sign-in failed: ${cause}\n`);
     }
   }
 
   private async login(call: SignInCall, signal: AbortSignal): Promise<void> {
-    let cli: string;
+    let harness: string;
     let env: NodeJS.ProcessEnv;
     try {
-      cli = await this.agents.located(call.cli, signal);
-      env = await cliEnvironment(call.cli);
+      harness = await this.agents.located(call.harness, signal);
+      env = await harnessEnvironment(call.harness);
     } catch (error) {
-      if (!signal.aborted) process.stderr.write(`kit: the ${call.cli} sign-in failed: ${causeOf(error)}\n`);
+      if (!signal.aborted) process.stderr.write(`kit: the ${call.harness} sign-in failed: ${causeOf(error)}\n`);
       return;
     }
     if (signal.aborted) return;
-    const login = CLIS[call.cli]!.login;
-    const child = spawn(cli, login.args, {
+    const login = HARNESSES[call.harness]!.login;
+    const child = spawn(harness, login.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
       env,
@@ -148,6 +148,6 @@ export class SignIns {
       );
     });
     signal.removeEventListener('abort', stop);
-    if (failed !== null && !signal.aborted) process.stderr.write(`kit: the ${call.cli} sign-in failed: ${failed}\n`);
+    if (failed !== null && !signal.aborted) process.stderr.write(`kit: the ${call.harness} sign-in failed: ${failed}\n`);
   }
 }

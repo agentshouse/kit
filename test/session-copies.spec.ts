@@ -42,10 +42,10 @@ interface Output {
   additionalContext?: string;
 }
 
-type Cli = 'claude' | 'codex' | 'grok';
+type Harness = 'claude' | 'codex' | 'grok';
 
 interface Event {
-  cli?: Cli;
+  harness?: Harness;
   session?: string;
   cwd?: string;
   mode?: string;
@@ -59,10 +59,10 @@ async function staged(hosting: Hosting = {}): Promise<Staged> {
   const rooms = serveRooms(hosted);
   const takes: Received[] = [];
   const names = new Map<string, string>();
-  hosted.house.route('POST', '/kit/local-copies/session-names/take', (request) => {
+  hosted.house.route('POST', '/kit/local-copies/harness-session-names/take', (request) => {
     takes.push(request);
-    const { cli, operation_id: operation } = request.body as { cli: string; operation_id: string };
-    if (!names.has(operation)) names.set(operation, `${cli}-${names.size + 4}`);
+    const { harness, operation_id: operation } = request.body as { harness: string; operation_id: string };
+    if (!names.has(operation)) names.set(operation, `${harness}-${names.size + 4}`);
     return { body: { name: names.get(operation) } };
   });
   const notes = rooms.room('notebook');
@@ -82,38 +82,38 @@ async function commandOf(hosted: Hosted): Promise<string> {
   return settings.hooks.PreToolUse[0]!.hooks[0]!.command;
 }
 
-function sent(cli: Cli, session: string, cwd: string, mode: string, tool: string, input: Record<string, unknown>, transcript: string): Record<string, unknown> {
-  if (cli === 'codex') {
+function sent(harness: Harness, session: string, cwd: string, mode: string, tool: string, input: Record<string, unknown>, transcript: string): Record<string, unknown> {
+  if (harness === 'codex') {
     return { session_id: session, turn_id: randomUUID(), transcript_path: transcript, cwd, hook_event_name: 'PreToolUse', model: 'gpt-5.5', permission_mode: mode, tool_name: tool, tool_input: input, tool_use_id: 'call_1' };
   }
-  if (cli === 'grok') {
+  if (harness === 'grok') {
     const shared = { cwd, hook_event_name: 'PreToolUse', session_id: session, transcript_path: transcript, permission_mode: mode, tool_name: tool, tool_input: input, tool_use_id: 'call_1' };
     return { hookEventName: 'pre_tool_use', sessionId: session, workspaceRoot: cwd, timestamp: '2026-11-29T00:00:00Z', transcriptPath: transcript, permissionMode: mode, toolName: tool, toolUseId: 'call_1', toolInput: input, toolInputTruncated: false, ...shared };
   }
   return { session_id: session, transcript_path: transcript, cwd, prompt_id: randomUUID(), permission_mode: mode, effort: { level: 'high' }, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 'toolu_01' };
 }
 
-function handed(cli: Cli, session: string, cwd: string, project: string): Record<string, string> {
-  if (cli === 'codex') return {};
-  if (cli === 'grok') return { GROK_HOOK_EVENT: 'pre_tool_use', GROK_SESSION_ID: session, GROK_WORKSPACE_ROOT: cwd, CLAUDE_PROJECT_DIR: cwd };
+function handed(harness: Harness, session: string, cwd: string, project: string): Record<string, string> {
+  if (harness === 'codex') return {};
+  if (harness === 'grok') return { GROK_HOOK_EVENT: 'pre_tool_use', GROK_SESSION_ID: session, GROK_WORKSPACE_ROOT: cwd, CLAUDE_PROJECT_DIR: cwd };
   return { CLAUDE_PROJECT_DIR: project };
 }
 
 async function hooked(staged: Staged, tool: string, input: Record<string, unknown>, event: Event = {}): Promise<Output | null> {
   const { hosted } = staged;
   const command = await commandOf(hosted);
-  const cli = event.cli ?? 'claude';
+  const harness = event.harness ?? 'claude';
   const session = event.session ?? staged.session;
   const cwd = event.cwd ?? accountOf(hosted.home);
   const child = spawn('/bin/sh', ['-c', command], {
-    env: { PATH: process.env.PATH, HOME: accountOf(hosted.home), ...handed(cli, session, cwd, event.project ?? cwd), ...event.environment },
+    env: { PATH: process.env.PATH, HOME: accountOf(hosted.home), ...handed(harness, session, cwd, event.project ?? cwd), ...event.environment },
   });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
-  const transcript = join(accountOf(hosted.home), `.${cli}`, 'sessions', 'transcript.jsonl');
-  child.stdin.end(JSON.stringify({ ...sent(cli, session, cwd, event.mode ?? 'bypassPermissions', tool, input, transcript), ...event.fields }));
+  const transcript = join(accountOf(hosted.home), `.${harness}`, 'sessions', 'transcript.jsonl');
+  child.stdin.end(JSON.stringify({ ...sent(harness, session, cwd, event.mode ?? 'bypassPermissions', tool, input, transcript), ...event.fields }));
   const status = await new Promise((resolve) => child.on('close', resolve));
   expect({ status, stderr }).toEqual({ status: 0, stderr: '' });
   return stdout === '' ? null : (JSON.parse(stdout) as { hookSpecificOutput: Output }).hookSpecificOutput;
@@ -182,8 +182,8 @@ function notSaved(...files: [string, string][]): string {
 async function opened(stage: Staged, room: Room | null, name: string): Promise<{ bridge: string; copy: string; event: Event }> {
   const { hosted } = stage;
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: room?.ref ?? null, name });
-  const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
-  if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
+  const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
+  if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
   const started = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'initialize'));
   const bridge = (started.env as Record<string, string>).HOUSE_BRIDGE!;
   const copy = room === null ? hosted.workingDirectory : join(hosted.workspace, 'copies', name, room.handle);
@@ -240,7 +240,7 @@ it("sends a file tool's path into the session's own copy, made at its first call
     updatedInput: { file_path: join(copyOf(stage, design), 'brief.md') },
     additionalContext: notice(design, copyOf(stage, design)),
   });
-  expect(takes.map((take) => (take.body as { cli: string }).cli)).toEqual(['claude']);
+  expect(takes.map((take) => (take.body as { harness: string }).harness)).toEqual(['claude']);
   expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('Plant beans\n');
 });
 
@@ -264,7 +264,7 @@ it.each([
   ['Grok', 'grok', (path: string) => ['read_file', { target_file: path }] as const],
 ] as const)(
   "tells a person's own %s session House's lines, ending with the where-work-goes page, once, at its first call into a Room's folder before the copy's notice, and none at its next call, its first call into another Room, a call after a Kit restart or a call of a session House started",
-  async (_name, cli, reading) => {
+  async (_name, harness, reading) => {
     const stage = await staged();
     const { hosted, rooms, notes, design } = stage;
     const shed = rooms.room('shed');
@@ -272,7 +272,7 @@ it.each([
     await rooms.download([notes, design, shed]);
     const told = async (path: string, event: Event = {}) => {
       const [tool, input] = reading(path);
-      return (await hooked(stage, tool, input, { cli, ...event }))?.additionalContext;
+      return (await hooked(stage, tool, input, { harness, ...event }))?.additionalContext;
     };
     const page = GUIDE.find(({ path }) => path === 'where-work-goes')!.text.trimEnd();
 
@@ -282,13 +282,13 @@ it.each([
     expect(await told(join(design.repository, 'brief.md'), started)).toBe(notice(design, join(hosted.workspace, 'copies', 'Plan', design.handle)));
 
     expect(HOUSE.endsWith(`\n${page}`)).toBe(true);
-    expect(await told(join(notes.repository, 'plan.md'))).toBe(`${HOUSE}\n\n${notice(notes, copyOf(stage, notes, `${cli}-4`))}`);
+    expect(await told(join(notes.repository, 'plan.md'))).toBe(`${HOUSE}\n\n${notice(notes, copyOf(stage, notes, `${harness}-4`))}`);
     expect(await told(join(notes.repository, 'beds', 'north.md'))).toBeUndefined();
-    expect(await told(join(design.repository, 'brief.md'))).toBe(notice(design, copyOf(stage, design, `${cli}-4`)));
+    expect(await told(join(design.repository, 'brief.md'))).toBe(notice(design, copyOf(stage, design, `${harness}-4`)));
 
     await hosted.restart();
 
-    expect(await told(join(shed.repository, 'tools.md'))).toBe(notice(shed, copyOf(stage, shed, `${cli}-4`)));
+    expect(await told(join(shed.repository, 'tools.md'))).toBe(notice(shed, copyOf(stage, shed, `${harness}-4`)));
     expect(await told(join(notes.repository, 'plan.md'))).toBeUndefined();
   },
 );
@@ -522,15 +522,15 @@ it('lets through a call that touches no Room, one into a Room below the Keep lev
   expect(inside.split('\n')[1]).toBe(`git -C ${notes.repository}/code status && cat plan.md`);
 });
 
-it('lets through a call whose House bridge does not answer, and an event no supported CLI sends before a tool runs', async () => {
+it('lets through a call whose House bridge does not answer, and an event no supported harness sends before a tool runs', async () => {
   const stage = await staged();
   const { hosted, notes, takes } = stage;
   const read = { file_path: join(notes.repository, 'plan.md') };
 
   expect(await hooked(stage, 'Read', read, { environment: { HOUSE_BRIDGE: join(hosted.home, 'bridge.sock') } })).toBeNull();
-  expect(await hooked(stage, 'Bash', { command: `cat ${read.file_path}` }, { cli: 'codex', environment: { HOUSE_BRIDGE: join(hosted.home, 'bridge.sock') } })).toBeNull();
-  expect(await hooked(stage, 'read_file', { target_file: read.file_path }, { cli: 'grok', fields: { hookEventName: 'post_tool_use', hook_event_name: 'PostToolUse' } })).toBeNull();
-  expect(await hooked(stage, 'Bash', { command: `cat ${read.file_path}` }, { cli: 'codex', fields: { hook_event_name: 'PermissionRequest' } })).toBeNull();
+  expect(await hooked(stage, 'Bash', { command: `cat ${read.file_path}` }, { harness: 'codex', environment: { HOUSE_BRIDGE: join(hosted.home, 'bridge.sock') } })).toBeNull();
+  expect(await hooked(stage, 'read_file', { target_file: read.file_path }, { harness: 'grok', fields: { hookEventName: 'post_tool_use', hook_event_name: 'PostToolUse' } })).toBeNull();
+  expect(await hooked(stage, 'Bash', { command: `cat ${read.file_path}` }, { harness: 'codex', fields: { hook_event_name: 'PermissionRequest' } })).toBeNull();
   expect(takes).toEqual([]);
 });
 
@@ -542,7 +542,7 @@ it("sends each file a Codex patch names into the session's own copy, named codex
   const stage = await staged();
   const { hosted, notes, design, takes } = stage;
   const [copy, other] = [copyOf(stage, notes, 'codex-4'), copyOf(stage, design, 'codex-4')];
-  const codex: Event = { cli: 'codex', cwd: notes.repository };
+  const codex: Event = { harness: 'codex', cwd: notes.repository };
   const patch = (peas: string, plan: string, moved: string, north: string, brief: string) =>
     patched(
       `*** Add File: ${peas}`,
@@ -569,7 +569,7 @@ it("sends each file a Codex patch names into the session's own copy, named codex
   });
   expect(await readFile(join(copy, 'beds', 'north.md'), 'utf8')).toBe('Beans\n');
   expect(await readFile(join(other, 'brief.md'), 'utf8')).toBe('Brief\n');
-  expect(takes.map((take) => (take.body as { cli: string }).cli)).toEqual(['codex']);
+  expect(takes.map((take) => (take.body as { harness: string }).harness)).toEqual(['codex']);
 
   const again = patched('*** Update File: plan.md\r', '@@', '-Plant beans', '+Plant corn');
   expect(await hooked(stage, 'apply_patch', { command: again }, codex)).toEqual({
@@ -586,12 +586,12 @@ it.each([
   ['Grok', 'grok', 'run_terminal_command', { description: 'a step' }, {}],
 ] as const)(
   "runs a %s shell command whose working folder is in a Room's folder in the matching folder of the copy, points into it each word naming a Room's folder, and leaves a heredoc's body, a quoted message and a sed expression as written",
-  async (_name, cli, tool, described, allowed) => {
+  async (_name, harness, tool, described, allowed) => {
     const stage = await staged();
     const { hosted, notes } = stage;
     const account = accountOf(hosted.home);
-    const [room, copy] = [notes.repository, copyOf(stage, notes, `${cli}-4`)];
-    const at = (command: string, cwd = account) => hooked(stage, tool, { command, ...described }, { cli, cwd });
+    const [room, copy] = [notes.repository, copyOf(stage, notes, `${harness}-4`)];
+    const at = (command: string, cwd = account) => hooked(stage, tool, { command, ...described }, { harness, cwd });
     const rewritten = async (command: string, cwd = account) => ((await at(command, cwd))?.updatedInput?.command as string | undefined) ?? command;
 
     const first = await at('echo Peas > peas.md', join(room, 'beds'));
@@ -622,7 +622,7 @@ it("sends the path of each of Grok's file tools into the session's own copy, nam
   const stage = await staged();
   const { hosted, notes, design, takes } = stage;
   const [room, copy, other] = [notes.repository, copyOf(stage, notes, 'grok-4'), copyOf(stage, design, 'grok-4')];
-  const grok = (cwd = room): Event => ({ cli: 'grok', cwd });
+  const grok = (cwd = room): Event => ({ harness: 'grok', cwd });
 
   expect(await hooked(stage, 'read_file', { target_file: 'plan.md', offset: 1, limit: 5 }, grok())).toEqual({
     hookEventName: 'PreToolUse',
@@ -642,7 +642,7 @@ it("sends the path of each of Grok's file tools into the session's own copy, nam
   expect(await readFile(join(other, 'brief.md'), 'utf8')).toBe('Brief\n');
   expect(await hooked(stage, 'todo_write', { merge: false, todos: [{ id: '1', content: `read ${room}/plan.md`, status: 'pending' }] }, grok())).toBeNull();
   expect(await hooked(stage, 'read_file', { target_file: join(hosted.workingDirectory, 'a.md') }, grok(hosted.workingDirectory))).toBeNull();
-  expect(takes.map((take) => (take.body as { cli: string }).cli)).toEqual(['grok']);
+  expect(takes.map((take) => (take.body as { harness: string }).harness)).toEqual(['grok']);
 });
 
 it.each([
@@ -650,14 +650,14 @@ it.each([
   ['Grok', 'grok', 'run_terminal_command', {}],
 ] as const)(
   "lets a %s call through that touches no Room or one below the Keep level, and while the Kit holds no connection one into a Room the session has no copy of, while one into a Room it has a copy of goes there",
-  async (_name, cli, tool, allowed) => {
+  async (_name, harness, tool, allowed) => {
     const stage = await staged();
     const { hosted, rooms, notes, design, takes } = stage;
     const open = rooms.room('library');
     rooms.open = [open];
     await rooms.download([notes, design]);
-    const call = (command: string, cwd: string) => hooked(stage, tool, { command }, { cli, cwd });
-    const copy = copyOf(stage, notes, `${cli}-4`);
+    const call = (command: string, cwd: string) => hooked(stage, tool, { command }, { harness, cwd });
+    const copy = copyOf(stage, notes, `${harness}-4`);
 
     expect(await call('ls', hosted.workingDirectory)).toBeNull();
     expect(await call('cat AGENTS.md', open.repository)).toBeNull();
@@ -666,8 +666,8 @@ it.each([
 
     const release = await disconnected(stage);
     expect(await call('cat brief.md', design.repository)).toBeNull();
-    expect(await call(`cat ${join(copyOf(stage, design, `${cli}-4`), 'brief.md')}`, notes.repository)).toEqual({ hookEventName: 'PreToolUse', ...allowed, updatedInput: { command: `cd ${copy}\ncat ${join(copyOf(stage, design, `${cli}-4`), 'brief.md')}` } });
-    await absent(copyOf(stage, design, `${cli}-4`));
+    expect(await call(`cat ${join(copyOf(stage, design, `${harness}-4`), 'brief.md')}`, notes.repository)).toEqual({ hookEventName: 'PreToolUse', ...allowed, updatedInput: { command: `cd ${copy}\ncat ${join(copyOf(stage, design, `${harness}-4`), 'brief.md')}` } });
+    await absent(copyOf(stage, design, `${harness}-4`));
     expect(await call('cat beds/north.md', notes.repository)).toEqual({ hookEventName: 'PreToolUse', ...allowed, updatedInput: { command: `cd ${copy}\ncat beds/north.md` } });
     release();
   },
@@ -677,7 +677,7 @@ it("makes a Codex session's copy of a Room its patch names inside the session's 
   const stage = await staged();
   const { notes, design, takes } = stage;
   const [copy, other] = [copyOf(stage, notes, 'codex-4'), copyOf(stage, design, 'codex-4')];
-  const codex: Event = { cli: 'codex', cwd: notes.repository };
+  const codex: Event = { harness: 'codex', cwd: notes.repository };
   const peas = patched('*** Update File: plan.md', '@@', ' *** Delete File: plan.md', '-Plant beans', '+Plant peas');
 
   expect(await hooked(stage, 'apply_patch', { command: peas }, codex)).toEqual({
@@ -697,7 +697,7 @@ it("sends a Grok file tool's path into the copy beside the text Grok cut from it
   const { hosted, notes } = stage;
   const [room, copy] = [notes.repository, copyOf(stage, notes, 'grok-4')];
   const long = `${'y'.repeat(130_000)} #c15a11a15baa5616 [truncated]`;
-  const grok = (cwd = room): Event => ({ cli: 'grok', cwd, fields: { toolInputTruncated: true } });
+  const grok = (cwd = room): Event => ({ harness: 'grok', cwd, fields: { toolInputTruncated: true } });
   const refusal = 'this command is too long for House to see where it works: write its long text to a file with the write tool, then run a shorter command';
   const refused = { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal };
 
@@ -714,13 +714,13 @@ it("sends a Grok file tool's path into the copy beside the text Grok cut from it
   await absent(join(copy, 'notes.md'));
 });
 
-it('records each Codex and Grok session by its CLI and the identifier its CLI hands the hook, with its name and copies, and keeps it over a restart', async () => {
+it('records each Codex and Grok session by its harness and the identifier its harness hands the hook, with its name and copies, and keeps it over a restart', async () => {
   const stage = await staged();
   const { hosted, notes, design, takes } = stage;
   const [codex, grok] = [randomUUID(), randomUUID()];
   const plan = join(notes.repository, 'plan.md');
   const calls = { codex: ['Bash', { command: `cat ${plan}` }], grok: ['read_file', { target_file: plan }], claude: ['Read', { file_path: plan }] } as const;
-  const read = (cli: Cli, session: string) => hooked(stage, calls[cli][0], calls[cli][1], { cli, session });
+  const read = (harness: Harness, session: string) => hooked(stage, calls[harness][0], calls[harness][1], { harness, session });
   await read('codex', codex);
   await read('grok', grok);
   await read('claude', codex);
@@ -737,7 +737,7 @@ it('records each Codex and Grok session by its CLI and the identifier its CLI ha
 
   expect(await read('codex', codex)).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: `cat ${join(copyOf(stage, notes, 'codex-4'), 'plan.md')}` } });
   expect(await read('grok', grok)).toEqual({ hookEventName: 'PreToolUse', updatedInput: { target_file: join(copyOf(stage, notes, 'grok-5'), 'plan.md') } });
-  expect(await hooked(stage, 'list_dir', { target_directory: design.repository }, { cli: 'grok', session: grok })).toEqual({
+  expect(await hooked(stage, 'list_dir', { target_directory: design.repository }, { harness: 'grok', session: grok })).toEqual({
     hookEventName: 'PreToolUse',
     updatedInput: { target_directory: copyOf(stage, design, 'grok-5') },
     additionalContext: notice(design, copyOf(stage, design, 'grok-5')),
@@ -750,8 +750,8 @@ it("sends a House-started Codex or Grok session's call into its own Room's folde
   const { hosted, notes, design, takes } = stage;
   const { copy, event } = await opened(stage, notes, 'Plan');
   const beside = join(hosted.workspace, 'copies', 'Plan', design.handle);
-  const codex: Event = { ...event, cli: 'codex' };
-  const grok: Event = { ...event, cli: 'grok' };
+  const codex: Event = { ...event, harness: 'codex' };
+  const grok: Event = { ...event, harness: 'grok' };
 
   expect(await hooked(stage, 'apply_patch', { command: patched(`*** Update File: ${join(notes.repository, 'plan.md')}`, '@@', '-Plant beans', '+Plant peas') }, codex)).toEqual({
     hookEventName: 'PreToolUse',
@@ -806,7 +806,7 @@ it('lets a call through where House refuses the copy or its name, and asks for t
     takes.push(request);
     return refusing ? { drop: true } : { body: { name: 'claude-9' } };
   };
-  hosted.house.route('POST', '/kit/local-copies/session-names/take', named);
+  hosted.house.route('POST', '/kit/local-copies/harness-session-names/take', named);
 
   expect(await hooked(stage, 'Read', read)).toBeNull();
   refusing = false;
@@ -825,7 +825,7 @@ it('keeps the notice for the next call where Claude Code gave up on the hook whi
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   let asked = 0;
-  hosted.house.route('POST', '/kit/local-copies/session-names/take', async () => {
+  hosted.house.route('POST', '/kit/local-copies/harness-session-names/take', async () => {
     asked++;
     await held;
     return { body: { name: 'claude-4' } };
@@ -1008,7 +1008,7 @@ it("saves the copy as the Environment's own upload with no conversation's label,
   expect(hosted.unsaved).toEqual([]);
 });
 
-it('records each session by its CLI and identifier with its name, its copies, their last write and what it was told, and keeps it over a restart', async () => {
+it('records each session by its harness and identifier with its name, its copies, their last write and what it was told, and keeps it over a restart', async () => {
   const stage = await staged();
   const { hosted, notes, design, takes, session } = stage;
   const copy = copyOf(stage, notes);
@@ -1031,6 +1031,48 @@ it('records each session by its CLI and identifier with its name, its copies, th
   const saves = doorSaves(hosted).length;
   await writeFile(join(copy, 'plan.md'), 'Plant corn\n');
   await until(() => doorSaves(hosted).length > saves);
+});
+
+it("reads back a session's record as the Kit before harness wrote it, under local-copies/cli-sessions by its cli field, writing it anew only with that field and moving no folder", async () => {
+  const stage = await staged();
+  const { hosted, notes, takes, session } = stage;
+  const copy = copyOf(stage, notes);
+  await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md') });
+  const file = join(hosted.home, 'local-copies', 'cli-sessions', `claude.${session}.json`);
+  const { written } = (JSON.parse(await readFile(file, 'utf8')) as { rooms: Record<string, { written: number }> }).rooms[notes.ref]!;
+  const earlier = JSON.stringify({ cli: 'claude', session, rooms: { [notes.ref]: { path: copy, written, told: { copy: true } } }, name: 'claude-4', instructed: true });
+  let folders: string[] = [];
+  await hosted.restart(async () => {
+    await writeFile(file, earlier);
+    folders = (await readdir(join(hosted.home, 'local-copies'))).sort();
+  });
+  const read = await stat(file);
+
+  expect(await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md') })).toEqual({ hookEventName: 'PreToolUse', updatedInput: { file_path: join(copy, 'plan.md') } });
+  expect(await readFile(file, 'utf8')).toBe(earlier);
+  expect((await stat(file)).mtimeMs).toBe(read.mtimeMs);
+  await writeFile(join(copy, 'plan.md'), 'Plant peas\n');
+  const rewritten = await until(async () => {
+    const record = JSON.parse(await readFile(file, 'utf8')) as { rooms: Record<string, { written: number }> };
+    return record.rooms[notes.ref]!.written > written ? record : undefined;
+  });
+  expect(rewritten).toEqual({ cli: 'claude', session, rooms: { [notes.ref]: { path: copy, written: expect.any(Number), told: { copy: true } } }, name: 'claude-4', instructed: true });
+  expect((await readdir(join(hosted.home, 'local-copies'))).sort()).toEqual(folders);
+  expect(takes).toHaveLength(1);
+});
+
+it("asks House for a session's name in the harness names of the Kit wire it pins, House refusing a take in the earlier wire's names", async () => {
+  const stage = await staged();
+  const { hosted, notes, takes } = stage;
+  const take = async (act: string, body: Record<string, string>) =>
+    (await fetch(`${hosted.house.origin}/kit/local-copies/${act}/take`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).status;
+
+  await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md') });
+
+  expect(takes.map((received) => received.body)).toEqual([{ harness: 'claude', operation_id: expect.any(String) }]);
+  expect(await take('session-names', { cli: 'claude', operation_id: randomUUID() })).toBe(404);
+  expect(await take('harness-session-names', { cli: 'claude', operation_id: randomUUID() })).toBe(400);
+  expect(takes).toHaveLength(1);
 });
 
 it("keeps a session copy's manifest in Kit home beside its record, with no file in the copy, and house upload and house download find the copy by the records", async () => {

@@ -3,9 +3,9 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, expect, it } from 'vitest';
-import { RELEASES, placeUserCli } from './cli.ts';
+import { RELEASES, placeUserHarness } from './harness.ts';
 import { startHouse, until, type House } from './double.ts';
-import { LOGIN_SHELL, placeUserClis, placeRelease, userBin } from './environment.ts';
+import { LOGIN_SHELL, placeUserHarnesses, placeRelease, userBin } from './environment.ts';
 import { accountOf, fakeBin, HOST_KEY, placeHostKey, runKit, temporaryHome, type KitRun } from './kit.ts';
 
 const KIT_PACKAGE = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as {
@@ -62,7 +62,7 @@ async function logged(name: string): Promise<string[]> {
 
 async function start(prepare?: () => Promise<void>, node: string[] = [], environment: Record<string, string> = {}) {
   const path = await fakeBin(home);
-  await placeUserClis(home);
+  await placeUserHarnesses(home);
   await prepare?.();
   kit = runKit(['resident'], { HOME: accountOf(home), PATH: path, ...LOGIN_SHELL, ...(await placeRelease(home)), ...environment }, node);
 }
@@ -80,7 +80,7 @@ async function probes(): Promise<number> {
   return (await logged('adapter.log')).filter((line) => line.includes('"method":"session/new"')).length;
 }
 
-it('reports a present signed-in CLI with its models beside another CLI it reports installing', async () => {
+it('reports a present signed-in harness with its models beside another harness it reports installing', async () => {
   desired = ['claude-agent-acp', 'codex-acp'];
   await signIn('codex-acp');
   await start(async () => {
@@ -97,7 +97,7 @@ it('reports a present signed-in CLI with its models beside another CLI it report
   ]);
 });
 
-it('reports a CLI the login shell does not find as installing from the moment its install starts until it reports its release', async () => {
+it('reports a harness the login shell does not find as installing from the moment its install starts until it reports its release', async () => {
   desired = ['claude-agent-acp'];
   await start(() => rm(join(userBin(home), 'claude')));
 
@@ -111,12 +111,12 @@ it('reports a CLI the login shell does not find as installing from the moment it
   expect(earlier).toEqual(earlier.map(() => installing('claude-agent-acp', 'bypassPermissions')));
 });
 
-it('pins in its package only the Codex and Claude Code adapters, no CLI and no Grok Build package', () => {
+it('pins in its package only the Codex and Claude Code adapters, no harness and no Grok Build package', () => {
   expect(Object.keys(PINNED).sort()).toEqual(['@agentclientprotocol/claude-agent-acp', '@agentclientprotocol/codex-acp']);
   expect(Object.keys({ ...KIT_PACKAGE.dependencies, ...PINNED }).join(' ')).not.toMatch(/grok|@openai\/codex|claude-code/);
 });
 
-it("reports the release of each CLI the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the CLI's own default, the model and the effort the CLI starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire and its settings, and no transcription engine", async () => {
+it("reports the release of each harness the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the harness's own default, the model and the effort the harness starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire and its settings, and no transcription engine", async () => {
   desired = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   await signIn(...desired);
   await start();
@@ -191,7 +191,7 @@ it("reports the release of each CLI the login shell finds, its sign-in state, th
   });
 });
 
-it('installs each chosen CLI the login shell does not find through its official route into its ordinary place beneath the home, where a later Kit finds it', async () => {
+it('installs each chosen harness the login shell does not find through its official route into its ordinary place beneath the home, where a later Kit finds it', async () => {
   desired = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   await start(() => rm(userBin(home), { recursive: true }));
 
@@ -204,7 +204,7 @@ it('installs each chosen CLI the login shell does not find through its official 
     'https://x.ai/cli/install.sh',
   ]);
   for (const place of ['.local/bin/codex', '.local/bin/claude', '.grok/bin/grok']) {
-    expect(await readFile(join(accountOf(home), place), 'utf8')).toContain('CLI_RELEASE');
+    expect(await readFile(join(accountOf(home), place), 'utf8')).toContain('HARNESS_RELEASE');
   }
 
   process.kill(kit!.pid, 'SIGKILL');
@@ -216,7 +216,7 @@ it('installs each chosen CLI the login shell does not find through its official 
   expect(await logged('curl.log')).toHaveLength(3);
 });
 
-it('installs a chosen CLI the login shell does not find though its profile prints a path', async () => {
+it('installs a chosen harness the login shell does not find though its profile prints a path', async () => {
   desired = ['claude-agent-acp'];
   await start(async () => {
     await rm(join(userBin(home), 'claude'));
@@ -229,7 +229,7 @@ it('installs a chosen CLI the login shell does not find though its profile print
   expect(await logged('curl.log')).toEqual(['https://claude.ai/install.sh']);
 });
 
-it("reports a CLI whose official install failed with no release and the installer's cause, and runs no install again at a later work_available One-way call", async () => {
+it("reports a harness whose official install failed with no release and the installer's cause, and runs no install again at a later work_available One-way call", async () => {
   desired = ['codex-acp', 'claude-agent-acp'];
   await start(async () => {
     await rm(join(userBin(home), 'claude'));
@@ -268,7 +268,7 @@ it("keeps the end of a long installer output as the cause, so it stays within wh
   expect(grok!.failure.endsWith('Downloading Grok Build\nChecksum verification failed')).toBe(true);
 });
 
-it('reports a CLI whose install has not ended within the install deadline as failed, having ended every process the install started', async () => {
+it('reports a harness whose install has not ended within the install deadline as failed, having ended every process the install started', async () => {
   desired = ['claude-agent-acp'];
   await start(async () => {
     await rm(join(userBin(home), 'claude'));
@@ -282,11 +282,11 @@ it('reports a CLI whose install has not ended within the install deadline as fai
   ]);
 });
 
-it("reports a CLI below its minimum with the version found, the minimum and the CLI's update command, beside its sign-in and models", async () => {
+it("reports a harness below its minimum with the version found, the minimum and the harness's update command, beside its sign-in and models", async () => {
   desired = ['codex-acp'];
   await signIn('codex-acp');
   await start(async () => {
-    placeUserCli(userBin(home), 'codex-acp', '0.150.0');
+    placeUserHarness(userBin(home), 'codex-acp', '0.150.0');
   });
 
   const report = await until(() => completeReports()[0]);
@@ -317,11 +317,11 @@ it("reports a CLI below its minimum with the version found, the minimum and the 
   ]);
 });
 
-it("reports the version a CLI's update command leaves, with the sign-in and models it reads again, and without the minimum that version reaches", async () => {
+it("reports the version a harness's update command leaves, with the sign-in and models it reads again, and without the minimum that version reaches", async () => {
   desired = ['codex-acp'];
   await signIn('codex-acp');
   await start(async () => {
-    placeUserCli(userBin(home), 'codex-acp', '0.150.0');
+    placeUserHarness(userBin(home), 'codex-acp', '0.150.0');
     await writeFile(join(home, 'update-codex-acp'), RELEASES['codex-acp']!);
   });
 
@@ -336,7 +336,7 @@ it("reports the version a CLI's update command leaves, with the sign-in and mode
   expect(await probes()).toBe(2);
 });
 
-it('reports a model its CLI refuses to select with no efforts before the Kit read any for it', async () => {
+it('reports a model its harness refuses to select with no efforts before the Kit read any for it', async () => {
   desired = ['claude-agent-acp'];
   await signIn('claude-agent-acp');
   await start(() => writeFile(join(home, 'refuse-model'), 'sonnet'));
@@ -364,7 +364,7 @@ it('reports a model its CLI refuses to select with no efforts before the Kit rea
   expect(kit!.stderr()).toContain('claude-agent-acp refused its model sonnet: Model switch blocked by a PreModelSwitch hook');
 });
 
-it("reports a name two of a CLI's models share once, by the model it lists first, and names that model where the CLI starts with its default", async () => {
+it("reports a name two of a harness's models share once, by the model it lists first, and names that model where the harness starts with its default", async () => {
   desired = ['claude-agent-acp'];
   await signIn('claude-agent-acp');
   await start(async () => {
@@ -393,7 +393,7 @@ it("reports a name two of a CLI's models share once, by the model it lists first
   });
 });
 
-it('names no model a CLI starts with when its own default choice describes none of the models it lists', async () => {
+it('names no model a harness starts with when its own default choice describes none of the models it lists', async () => {
   desired = ['claude-agent-acp'];
   await signIn('claude-agent-acp');
   await start(async () => {
@@ -461,7 +461,7 @@ function reported(report: Record<string, unknown>, kind: string): Record<string,
   return (report.agents as Record<string, unknown>[]).find((agent) => agent.kind === kind)!;
 }
 
-it('reports each CLI a person set to an API key and another provider by hand signed in, on a key and with that provider’s host, and Codex on its provider with its models', async () => {
+it('reports each harness a person set to an API key and another provider by hand signed in, on a key and with that provider’s host, and Codex on its provider with its models', async () => {
   desired = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   const account = accountOf(home);
   await start(
@@ -492,7 +492,7 @@ it('reports each CLI a person set to an API key and another provider by hand sig
   expect(reported(report, 'grok-build')).toMatchObject({ signed_in: true, api_key: true, provider: 'api.groq.com' });
 });
 
-it("reports a CLI a person set to an API key on its maker's own endpoint signed in, on a key and with no provider", async () => {
+it("reports a harness a person set to an API key on its maker's own endpoint signed in, on a key and with no provider", async () => {
   desired = ['codex-acp', 'claude-agent-acp'];
   const account = accountOf(home);
   await start(async () => {
@@ -511,7 +511,7 @@ it("reports a CLI a person set to an API key on its maker's own endpoint signed 
   }
 });
 
-it('reports a CLI on its maker’s own sign-in with no key and no provider', async () => {
+it('reports a harness on its maker’s own sign-in with no key and no provider', async () => {
   desired = ['codex-acp'];
   await signIn('codex-acp');
   await placeSettings(join(accountOf(home), '.codex', 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: 'stand-in' } }));

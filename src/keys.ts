@@ -13,7 +13,7 @@ type Keyed = Pick<ReportedAgentKind, 'api_key' | 'provider'>;
 
 export interface KeySettings {
   read(): Promise<Keyed>;
-  write(key: string, endpoint: string | null, cli: string, signal: AbortSignal): Promise<void>;
+  write(key: string, endpoint: string | null, harness: string, signal: AbortSignal): Promise<void>;
   environment?(): Promise<Record<string, string>>;
 }
 
@@ -194,9 +194,9 @@ export function codexHome(): string {
   return process.env.CODEX_HOME || join(homedir(), '.codex');
 }
 
-function codexLogin(cli: string, key: string, signal: AbortSignal): Promise<void> {
+function codexLogin(harness: string, key: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cli, ['login', '--with-api-key'], { stdio: ['pipe', 'ignore', 'pipe'], env: childEnvironment(), signal });
+    const child = spawn(harness, ['login', '--with-api-key'], { stdio: ['pipe', 'ignore', 'pipe'], env: childEnvironment(), signal });
     let output = '';
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       output = (output + chunk).slice(-4000);
@@ -223,11 +223,11 @@ export const CODEX_KEY: KeySettings = {
     const auth = table(JSON.parse((await readText(join(codexHome(), 'auth.json'))) ?? '{}'));
     return keyed(filled(auth.OPENAI_API_KEY) && (auth.tokens === undefined || auth.tokens === null), undefined, 'api.openai.com');
   }),
-  write: async (key, endpoint, cli, signal) => {
+  write: async (key, endpoint, harness, signal) => {
     const file = join(codexHome(), 'config.toml');
     if (endpoint === null) {
       const write = await editToml(file, [{ table: [], key: CODEX_PROVIDER, value: null }]);
-      await codexLogin(cli, key, signal);
+      await codexLogin(harness, key, signal);
       await write();
       return;
     }

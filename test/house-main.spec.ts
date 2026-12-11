@@ -499,7 +499,7 @@ it("refuses house upload where the conversation's bridge it names is gone, never
   expect(opened).toEqual([]);
 });
 
-it('tells an Agent whose CLI sandbox refuses the bridge to run house directly', async () => {
+it('tells an Agent whose harness sandbox refuses the bridge to run house directly', async () => {
   const house = await startHouse();
   const home = await connected(house);
   const socket = join(home, 'sandboxed.sock');
@@ -513,7 +513,7 @@ it('tells an Agent whose CLI sandbox refuses the bridge to run house directly', 
 
   expect(ran.status).toBe(1);
   expect(ran.stderr).toBe(
-    "house: your CLI's sandbox kept house from House; run house directly, not through another program\n",
+    "house: your harness's sandbox kept house from House; run house directly, not through another program\n",
   );
   expect(house.requests).toEqual([]);
 });
@@ -613,7 +613,7 @@ it.each([
     'agent_update',
     [
       'agent_update: Change Agents and conversations',
-      '  create environment [cli] model [compaction_threshold]',
+      '  create environment [harness] model [compaction_threshold]',
       '  request_send room [agent_function] payload [copy]',
       '  conversation_send conversation text',
     ],
@@ -646,10 +646,10 @@ it.each([
     [
       'agent_update create',
       '  environment (required): Its Environment.',
-      '  cli "claude-agent-acp" | "codex-acp" | "grok-build": Its CLI.',
-      '  model (required, at least 1 character): Its model as the CLI names it.',
+      '  harness "claude-agent-acp" | "codex-acp" | "grok-build": Its harness.',
+      '  model (required, at least 1 character): Its model as the harness names it.',
       '  compaction_threshold (more than 0, at most 2147483647): The context past which House compacts a conversation; null for never.',
-      `example: house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","cli":"claude-agent-acp","model":"opus"}'`,
+      `example: house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","harness":"claude-agent-acp","model":"opus"}'`,
     ],
   ],
   [
@@ -703,7 +703,7 @@ it.each([
 it.each([
   [['shell', '-'], `${ARGUMENTS}, like house shell '{"command":"rg -n \\"deadline\\" rooms/team-notes"}'`],
   [['update', '-'], `${ARGUMENTS}, like house update '{"changes":[{"op":"write","path":"rooms/team-notes/plan.md","content":"# Plan\\n\\nShip the beta on Friday.\\n"}]}'`],
-  [['agent_update', '-'], `${ARGUMENTS}, like house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","cli":"claude-agent-acp","model":"opus"}'`],
+  [['agent_update', '-'], `${ARGUMENTS}, like house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","harness":"claude-agent-acp","model":"opus"}'`],
   [['upload', '-'], `${ARGUMENTS}, like house upload '{"path":"rooms/team-notes/photos"}'`],
   [['download', '-'], `${ARGUMENTS}, like house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}'`],
   [['search', '-'], 'search is no Tool; house help lists the Tools'],

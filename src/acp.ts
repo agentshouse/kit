@@ -8,7 +8,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { CLIS, KIT_RELEASE, PLAIN_LAUNCH, adapterCommand, cliEnvironment, type Launch } from './clis.ts';
+import { HARNESSES, KIT_RELEASE, PLAIN_LAUNCH, adapterCommand, harnessEnvironment, type Launch } from './harnesses.ts';
 import type { Message } from './events.ts';
 import { killTree } from './kill.ts';
 
@@ -21,7 +21,7 @@ export interface Adapter {
   retire(): void;
 }
 
-const RETIRED = 'the CLI was retired';
+const RETIRED = 'the harness was retired';
 
 const SIGNED_OUT = RequestError.authRequired().code;
 
@@ -31,7 +31,7 @@ export function signedOut(error: unknown): boolean {
 
 export async function startAdapter(
   kind: string,
-  cli: string,
+  harness: string,
   cwd: string,
   app: ClientApp,
   events: (message: Message) => Promise<void> | null = () => null,
@@ -40,10 +40,10 @@ export async function startAdapter(
   fullAccess = false,
   launch: Launch = PLAIN_LAUNCH,
 ): Promise<Adapter> {
-  const adapter = CLIS[kind]!.adapter;
-  const child = spawn(adapter === null ? cli : adapterCommand(kind), CLIS[kind]!.args(fullAccess), {
+  const adapter = HARNESSES[kind]!.adapter;
+  const child = spawn(adapter === null ? harness : adapterCommand(kind), HARNESSES[kind]!.args(fullAccess), {
     cwd,
-    env: { ...(await cliEnvironment(kind)), ...(adapter === null ? {} : { ...adapter.env(launch), [adapter.executable]: cli }), ...added },
+    env: { ...(await harnessEnvironment(kind)), ...(adapter === null ? {} : { ...adapter.env(launch), [adapter.executable]: harness }), ...added },
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: true,
   });
@@ -83,10 +83,10 @@ export async function startAdapter(
       connection.close(new Error(cause));
       resolve(cause);
     };
-    child.on('error', (error) => end(`the CLI did not start: ${error.message}`));
+    child.on('error', (error) => end(`the harness did not start: ${error.message}`));
     child.on('exit', (code, signal) => {
       const last = stderr.trim().split('\n').at(-1);
-      end(`the CLI exited with ${code ?? signal}${last ? `: ${last}` : ''}`);
+      end(`the harness exited with ${code ?? signal}${last ? `: ${last}` : ''}`);
     });
   });
   const kill = () => {
@@ -109,7 +109,7 @@ export async function startAdapter(
         terminal: false,
         ...(launch.unable ? {} : { elicitation: { form: {} } }),
         session: { compaction: {}, notices: {} },
-        _meta: { jetbrains: { air: { version: 1, capabilities: CLIS[kind]!.air } } },
+        _meta: { jetbrains: { air: { version: 1, capabilities: HARNESSES[kind]!.air } } },
       },
       clientInfo: { name: '@agentshouse/kit', version: KIT_RELEASE },
     });

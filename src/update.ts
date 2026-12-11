@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { downloadServed, servedRelease } from './building.ts';
 import type { Calls } from './calls.ts';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { restartPlaced, updateLine } from './end.ts';
 import { kitHome, readEnrolment } from './home.ts';
 import { placedPrefix } from './placement.ts';

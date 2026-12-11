@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { chmod, lstat, mkdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { KIT_RELEASE } from '../src/clis.ts';
+import { KIT_RELEASE } from '../src/harnesses.ts';
 import { startHouse, until } from './double.ts';
 import { hostKit, macOS } from './environment.ts';
 import { accountOf, runKit, temporaryHome } from './kit.ts';

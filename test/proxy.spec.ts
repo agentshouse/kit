@@ -47,11 +47,11 @@ it.each([
   expect(new Set(proxy.tunnels)).toEqual(new Set(proxied ? [new URL(hosted.house.origin).host, new URL(hosted.store.origin).host] : []));
 });
 
-it('starts every process, a CLI install, a sign-in and a Conversation process, with the proxy variables when no Kit relay is set', async () => {
+it('starts every process, a harness install, a sign-in and a Conversation process, with the proxy variables when no Kit relay is set', async () => {
   const proxy = await startProxy();
   const hosted = await hostKit([{}], { tls: true, environment: variables(proxy), prepare: (home) => rm(join(userBin(home), 'claude')) });
   await rm(await installHeld(hosted));
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
 
   await opened(hosted, 'conversation-1', 'agent-2');
 

@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
-import { CLIS } from '../src/clis.ts';
-import { BINS, placeUserCli } from './cli.ts';
+import { HARNESSES } from '../src/harnesses.ts';
+import { BINS, placeUserHarness } from './harness.ts';
 import { type Answer, certificate, idOf, startHouse, until, without, type House, type KitConnection, type Received } from './double.ts';
 import { accountOf, fakeBin, runKit, stop, temporaryDirectory, temporaryHome, type KitRun } from './kit.ts';
 import { placeAdapter } from './adapters.ts';
@@ -26,8 +26,8 @@ export function userBin(home: string): string {
   return join(home, 'user-bin');
 }
 
-export async function placeUserClis(home: string): Promise<void> {
-  for (const kind of Object.keys(BINS)) placeUserCli(userBin(home), kind);
+export async function placeUserHarnesses(home: string): Promise<void> {
+  for (const kind of Object.keys(BINS)) placeUserHarness(userBin(home), kind);
   await writeFile(join(accountOf(home), '.profile'), `PATH="${userBin(home)}:${join(home, 'bin')}:$PATH"\n`);
 }
 
@@ -39,7 +39,7 @@ export async function placeRelease(home: string): Promise<{ HOUSE_KIT_PREFIX: st
   const prefix = releasePrefix(home);
   await mkdir(prefix, { recursive: true });
   await writeFile(join(prefix, 'current'), `${KIT_PACKAGE.version}\n`);
-  for (const [kind, { adapter }] of Object.entries(CLIS)) {
+  for (const [kind, { adapter }] of Object.entries(HARNESSES)) {
     if (adapter !== null) placeAdapter(join(prefix, 'releases', KIT_PACKAGE.version, 'adapters', kind), kind, KIT_PACKAGE.peerDependencies[adapter.package]!);
   }
   return { HOUSE_KIT_PREFIX: prefix };
@@ -184,7 +184,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
   }));
   const kinds = [...new Set(resolved.map((route) => route.kind))];
   const placed = await placeRelease(home);
-  await placeUserClis(home);
+  await placeUserHarnesses(home);
   await hosting.prepare?.(home);
   const results: Received[] = [];
   const turns: Received[] = [];
@@ -334,7 +334,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
         input_id: `call-${calls}`,
         conversation_id: 'conversation-1',
         agent_id: 'agent-1',
-        provider_session_id: null,
+        harness_session_id: null,
         ...(fields.kind === 'message' ? { message_id: `message-${calls}` } : {}),
         ...(fields.kind === 'open' ? { room_ref: null, name: String(fields.conversation_id ?? 'conversation-1') } : {}),
         ...fields,
@@ -344,7 +344,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
       without(
         await until(
           () => results.find((result) => idOf(result, 'call') === callId),
-          // The result follows the start of the CLI double and its session, which can exceed ten seconds under constrained CPU.
+          // The result follows the start of the harness double and its session, which can exceed ten seconds under constrained CPU.
           45_000,
         ),
         'call',

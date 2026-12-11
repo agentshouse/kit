@@ -104,7 +104,7 @@ async function leavesBoth(hosted: Hosted, notes: Room, folder: string): Promise<
 it("uploads a conversation's copy holding a clone with a .git folder and its worktree with a .git file without either, naming each, records nothing of them, leaves them as they were at a download and keeps the copy at the conversation's deletion", async () => {
   const { hosted, notes } = await staged();
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
-  expect(await hosted.result(lastCall())).toMatchObject({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toMatchObject({ harness_session_id: expect.any(String) });
   const copy = join(hosted.workspace, 'copies', 'Plan', 'notebook');
 
   await leavesBoth(hosted, notes, copy);

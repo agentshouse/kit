@@ -1,4 +1,4 @@
-import { KIT_DOOR_ACTS, type HouseOneWayCall, type KitCall } from '@agentshouse/kit-wire';
+import { KIT_ACTS, KIT_DOOR_ACTS, type HouseOneWayCall, type KitCall } from '@agentshouse/kit-wire';
 import { KIT_DOOR_ARGUMENTS, KIT_TOOL_ARGUMENTS, KIT_TOOLS } from '@agentshouse/kit-wire/arguments';
 import { spawnSync } from 'node:child_process';
 import { createReadStream, mkdtempSync, readFileSync, statSync } from 'node:fs';
@@ -112,12 +112,33 @@ interface ToolCall {
   params?: { name?: unknown; arguments?: unknown };
 }
 
+const KIT_ACT_DECLARATIONS: Readonly<Record<string, { readonly ids: readonly string[]; readonly body: ZodType }>> = KIT_ACTS;
+
+function invalidRequest(message: string): Answer {
+  return { status: 400, body: { error: { code: 'invalid_request', message, retryable: false } } };
+}
+
+function refusedActNames(path: string, body: unknown): Answer | null {
+  const name = path.slice('/kit/'.length);
+  if (!path.startsWith('/kit/') || !Object.hasOwn(KIT_ACT_DECLARATIONS, name)) return null;
+  const { ids, body: declared } = KIT_ACT_DECLARATIONS[name]!;
+  const shape = (declared as { shape?: Record<string, ZodType> }).shape;
+  if (shape === undefined) return null;
+  const { operation_id: _operation, ...given } = (body ?? {}) as Record<string, unknown>;
+  const fields = Object.keys(given).filter((field) => !ids.includes(field));
+  const unknown = fields.filter((field) => !Object.hasOwn(shape, field));
+  const missing = Object.keys(shape).filter((field) => !fields.includes(field) && !shape[field]!.safeParse(undefined).success);
+  return unknown.length + missing.length === 0 ? null : invalidRequest(`${name} names no ${unknown.join(', ')} and needs ${missing.join(', ')}`);
+}
+
 function refusedArguments({ method, path, body }: Received): Answer | null {
   if (method !== 'POST') return null;
+  const act = refusedActNames(path, body);
+  if (act !== null) return act;
   if (path.startsWith(DOOR)) {
     const parsed = DOOR_ARGUMENTS.get(path.slice(DOOR.length))?.safeParse(body ?? {});
     if (parsed === undefined || parsed.success) return null;
-    return { status: 400, body: { error: { code: 'invalid_request', message: parsed.error.message, retryable: false } } };
+    return invalidRequest(parsed.error.message);
   }
   const call = body as ToolCall | null;
   if (path !== '/' || call?.method !== 'tools/call') return null;

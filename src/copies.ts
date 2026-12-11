@@ -9,7 +9,7 @@ import { parseRoomPath, writeRoomPath } from '@agentshouse/mdmodel';
 import { finalRefusal, HouseRefusal, retrying, type House } from './api.ts';
 import { Changed, eachAtOnce, isDocument, mediaType, receivedBinary, sentBinary, type Staged, type StagedUpload } from './binaries.ts';
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
-import { sessionsMoved } from './cli-sessions.ts';
+import { sessionsMoved } from './harness-sessions.ts';
 import { linkedFrom, revisionInfo, roomInstructions, versionPath, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
 import { doubled } from './hold.ts';
 import { conversationsFolder, copiesFolder, kitHome, readHome, roomFolder, roomsFolder, writeHome } from './home.ts';
@@ -55,7 +55,7 @@ import { keptName, moved as carried, physical, present as found, removeFolder, r
 const ROOMS = 'rooms/';
 const CONVERSATIONS = 'conversations/';
 const SESSIONS = 'sessions/';
-const CLI_SESSIONS = 'cli-sessions';
+const HARNESS_SESSIONS = 'cli-sessions';
 const HOUSE_STARTED = 'house';
 const PLACES = 'places';
 const REFUSED_CHARACTER = /[/\\:*?"<>|\p{Cc}]/gu;
@@ -116,7 +116,7 @@ interface EarlierPlace extends Omit<Placed, 'copy' | 'ended' | 'removed'> {
 }
 
 export interface SessionOf {
-  cli: 'claude' | 'codex' | 'grok';
+  harness: 'claude' | 'codex' | 'grok';
   session: string;
   conversation?: string;
 }
@@ -630,8 +630,8 @@ function copyKey(conversation: string, room: string): string {
   return `${CONVERSATIONS}${conversation}.${room}`;
 }
 
-function sessionId({ cli, session }: SessionOf): string {
-  return `${cli}.${encodeURIComponent(session)}`;
+function sessionId({ harness, session }: SessionOf): string {
+  return `${harness}.${encodeURIComponent(session)}`;
 }
 
 function sessionCopyKey(of: SessionOf, room: string): string {
@@ -1189,9 +1189,11 @@ export class LocalCopies {
       if ('copies' in place) earlierPlaces.push([name.slice(0, -'.json'.length), place]);
       else this.places.set(name.slice(0, -'.json'.length), place);
     }
-    for (const name of (await readdir(join(home, CLI_SESSIONS)).catch(() => [])).filter((held) => held.endsWith('.json'))) {
-      const text = await readFile(join(home, CLI_SESSIONS, name), 'utf8').catch(() => null);
-      if (text !== null) this.sessions.set(name.slice(0, -'.json'.length), JSON.parse(text) as Session);
+    for (const name of (await readdir(join(home, HARNESS_SESSIONS)).catch(() => [])).filter((held) => held.endsWith('.json'))) {
+      const text = await readFile(join(home, HARNESS_SESSIONS, name), 'utf8').catch(() => null);
+      if (text === null) continue;
+      const { cli: harness, ...kept } = JSON.parse(text) as Omit<Session, 'harness'> & { cli: Session['harness'] };
+      this.sessions.set(name.slice(0, -'.json'.length), { harness, ...kept });
     }
     await this.manifestsHeld();
     const reckon = this.reckoning();
@@ -2350,12 +2352,12 @@ export class LocalCopies {
 
   private sessionNamed(of: SessionOf): Promise<string> {
     const id = sessionId(of);
-    return this.exclusive(`${CLI_SESSIONS}/${id}`, async () => {
+    return this.exclusive(`${HARNESS_SESSIONS}/${id}`, async () => {
       const { name, taking = operationId() } = this.sessions.get(id) ?? {};
       if (name !== undefined) return name;
       await this.sessionSaved(id, (session) => ({ ...session, taking }), of);
-      const request = { cli: of.cli, operation_id: taking };
-      const taken = await retrying(() => this.house.act('local-copies/session-names/take', request));
+      const request = { harness: of.harness, operation_id: taking };
+      const taken = await retrying(() => this.house.act('local-copies/harness-session-names/take', request));
       await this.sessionSaved(id, ({ taking: _taking, ...session }) => ({ ...session, name: taken.name }));
       return taken.name;
     });
@@ -2421,10 +2423,11 @@ export class LocalCopies {
   }
 
   private sessionSaved(id: string, next: (session: Session) => Session, of?: SessionOf): Promise<void> {
-    return this.exclusive(`${CLI_SESSIONS}/${id}.json`, async () => {
-      const session = next(this.sessions.get(id) ?? { cli: of!.cli, session: of!.session, ...(of!.conversation === undefined ? {} : { conversation: of!.conversation }), rooms: {} });
+    return this.exclusive(`${HARNESS_SESSIONS}/${id}.json`, async () => {
+      const session = next(this.sessions.get(id) ?? { harness: of!.harness, session: of!.session, ...(of!.conversation === undefined ? {} : { conversation: of!.conversation }), rooms: {} });
       this.sessions.set(id, session);
-      await keptFile(join(kitHome(), 'local-copies', CLI_SESSIONS, `${id}.json`), JSON.stringify(session));
+      const { harness, ...kept } = session;
+      await keptFile(join(kitHome(), 'local-copies', HARNESS_SESSIONS, `${id}.json`), JSON.stringify({ cli: harness, ...kept }));
     });
   }
 

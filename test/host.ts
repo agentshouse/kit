@@ -4,14 +4,14 @@ import { readFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLIS, adapterArchive } from '../src/clis.ts';
+import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
 import { temporaryDirectory } from './kit.ts';
 
 const LINUX = fileURLToPath(new URL('../bin/connect-linux.sh', import.meta.url));
 
 export const PUBLISHED_VERSION = '0.2.1-alpha.1';
-export const ADAPTER_ARCHIVES = Object.keys(CLIS)
-  .filter((kind) => CLIS[kind]!.adapter !== null)
+export const ADAPTER_ARCHIVES = Object.keys(HARNESSES)
+  .filter((kind) => HARNESSES[kind]!.adapter !== null)
   .map((kind) => adapterArchive(kind));
 
 export async function published(): Promise<string> {

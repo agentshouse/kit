@@ -22,7 +22,7 @@ async function descendingAndLeft(hosted: Hosted): Promise<[number[], number[]]> 
 
 async function opened(hosted: Hosted): Promise<string> {
   hosted.call({ kind: 'open' });
-  return ((await hosted.result(lastCall())) as { provider_session_id: string }).provider_session_id;
+  return ((await hosted.result(lastCall())) as { harness_session_id: string }).harness_session_id;
 }
 
 it('cancels the running turn on interrupt and keeps the process and session', async () => {
@@ -66,7 +66,7 @@ it('kills the process and every process still descending from it, and leaves run
   expect(await until(() => ended(hosted)[0])).toMatchObject({ body: { failed: 'killed' } });
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 
-  hosted.call({ kind: 'message', provider_session_id: session, text: 'after', first: false });
+  hosted.call({ kind: 'message', harness_session_id: session, text: 'after', first: false });
   await hosted.result(lastCall());
   const resumed = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/resume'));
   expect(resumed.params).toMatchObject({ sessionId: session });
@@ -87,7 +87,7 @@ it('kills a process still opening its session and refuses the open, and the next
   await until(() => !alive(held.held as number));
   await rm(join(hosted.home, 'hold-open'));
   hosted.call({ kind: 'message', text: '@say again', first: false });
-  expect(await hosted.result(lastCall())).toHaveProperty('provider_session_id');
+  expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
 });
 
 it('kills a running process the moment the kill arrives while House holds the transcript of a file its first message links, and refuses that message', async () => {
@@ -111,7 +111,7 @@ it('kills a running process the moment the kill arrives while House holds the tr
   expect(alive(adapter)).toBe(false);
 });
 
-it('refuses an open and returns the result of the kill at once while the Kit still installs the CLI the open needs', async () => {
+it('refuses an open and returns the result of the kill at once while the Kit still installs the harness the open needs', async () => {
   const hosted = await hostKit();
   await installHeld(hosted);
   hosted.call({ kind: 'open', agent_id: 'agent-2' });
@@ -156,7 +156,7 @@ it('leaves running what its crashed process left when SIGTERM stops the Kit', as
   expect(left.map(alive)).toEqual([true, true, true]);
 });
 
-it('sets an option on the running process and relays the commands and options the CLI sends', async () => {
+it('sets an option on the running process and relays the commands and options the harness sends', async () => {
   const hosted = await hostKit();
   await opened(hosted);
   const options = (oneWayCall: Record<string, unknown>) => oneWayCall.type === 'options';
@@ -177,7 +177,7 @@ it('sets an option on the running process and relays the commands and options th
   expect(hosted.connection.oneWayCalls.filter(options).map(current)).toEqual([
     { collaboration_mode: 'default', model: 'route-model', reasoning_effort: 'route-effort' },
     { collaboration_mode: 'default', model: 'other-model', reasoning_effort: 'route-effort' },
-    { collaboration_mode: 'default', model: 'other-model', reasoning_effort: 'from-cli' },
+    { collaboration_mode: 'default', model: 'other-model', reasoning_effort: 'from-harness' },
   ]);
   expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'commands')).toEqual([
     {
@@ -216,7 +216,7 @@ it.each([
   expect(new Set(modes.filter((mode) => mode !== null))).toEqual(new Set([launched]));
 });
 
-it('reports a question with the CLI request unchanged and passes the answer back unchanged', async () => {
+it('reports a question with the harness request unchanged and passes the answer back unchanged', async () => {
   const hosted = await hostKit();
   await opened(hosted);
   hosted.call({ kind: 'message', text: '@ask', first: true });
@@ -261,7 +261,7 @@ it('resumes the session for an answer no process waits on and writes the questio
   };
   const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
 
-  hosted.call({ kind: 'answer', provider_session_id: 'session-stored', interaction_id: 'interaction-1', request, response });
+  hosted.call({ kind: 'answer', harness_session_id: 'session-stored', interaction_id: 'interaction-1', request, response });
 
   expect(await hosted.result(lastCall())).toEqual({});
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'ok' });
@@ -279,9 +279,9 @@ it('resumes the session for an answer no process waits on and writes the questio
   ]);
 });
 
-// The report lands at once or 2.5 s late, after the CLI stopped waiting and ended its turn.
+// The report lands at once or 2.5 s late, after the harness stopped waiting and ended its turn.
 it.each([0, 2500])(
-  'drops a question the CLI stops waiting on, its report %i ms on its way, so the turn no longer counts as waiting and its answer goes to the CLI as a new message',
+  'drops a question the harness stops waiting on, its report %i ms on its way, so the turn no longer counts as waiting and its answer goes to the harness as a new message',
   async (delay) => {
     const hosted = await hostKit();
     hosted.house.route('POST', '/kit/agent_update.conversation_ask', async (request) => {
@@ -292,7 +292,7 @@ it.each([0, 2500])(
     });
     await opened(hosted);
     await until(() => hosted.idles[1]);
-    // The CLI stops waiting 300 ms in and ends its turn 1.5 s later, before a late report lands.
+    // The harness stops waiting 300 ms in and ends its turn 1.5 s later, before a late report lands.
     hosted.call({ kind: 'message', text: '@abandon 300\n@hold 1500\n@say after', first: true });
     await until(() => hosted.idles[2]);
 
@@ -315,9 +315,9 @@ it.each([0, 2500])(
   },
 );
 
-it('passes a secret from the held secret-input request to the CLI and keeps it nowhere', async () => {
+it('passes a secret from the held secret-input request to the harness and keeps it nowhere', async () => {
   const hosted = await hostKit();
-  const secret = 's3cret-value-for-the-cli';
+  const secret = 's3cret-value-for-the-harness';
   const holds: Record<string, unknown>[] = [];
   hosted.house.route('POST', '/kit/secret-inputs/await', (request) => {
     holds.push({ subject: idOf(request, 'subject'), body: without(request, 'subject') });

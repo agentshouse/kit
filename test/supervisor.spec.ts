@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { KIT_RELEASE } from '../src/clis.ts';
+import { KIT_RELEASE } from '../src/harnesses.ts';
 import { until } from './double.ts';
 import { hostKit, macOS } from './environment.ts';
 import { accountOf, runKit, temporaryHome } from './kit.ts';

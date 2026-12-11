@@ -1,6 +1,6 @@
 import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 
-export interface CliModel {
+export interface HarnessModel {
   id: string;
   name: string;
   description?: string;
@@ -9,9 +9,9 @@ export interface CliModel {
 }
 
 type Choice = { value: string; name: string; description?: string };
-type Build = (models: CliModel[], model: string, effort: string, mode?: string, collaboration?: string) => SessionConfigOption[];
+type Build = (models: HarnessModel[], model: string, effort: string, mode?: string, collaboration?: string) => SessionConfigOption[];
 
-export const MODELS: Record<string, CliModel[]> = {
+export const MODELS: Record<string, HarnessModel[]> = {
   'codex-acp': [
     { id: 'gpt-5.5', name: '5.5', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gpt-5.5-mini', name: '5.5 Mini', efforts: ['minimal', 'low', 'medium', 'high'] },
@@ -36,7 +36,7 @@ function select(id: string, name: string, category: string, currentValue: string
   return { id, name, category, type: 'select', currentValue, options };
 }
 
-function modelOption(models: CliModel[], model: string): SessionConfigOption {
+function modelOption(models: HarnessModel[], model: string): SessionConfigOption {
   return select(
     'model',
     'Model',
@@ -46,7 +46,7 @@ function modelOption(models: CliModel[], model: string): SessionConfigOption {
   );
 }
 
-function effortOption(id: string, name: string, models: CliModel[], model: string, effort: string, first: Choice[] = []) {
+function effortOption(id: string, name: string, models: HarnessModel[], model: string, effort: string, first: Choice[] = []) {
   const levels = models.find((entry) => entry.id === model)?.efforts;
   if (levels?.length === 0) return [];
   return [select(id, name, 'thought_level', effort, [...first, ...(levels ?? []).map(capitalized)])];

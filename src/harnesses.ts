@@ -16,7 +16,7 @@ export interface Launch {
 
 export const PLAIN_LAUNCH: Launch = { unable: false, autoCompact: undefined };
 
-export interface Cli {
+export interface Harness {
   name: string;
   bin: string;
   minimum: string;
@@ -123,7 +123,7 @@ function bridgeInClaudeSandbox(bridge: string): Record<string, unknown> {
   return process.platform === 'darwin' ? { allowUnixSockets: [bridge] } : { allowAllUnixSockets: true };
 }
 
-export const CLIS: Record<string, Cli> = {
+export const HARNESSES: Record<string, Harness> = {
   'codex-acp': {
     name: 'Codex',
     bin: 'codex',
@@ -229,14 +229,14 @@ const KIT_PACKAGE = JSON.parse(readFileSync(new URL('../package.json', import.me
 export const KIT_RELEASE = KIT_PACKAGE.version;
 
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/;
-// An install or update still running after fifteen minutes is ended as failed, so a hung download can neither hold its CLI's report nor keep the Kit busy.
+// An install or update still running after fifteen minutes is ended as failed, so a hung download can neither hold its harness's report nor keep the Kit busy.
 const INSTALL_MS = 15 * 60_000;
 // A login shell or a version read is ended after half a minute, so a profile that waits for input cannot stall the report.
 const READ_MS = 30_000;
 const CAUSE_CHARACTERS = 4000;
 
 export function adapterCommand(kind: string): string {
-  return join(releaseDirectory(KIT_RELEASE), 'adapters', kind, 'node_modules', '.bin', CLIS[kind]!.adapter!.bin);
+  return join(releaseDirectory(KIT_RELEASE), 'adapters', kind, 'node_modules', '.bin', HARNESSES[kind]!.adapter!.bin);
 }
 
 export interface Ran {
@@ -245,8 +245,8 @@ export interface Ran {
   output: string;
 }
 
-export async function cliEnvironment(kind: string): Promise<NodeJS.ProcessEnv> {
-  return { ...childEnvironment(), ...(await CLIS[kind]!.key.environment?.()) };
+export async function harnessEnvironment(kind: string): Promise<NodeJS.ProcessEnv> {
+  return { ...childEnvironment(), ...(await HARNESSES[kind]!.key.environment?.()) };
 }
 
 export function run(
@@ -295,7 +295,7 @@ function failureOf(ran: Ran, program: string): string {
 }
 
 export function adapterArchive(kind: string): string {
-  return `${kind}-${KIT_PACKAGE.peerDependencies[CLIS[kind]!.adapter!.package]!}.tar.gz`;
+  return `${kind}-${KIT_PACKAGE.peerDependencies[HARNESSES[kind]!.adapter!.package]!}.tar.gz`;
 }
 
 async function bounded(program: string, work: (signal: AbortSignal) => Promise<Ran>, signal?: AbortSignal): Promise<string | null> {
@@ -305,15 +305,15 @@ async function bounded(program: string, work: (signal: AbortSignal) => Promise<R
   return ran.status === 0 ? null : failureOf(ran, program);
 }
 
-export function installCli(kind: string, signal?: AbortSignal): Promise<string | null> {
-  return bounded('the install', (within) => run('bash', ['-o', 'pipefail', '-c', CLIS[kind]!.install], INSTALL_MS, true, within), signal);
+export function installHarness(kind: string, signal?: AbortSignal): Promise<string | null> {
+  return bounded('the install', (within) => run('bash', ['-o', 'pipefail', '-c', HARNESSES[kind]!.install], INSTALL_MS, true, within), signal);
 }
 
 function loginShell(): string {
   return process.env.SHELL || userInfo().shell!;
 }
 
-const FOUND = 'house-kit-cli ';
+const FOUND = 'house-kit-harness ';
 const LOOKUP = `found=$(command -v "$1") || exit 0; case $found in /*) ;; *) found=$(pwd -P)/$found ;; esac; printf "${FOUND}%s\\n" "$found"`;
 const USER_BIN = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac; export PATH';
 
@@ -327,11 +327,11 @@ export async function onLoginPath(program: string, signal?: AbortSignal): Promis
 }
 
 export function locate(kind: string, signal?: AbortSignal): Promise<string | null> {
-  return onLoginPath(CLIS[kind]!.bin, signal);
+  return onLoginPath(HARNESSES[kind]!.bin, signal);
 }
 
-export function updateCli(kind: string): Promise<string | null> {
-  return bounded('the update', (within) => inLoginShell(CLIS[kind]!.update, '', within, INSTALL_MS));
+export function updateHarness(kind: string): Promise<string | null> {
+  return bounded('the update', (within) => inLoginShell(HARNESSES[kind]!.update, '', within, INSTALL_MS));
 }
 
 export async function loginPath(): Promise<string> {
@@ -348,7 +348,7 @@ export async function writeCodexRule(): Promise<void> {
 }
 
 export async function versionOf(kind: string, path: string, signal?: AbortSignal): Promise<string | null> {
-  return VERSION.exec((await run(path, ['--version'], READ_MS, false, signal, await cliEnvironment(kind))).stdout)?.[0] ?? null;
+  return VERSION.exec((await run(path, ['--version'], READ_MS, false, signal, await harnessEnvironment(kind))).stdout)?.[0] ?? null;
 }
 
 function numbers(version: string): number[] {

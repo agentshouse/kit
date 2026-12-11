@@ -156,8 +156,8 @@ export const LISTING: Listed[] = [
           inputSchema: object(
             {
               environment: { ...UUID, description: 'Its Environment.' },
-              cli: { type: 'string', enum: ['claude-agent-acp', 'codex-acp', 'grok-build'], description: 'Its CLI.' },
-              model: { type: 'string', minLength: 1, description: 'Its model as the CLI names it.' },
+              harness: { type: 'string', enum: ['claude-agent-acp', 'codex-acp', 'grok-build'], description: 'Its harness.' },
+              model: { type: 'string', minLength: 1, description: 'Its model as the harness names it.' },
               compaction_threshold: {
                 anyOf: [{ type: 'integer', exclusiveMinimum: 0, maximum: 2147483647 }, { type: 'null' }],
                 description: 'The context past which House compacts a conversation; null for never.',
@@ -165,7 +165,7 @@ export const LISTING: Listed[] = [
             },
             ['environment', 'model'],
           ),
-          example: { op: 'create', environment: '0199c5fd-aeeb-7757-a9fa-e923d5a4fd12', cli: 'claude-agent-acp', model: 'opus' },
+          example: { op: 'create', environment: '0199c5fd-aeeb-7757-a9fa-e923d5a4fd12', harness: 'claude-agent-acp', model: 'opus' },
         },
         request_send: {
           inputSchema: object(

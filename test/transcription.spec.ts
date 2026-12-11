@@ -89,7 +89,7 @@ it("asks House for each file a message links, one at a time in link order, then 
   expect(await prompts(hosted)).toEqual([]);
   first.release(answered(hosted.transcripts[0]!));
 
-  expect(await hosted.result(lastCall())).toHaveProperty('provider_session_id');
+  expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
   expect(await prompted(hosted, 0)).toEqual([block(text), transcribed(NOTE, NOTE_SAID), transcribed(VOICE, VOICE_SAID)]);
   expect(asked(hosted)).toEqual([NOTE, PLAN, VOICE].map((path) => ['conversation-1', lastMessage(), path]));
   expect(infoReads(hosted)).toEqual([]);
@@ -175,11 +175,11 @@ it("sends the transcription step while House holds a message's ask, then the ses
   expect(starting(hosted)).toEqual(['transcription']);
   ask.release({ body: { outcome: 'transcript', text: NOTE_SAID } });
   await until(() => starting(hosted).length > 1);
-  expect(starting(hosted)).toEqual(['transcription', 'session']);
+  expect(starting(hosted)).toEqual(['transcription', 'harness_session']);
   await rm(join(hosted.home, 'hold-new'));
-  expect(await hosted.result(lastCall())).toHaveProperty('provider_session_id');
+  expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
   await until(() => starting(hosted).length > 2);
-  expect(starting(hosted)).toEqual(['transcription', 'session', null]);
+  expect(starting(hosted)).toEqual(['transcription', 'harness_session', null]);
 });
 
 it('reports no idle while a message waits on House for its transcripts through several releases, and reports idle once its Result is returned', async () => {
@@ -223,7 +223,7 @@ it('ends its wait on House on an interrupt, refuses its message and writes no pr
   expect((await prompts(hosted)).map((prompt) => prompt.text)).toEqual(['@wait']);
 });
 
-it("asks House for a message's links after an interrupt whose cancel could not reach the CLI", async () => {
+it("asks House for a message's links after an interrupt whose cancel could not reach the harness", async () => {
   const hosted = await hostKit();
   hosted.transcribed = heard({ [NOTE]: NOTE_SAID });
   await opened(hosted);
@@ -265,7 +265,7 @@ it('downloads no speech engine, decoder or model, at its start or for an audio f
 
   hosted.call({ kind: 'message', text: `listen ${link(NOTE)}`, first: false });
 
-  expect(await hosted.result(lastCall())).toHaveProperty('provider_session_id');
+  expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
   expect(downloads(hosted)).toEqual([]);
   expect(existsSync(join(hosted.home, 'transcription'))).toBe(false);
 });

@@ -42,9 +42,9 @@ async function absent(path: string): Promise<void> {
 
 async function opened(hosted: Hosted, room: Room | null, name: string, conversation = 'conversation-1', agent = 'agent-1'): Promise<string> {
   hosted.call({ kind: 'open', conversation_id: conversation, agent_id: agent, room_ref: room?.ref ?? null, name });
-  const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
-  if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
-  return answer.provider_session_id;
+  const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
+  if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
+  return answer.harness_session_id;
 }
 
 function said(hosted: Hosted, text: string, fields: Record<string, unknown> = {}): void {
@@ -277,7 +277,7 @@ it("makes a conversation's copy at copies/<name>/<handle> from House's state lin
   hosted.call({ kind: 'kill', conversation_id: 'conversation-1', agent_id: 'agent-1' });
   await hosted.result(lastCall());
   await rm(copy, { recursive: true, force: true });
-  said(hosted, '@say again', { provider_session_id: session });
+  said(hosted, '@say again', { harness_session_id: session });
 
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(copy);
   expect(await held(copy)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'kept.jpg']);
@@ -650,7 +650,7 @@ it("reports a turn's end that leaves a file House refused, which the next prompt
   expect(reports(hosted)).toHaveLength(2);
 });
 
-it("opens a first prompt in a copy with House's lines, ending with the where-work-goes page, then the base instructions, taking the Room's parts from the copy's file for a CLI that reads one and after them for one that reads neither, with no read of owner-rules.md", async () => {
+it("opens a first prompt in a copy with House's lines, ending with the where-work-goes page, then the base instructions, taking the Room's parts from the copy's file for a harness that reads one and after them for one that reads neither, with no read of owner-rules.md", async () => {
   const routes = [{}, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }];
   const { hosted, notes } = await staged(routes);
   hosted.tools.shell = () => shelled(OWN_RULES);
@@ -719,16 +719,16 @@ it('moves the copies folder with the workspace and its records, keeping each man
   const taken = join(await temporaryDirectory(), 'taken');
   await mkdir(join(taken, 'copies'), { recursive: true });
   const refusal = 'settings-refused';
-  hosted.call({ input_id: refusal, conversation_id: null, agent_id: null, provider_session_id: null, kind: 'settings', workspace: taken });
+  hosted.call({ input_id: refusal, conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace: taken });
   expect(await hosted.result(refusal)).toEqual({ refused: `${taken} already holds ${join(taken, 'copies')}` });
   expect(await held(taken)).toEqual(['copies']);
   const workspace = join(await temporaryDirectory(), 'workspace');
   onTestFinished(() => rm(workspace, { recursive: true, force: true }));
 
-  hosted.call({ input_id: 'settings-move', conversation_id: null, agent_id: null, provider_session_id: null, kind: 'settings', workspace });
+  hosted.call({ input_id: 'settings-move', conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
   expect(await hosted.kit.exited).toBe(1);
   await hosted.restart();
-  said(hosted, '@say moved', { provider_session_id: session });
+  said(hosted, '@say moved', { harness_session_id: session });
 
   const moved = join(workspace, 'copies', 'Plan', 'notebook');
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(moved);
@@ -831,7 +831,7 @@ it("keeps at its first start the copy its session opened in of a conversation's 
   expect(hosted.kit.stderr()).not.toContain(working);
 });
 
-it("moves at its first start on this release each manifest its records name into Kit home and each living conversation's copy, a Run's included, followed or not, from conversations/<handle>/<name> to copies/<name>/<handle> with the sessions its CLIs keep for it, leaves a deleted conversation's kept copy and one whose target is taken where they are, naming the taken one in its log, resumes the moved conversation in its new copy and does nothing at the next start", async () => {
+it("moves at its first start on this release each manifest its records name into Kit home and each living conversation's copy, a Run's included, followed or not, from conversations/<handle>/<name> to copies/<name>/<handle> with the sessions its harnesses keep for it, leaves a deleted conversation's kept copy and one whose target is taken where they are, naming the taken one in its log, resumes the moved conversation in its new copy and does nothing at the next start", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}, {}, {}]);
   const sessions: string[] = [];
   for (const [index, name] of [[1, 'Plan'], [2, 'imp-1'], [3, 'Gone'], [4, 'Taken']] as const) sessions.push(await opened(hosted, notes, name, `conversation-${index}`, `agent-${index}`));
@@ -888,7 +888,7 @@ it("moves at its first start on this release each manifest its records name into
   expect(await records()).toEqual(written);
   expect(await held(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['Gone', 'Taken']);
   expect(await held(plan)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
-  told(hosted, 1, '@say again', { provider_session_id: sessions[0] });
+  told(hosted, 1, '@say again', { harness_session_id: sessions[0] });
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(plan);
   await turned(hosted, 2);
   expect(rooms.edits()).toEqual([]);
@@ -959,10 +959,10 @@ it("removes a clean copy idle for 24 hours once it makes a new copy and not at a
 
   await clock.shift(25 * HOUR);
   const turns = ended(hosted).length;
-  told(hosted, 2, '@say later', { provider_session_id: sessions[1] });
+  told(hosted, 2, '@say later', { harness_session_id: sessions[1] });
   await turned(hosted, turns + 1);
   expect(await killed(hosted, 2)).toEqual({});
-  told(hosted, 6, '@say again', { provider_session_id: sessions[5] });
+  told(hosted, 6, '@say again', { harness_session_id: sessions[5] });
   await turned(hosted, turns + 2);
   expect(await killed(hosted, 6)).toEqual({});
   await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -976,7 +976,7 @@ it("removes a clean copy idle for 24 hours once it makes a new copy and not at a
   expect(await held(copy(2))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
   for (const [at, index] of [3, 4, 5].entries()) expect(await contents(copy(index))).toEqual(kept[at]);
   expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toEqual([]);
-  told(hosted, 1, '@say again', { provider_session_id: sessions[0] });
+  told(hosted, 1, '@say again', { harness_session_id: sessions[0] });
 
   expect(await cwdOf(hosted, 'session/resume', 2)).toBe(copy(1));
   expect(await held(copy(1))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
@@ -1020,7 +1020,7 @@ it('runs the next turn of a conversation whose Kit ended halfway through removin
   expect(await readFile(join(copy, 'plan.md'), 'utf8')).toBe('Plant beans\n');
   await hosted.restart();
 
-  said(hosted, '@sh echo again >> plan.md', { provider_session_id: session });
+  said(hosted, '@sh echo again >> plan.md', { harness_session_id: session });
   const [batch] = await edited(rooms, 1);
 
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(copy);

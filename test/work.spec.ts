@@ -161,7 +161,7 @@ it('stays busy while the working directory holds a durable schedule when a sessi
   const tasks = join(hosted.workingDirectory, '.claude', 'scheduled_tasks.json');
   await writeFile(tasks, JSON.stringify({ tasks: [{ id: '7b99af94', cron: '0 3 1 1 *', prompt: 'say hi', createdAt: 1791648534000, recurring: true }] }));
 
-  hosted.call({ kind: 'message', text: '@say resumed', first: false, provider_session_id: 'session-earlier' });
+  hosted.call({ kind: 'message', text: '@say resumed', first: false, harness_session_id: 'session-earlier' });
   await until(() => ended(hosted)[0]);
   await settle();
   expect(hosted.idles).toHaveLength(1);
@@ -333,7 +333,7 @@ it('keeps work whose end never arrives busy until the Conversation process exits
   await until(() => hosted.idles[2]);
 });
 
-it('leaves a new Claude Code session to generate its own title and passes the CLI’s background reports through', async () => {
+it('leaves a new Claude Code session to generate its own title and passes the harness’s background reports through', async () => {
   const hosted = await opened('claude-agent-acp');
 
   const created = (await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!;
@@ -364,7 +364,7 @@ it('leaves a new Claude Code session to generate its own title and passes the CL
   });
 });
 
-it.each(['codex-acp', 'claude-agent-acp'])('sends a new %s session no prompt but the one its message carries, so the CLI names the session itself', async (kind) => {
+it.each(['codex-acp', 'claude-agent-acp'])('sends a new %s session no prompt but the one its message carries, so the harness names the session itself', async (kind) => {
   const hosted = await opened(kind);
 
   hosted.call({ kind: 'message', text: '@say first', first: false });

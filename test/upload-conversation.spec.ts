@@ -229,7 +229,7 @@ it('sends an upload House refuses with a refusal it marks retryable again under 
   expect(new Set(operations).size).toBe(1);
 });
 
-it("answers the CLI House's own words for an upload refusal it does not mark retryable, whatever its status, and the next upload lands it", async () => {
+it("answers the harness House's own words for an upload refusal it does not mark retryable, whatever its status, and the next upload lands it", async () => {
   const { hosted, room } = await copied();
   refusingFirstEdit(hosted, 500, { message: 'internal_error: House failed on this call; call again once', data: { code: 'internal_error', retryable: false } });
 

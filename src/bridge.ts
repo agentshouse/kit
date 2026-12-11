@@ -9,7 +9,7 @@ import { CONVERSATION_GIT_HEADER, CONVERSATION_META_KEY, FUNCTION_RUN_META_KEY }
 import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import type { Staged } from './binaries.ts';
-import { loginPath } from './clis.ts';
+import { loginPath } from './harnesses.ts';
 import { changedPaths, DEFAULT_MAX_SIZE, updateAnswer, updateChanges, UPDATE_PATH, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath, type Finished } from './files.ts';
 import { answered, carried, held, judgement, type Answer, type Pass } from './hold.ts';

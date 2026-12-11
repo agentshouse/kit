@@ -27,7 +27,7 @@ function blockOf(prompt: Prompt): string {
   return prompt[0]!.text;
 }
 
-it("begins a first message with House's lines, ending with the where-work-goes page, then the base instructions, the same for every CLI, reading nothing through House for it and naming no `conversation` action", async () => {
+it("begins a first message with House's lines, ending with the where-work-goes page, then the base instructions, the same for every harness, reading nothing through House for it and naming no `conversation` action", async () => {
   const kinds = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   const hosted = await hostKit(kinds.map((kind) => ({ kind })), { skills: 'all', tools: { guide: catalogue(SKILLS) } });
   hosted.tools.shell = () => shelled(OWN_RULES);

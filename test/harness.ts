@@ -7,7 +7,7 @@ const ADAPTER = fileURLToPath(new URL('./adapter.ts', import.meta.url));
 const APP_SERVER = fileURLToPath(new URL('./app-server.ts', import.meta.url));
 const DEVICE_LOGIN = fileURLToPath(new URL('./device-login.ts', import.meta.url));
 const STARTED = fileURLToPath(new URL('./started.ts', import.meta.url));
-const CLI = fileURLToPath(import.meta.url);
+const HARNESS = fileURLToPath(import.meta.url);
 
 export const BINS: Record<string, string> = {
   'codex-acp': 'codex',
@@ -35,7 +35,7 @@ export interface Updated {
   ended?: true;
 }
 
-export function placeUserCli(directory: string, kind: string, release = RELEASES[kind]!): string {
+export function placeUserHarness(directory: string, kind: string, release = RELEASES[kind]!): string {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, BINS[kind]!);
   const staged = `${path}.${process.pid}`;
@@ -43,9 +43,9 @@ export function placeUserCli(directory: string, kind: string, release = RELEASES
     staged,
     [
       '#!/bin/sh',
-      `export ADAPTER_KIND=${kind} CLI_PATH="$0" CLI_RELEASE=${release}`,
+      `export ADAPTER_KIND=${kind} HARNESS_PATH="$0" HARNESS_RELEASE=${release}`,
       `if [ "$1" = --version ]; then ${kind === 'grok-build' ? `${process.execPath} ${STARTED} version; ` : ''}echo '${VERSION_LINES[kind]!(release)}'; exit 0; fi`,
-      `if [ "$1" = update ]; then exec ${process.execPath} ${CLI} update ${kind} "$0"; fi`,
+      `if [ "$1" = update ]; then exec ${process.execPath} ${HARNESS} update ${kind} "$0"; fi`,
       `case " $* " in *" --device-auth "*|*" --claudeai "*|*" --with-api-key "*) exec ${process.execPath} ${DEVICE_LOGIN} "$@" ;; esac`,
       `case " $* " in *" app-server "*) exec ${process.execPath} ${APP_SERVER} "$@" ;; esac`,
       `exec ${process.execPath} ${ADAPTER} "$@"`,
@@ -57,9 +57,9 @@ export function placeUserCli(directory: string, kind: string, release = RELEASES
   return path;
 }
 
-export function linkUserCli(home: string, directory: string, kind: string, release = RELEASES[kind]!): string {
+export function linkUserHarness(home: string, directory: string, kind: string, release = RELEASES[kind]!): string {
   const link = join(directory, BINS[kind]!);
-  const target = placeUserCli(join(home, 'versions', release), kind, release);
+  const target = placeUserHarness(join(home, 'versions', release), kind, release);
   const staged = `${link}.${process.pid}`;
   mkdirSync(directory, { recursive: true });
   symlinkSync(target, staged);
@@ -76,7 +76,7 @@ export function updatesRun(home: string): Updated[] {
     .map((line) => JSON.parse(line) as Updated);
 }
 
-function updateUserCli(kind: string, path: string): void {
+function updateUserHarness(kind: string, path: string): void {
   const home = join(process.env.HOME!, '.agents', 'house');
   const log = (entry: Updated) => appendFileSync(join(home, 'updates.log'), `${JSON.stringify(entry)}\n`);
   recordStart('update');
@@ -94,13 +94,13 @@ function updateUserCli(kind: string, path: string): void {
   if (existsSync(next)) {
     const release = readFileSync(next, 'utf8').trim();
     rmSync(next);
-    if (lstatSync(path).isSymbolicLink()) linkUserCli(home, dirname(path), kind, release);
-    else placeUserCli(dirname(path), kind, release);
+    if (lstatSync(path).isSymbolicLink()) linkUserHarness(home, dirname(path), kind, release);
+    else placeUserHarness(dirname(path), kind, release);
   }
   log({ kind, path, ended: true });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === 'update') updateUserCli(process.argv[3]!, process.argv[4]!);
-  else placeUserCli(process.argv[3]!, process.argv[2]!, process.argv[4]);
+  if (process.argv[2] === 'update') updateUserHarness(process.argv[3]!, process.argv[4]!);
+  else placeUserHarness(process.argv[3]!, process.argv[2]!, process.argv[4]);
 }

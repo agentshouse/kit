@@ -4,10 +4,10 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { RELEASES, updatesRun } from './cli.ts';
+import { RELEASES, updatesRun } from './harness.ts';
 import { settle, until } from './double.ts';
 import { hostKit, installHeld, lastCall, type Hosted } from './environment.ts';
-import { MODELS } from './fixtures/clis/session-options.ts';
+import { MODELS } from './fixtures/harnesses/session-options.ts';
 import { alive } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
 
@@ -39,7 +39,7 @@ it('reports idle once no turn runs and not while a turn runs without waiting on 
   await until(() => hosted.idles[2]);
 });
 
-it('reports idle once its deadline ends a model read whose CLI never answers', async () => {
+it('reports idle once its deadline ends a model read whose harness never answers', async () => {
   const hosted = await hostKit([{}], { environment: { NODE_OPTIONS: `--import=${FAST_MODEL_READ}` } });
   await mkdir(join(hosted.home, 'signed-in'), { recursive: true });
   await writeFile(join(hosted.home, 'signed-in', 'claude-agent-acp'), '');
@@ -53,7 +53,7 @@ it('reports idle once its deadline ends a model read whose CLI never answers', a
   expect((await hosted.adapterLog()).some((entry) => entry.releasedProbe !== undefined)).toBe(false);
 });
 
-it('does not report idle while a CLI House asks for installs, and reports it once that CLI is reported', async () => {
+it('does not report idle while a harness House asks for installs, and reports it once that harness is reported', async () => {
   const hosted = await hostKit();
   const hold = await installHeld(hosted);
   await settle();
@@ -121,7 +121,7 @@ it('counts a turn waiting on a non-secret question as idle', async () => {
   await until(() => hosted.idles[2]);
 });
 
-it('does not count a turn waiting on a question as idle while its CLI reports a running background job', async () => {
+it('does not count a turn waiting on a question as idle while its harness reports a running background job', async () => {
   const hosted = await hostKit();
   await opened(hosted);
   await until(() => hosted.idles[1]);
@@ -138,7 +138,7 @@ it('does not count a turn waiting on a question as idle while its CLI reports a 
   await until(() => hosted.idles[2]);
 });
 
-it('holds the exit of a placed Kit release while its CLI reports a running background job, and not for a process the conversation left, and ends once the job ended', async () => {
+it('holds the exit of a placed Kit release while its harness reports a running background job, and not for a process the conversation left, and ends once the job ended', async () => {
   const hosted = await hostKit();
   await serveRelease(hosted, await released('0.2.1-c000000000002'));
   await opened(hosted);
@@ -193,7 +193,7 @@ it.each(['codex-acp', 'claude-agent-acp'])('does not report idle while %s report
   await until(() => hosted.idles[2]);
 });
 
-it('drops an idle report House did not take once the CLI reports a running background job', async () => {
+it('drops an idle report House did not take once the harness reports a running background job', async () => {
   const hosted = await hostKit();
   await until(() => hosted.idles[0]);
   const endedAtReport: number[] = [];

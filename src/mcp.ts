@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseDocument } from 'yaml';
 import { retryDelay } from './api.ts';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { carried, retryAt } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { operationId } from './operation.ts';

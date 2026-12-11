@@ -5,7 +5,7 @@ import { dirname, join, relative } from 'node:path';
 import type { KitSkills } from '@agentshouse/kit-wire';
 import { GUIDE, listSkills, readSkill } from '@agentshouse/skills';
 import { parse } from 'yaml';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { fetched } from './files.ts';
 import { frontmatter } from './frontmatter.ts';
 import { kitHome, readConfiguration, readEnrolment, readHome, writeHome } from './home.ts';

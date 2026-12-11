@@ -4,7 +4,7 @@ import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { house } from './api.ts';
 import { conversationCaller } from './bridge.ts';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { LocalCopies } from './copies.ts';
 import {
   earlierPrefix,

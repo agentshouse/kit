@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { CLIS, adapterArchive } from '../src/clis.ts';
+import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const RELEASE_FILES = join(ROOT, 'scripts', 'release-files.mjs');
@@ -48,10 +48,10 @@ it('builds one Kit archive with the Kit package, its dependencies, its one comma
 });
 
 it('builds one archive per adapter the package pins, holding that adapter and its bin but no optional platform package', async () => {
-  const adapters = Object.keys(CLIS).filter((kind) => CLIS[kind]!.adapter !== null);
+  const adapters = Object.keys(HARNESSES).filter((kind) => HARNESSES[kind]!.adapter !== null);
   expect((await readdir(release)).sort()).toEqual([...adapters.map((kind) => adapterArchive(kind)), `kit-${KIT_PACKAGE.version}.tar.gz`].sort());
   for (const kind of adapters) {
-    const adapter = CLIS[kind]!.adapter!;
+    const adapter = HARNESSES[kind]!.adapter!;
     const listed = entries(join(release, adapterArchive(kind)));
     expect(adapterArchive(kind)).toBe(`${kind}-${KIT_PACKAGE.peerDependencies[adapter.package]}.tar.gz`);
     expect(listed).toContainEqual(expect.stringMatching(new RegExp(` node_modules/${adapter.package}/package\\.json$`)));

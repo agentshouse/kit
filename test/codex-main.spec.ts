@@ -7,19 +7,19 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
-import { placeUserCli } from './cli.ts';
+import { placeUserHarness } from './harness.ts';
 import { until } from './double.ts';
 
 const LAUNCHER = fileURLToPath(new URL('../src/codex-main.ts', import.meta.url));
 
-it('passes on whole a character the CLI writes across two chunks', async () => {
+it('passes on whole a character the harness writes across two chunks', async () => {
   const home = await mkdtemp(join(tmpdir(), 'codex-main-'));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   const first = `${JSON.stringify({ jsonrpc: '2.0', method: 'thread/started', params: {} })}\n`;
   const split = `${JSON.stringify({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { delta: 'Привет' } })}\n`;
-  const cli = join(home, 'codex');
+  const harness = join(home, 'codex');
   await writeFile(
-    cli,
+    harness,
     [
       '#!/usr/bin/env node',
       `const bytes = Buffer.from(${JSON.stringify(first + split)});`,
@@ -28,9 +28,9 @@ it('passes on whole a character the CLI writes across two chunks', async () => {
       "process.stdin.once('data', () => process.stdout.write(bytes.subarray(at)));",
     ].join('\n'),
   );
-  await chmod(cli, 0o755);
+  await chmod(harness, 0o755);
 
-  const launcher = spawn(process.execPath, [LAUNCHER], { env: { ...process.env, HOUSE_KIT_CODEX: cli } });
+  const launcher = spawn(process.execPath, [LAUNCHER], { env: { ...process.env, HOUSE_KIT_CODEX: harness } });
   onTestFinished(() => void launcher.kill('SIGKILL'));
   let written = '';
   launcher.stdout.setEncoding('utf8').on('data', (chunk: string) => (written += chunk));
@@ -51,13 +51,13 @@ async function wrapped(afk: boolean): Promise<Wrapped> {
   const home = await mkdtemp(join(tmpdir(), 'codex-main-'));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, '.agents', 'house'), { recursive: true });
-  const cli = placeUserCli(join(home, 'bin'), 'codex-acp');
+  const harness = placeUserHarness(join(home, 'bin'), 'codex-acp');
   const socket = join(home, 'stream.sock');
   const server = createServer(() => undefined).listen(socket);
   onTestFinished(() => void server.close());
   await once(server, 'listening');
   const launcher = spawn(process.execPath, [LAUNCHER, 'app-server'], {
-    env: { ...process.env, HOME: home, HOUSE_KIT_CODEX: cli, HOUSE_KIT_CODEX_STREAM: socket, ...(afk ? { HOUSE_KIT_AFK: '1' } : {}) },
+    env: { ...process.env, HOME: home, HOUSE_KIT_CODEX: harness, HOUSE_KIT_CODEX_STREAM: socket, ...(afk ? { HOUSE_KIT_AFK: '1' } : {}) },
   });
   onTestFinished(() => void launcher.kill('SIGKILL'));
   const heard: Record<string, any>[] = [];

@@ -12,7 +12,7 @@ import { DEFAULT_MAX_SIZE, LocalCopies, updateChanges, UPDATE_PATH, type Answere
 import { restart, restartPlaced } from './end.ts';
 import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordPlannedRestart, roomsFolder, takePlannedRestart } from './home.ts';
 import { Calls } from './calls.ts';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { moveEarlier } from './earlier.ts';
 import { IdleCopies } from './idle-copies.ts';
 import { foldKitIntoHouse } from './one-command.ts';
@@ -251,7 +251,7 @@ export async function resident(): Promise<void> {
     .then(() => restartEnded.forget())
     .catch(report);
   logged(agents.refresh());
-  agents.updateClis();
+  agents.updateHarnesses();
   connection = holdConnection({
     opened: () => {
       conversations.opened();

@@ -51,7 +51,7 @@ export class Work {
     this.changed = changed;
   }
 
-  async open(_cli: string): Promise<Record<string, string>> {
+  async open(_harness: string): Promise<Record<string, string>> {
     return {};
   }
 
@@ -269,12 +269,12 @@ class CodexWork extends Work {
     this.tapped = tapped;
   }
 
-  override async open(cli: string): Promise<Record<string, string>> {
+  override async open(harness: string): Promise<Record<string, string>> {
     this.path = join(socketDirectory(), `${randomUUID()}.sock`);
     this.server = createServer((socket) => this.connected(socket));
     this.server.listen(this.path);
     await once(this.server, 'listening');
-    return { CODEX_PATH: codexLauncher(), HOUSE_KIT_CODEX: cli, HOUSE_KIT_CODEX_STREAM: this.path };
+    return { CODEX_PATH: codexLauncher(), HOUSE_KIT_CODEX: harness, HOUSE_KIT_CODEX_STREAM: this.path };
   }
 
   protected override take(message: Message): void {

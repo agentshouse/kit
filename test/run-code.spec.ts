@@ -99,15 +99,15 @@ async function opened(
   room: Room,
   name: string,
   repository: { url: string; code: Code } | null,
-): Promise<{ provider_session_id?: string; refused?: string }> {
+): Promise<{ harness_session_id?: string; refused?: string }> {
   hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, repository }, mode: null });
-  return (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
+  return (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
 }
 
 async function session(hosted: Hosted, index: number, room: Room, name: string, url: string, code: Code): Promise<string> {
   const answer = await opened(hosted, index, room, name, { url, code });
-  if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
-  return answer.provider_session_id;
+  if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
+  return answer.harness_session_id;
 }
 
 async function logged(hosted: Hosted, method: string): Promise<Record<string, unknown>[]> {
@@ -167,7 +167,7 @@ function worktrees(clone: string): string[] {
     .filter((line) => line.startsWith('worktree '));
 }
 
-it("gives a Run the clone's folder on whatever branch it has checked out, a new worktree beside the clone on its starter's branch or else its name, from the branch or commit the Room's list names for its entry at its first turn or else origin's default, or the existing worktree passed, starting its CLI in its copy every time and giving each later session of the Run, resumed or opened again, the folder its first had", async () => {
+it("gives a Run the clone's folder on whatever branch it has checked out, a new worktree beside the clone on its starter's branch or else its name, from the branch or commit the Room's list names for its entry at its first turn or else origin's default, or the existing worktree passed, starting its harness in its copy every time and giving each later session of the Run, resumed or opened again, the folder its first had", async () => {
   const { hosted, notes } = await staged([CLAUDE, CLAUDE, CLAUDE, CLAUDE, CLAUDE]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
@@ -201,10 +201,10 @@ it("gives a Run the clone's folder on whatever branch it has checked out, a new 
 
   await turn(hosted, 2, '@say first');
   expect(await killed(hosted, 2)).toEqual({});
-  await turn(hosted, 2, '@say again', { provider_session_id: second });
+  await turn(hosted, 2, '@say again', { harness_session_id: second });
 
   expect(await killed(hosted, 3)).toEqual({});
-  expect(await opened(hosted, 3, notes, 'imp-3', { url: app.url, code: { kind: 'new_worktree' } })).toHaveProperty('provider_session_id');
+  expect(await opened(hosted, 3, notes, 'imp-3', { url: app.url, code: { kind: 'new_worktree' } })).toHaveProperty('harness_session_id');
 
   expect(await cwdOf(hosted, 'session/resume', 0)).toBe(copyOf(hosted, 'imp-2'));
   expect(await codeOf(hosted, 'session/resume', 0)).toEqual([folders[1]]);
@@ -320,20 +320,20 @@ it("reads the Room's settings/repositories.md past a long read's 100 KB cut, fol
   ]);
 });
 
-it("starts each CLI in the Run's copy, told the code folder only as a path, and has it write there without asking: Claude Code by its settings' additional directories at the session's start and its resume, Codex in the full access Kit opens it in and Grok Build with its sandbox off and every tool approved, no adapter taking the folder as an added directory, which would load the repository's own skills; a Run with no repository gets no code folder", async () => {
+it("starts each harness in the Run's copy, told the code folder only as a path, and has it write there without asking: Claude Code by its settings' additional directories at the session's start and its resume, Codex in the full access Kit opens it in and Grok Build with its sandbox off and every tool approved, no adapter taking the folder as an added directory, which would load the repository's own skills; a Run with no repository gets no code folder", async () => {
   const { hosted, notes } = await staged([CLAUDE, { kind: 'codex-acp' }, { kind: 'grok-build' }, CLAUDE, { kind: 'codex-acp' }]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
   const claude = await session(hosted, 1, notes, 'imp-1', app.url, { kind: 'main' });
   const codex = await session(hosted, 2, notes, 'imp-2', app.url, { kind: 'main' });
   await session(hosted, 3, notes, 'imp-3', app.url, { kind: 'main' });
-  for (const index of [4, 5]) expect(await opened(hosted, index, notes, `ask-${index}`, null)).toHaveProperty('provider_session_id');
+  for (const index of [4, 5]) expect(await opened(hosted, index, notes, `ask-${index}`, null)).toHaveProperty('harness_session_id');
   for (const index of [1, 2]) {
     await turn(hosted, index, '@say first');
     expect(await killed(hosted, index)).toEqual({});
   }
-  await turn(hosted, 1, '@say again', { provider_session_id: claude });
-  await turn(hosted, 2, '@say again', { provider_session_id: codex });
+  await turn(hosted, 1, '@say again', { harness_session_id: claude });
+  await turn(hosted, 2, '@say again', { harness_session_id: codex });
 
   for (const [index, name] of ['imp-1', 'imp-2', 'imp-3', 'ask-4', 'ask-5'].entries()) {
     expect(await cwdOf(hosted, 'session/new', index)).toBe(copyOf(hosted, name));
@@ -371,7 +371,7 @@ it("removes no worktree and no branch where a Run's conversation is deleted or i
   expect(worktrees(clone)).toHaveLength(3);
 
   const workspace = join(await temporaryDirectory(), 'workspace');
-  hosted.call({ input_id: 'settings-refused', conversation_id: null, agent_id: null, provider_session_id: null, kind: 'settings', workspace });
+  hosted.call({ input_id: 'settings-refused', conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
   expect(await hosted.result('settings-refused')).toEqual({
     refused: `${repositories(hosted)} is not empty, and Kit moves no clone or worktree; move them yourself, then change the workspace`,
   });
@@ -393,7 +393,7 @@ it("keeps a Run's code folder through an opening whose copy, gone once the Run w
   rooms.omitted.add(notes.ref);
   expect(await opened(hosted, 1, notes, 'imp-1', repository)).toEqual({ refused: NO_COPY });
   rooms.omitted.delete(notes.ref);
-  expect(await opened(hosted, 1, notes, 'imp-1', repository)).toHaveProperty('provider_session_id');
+  expect(await opened(hosted, 1, notes, 'imp-1', repository)).toHaveProperty('harness_session_id');
 
   expect(await cwdOf(hosted, 'session/new', 1)).toBe(copyOf(hosted, 'imp-1'));
   expect(await codeOf(hosted, 'session/new', 1)).toEqual([join(`${clone}.worktrees`, 'imp-1')]);

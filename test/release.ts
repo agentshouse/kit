@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLIS, adapterArchive } from '../src/clis.ts';
+import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
 import type { Hosted } from './environment.ts';
 import { temporaryHome } from './kit.ts';
 
 const LINUX = fileURLToPath(new URL('../bin/connect-linux.sh', import.meta.url));
 
-export const ADAPTED = Object.keys(CLIS).filter((kind) => CLIS[kind]!.adapter !== null);
+export const ADAPTED = Object.keys(HARNESSES).filter((kind) => HARNESSES[kind]!.adapter !== null);
 
 export interface Released {
   version: string;
@@ -57,7 +57,7 @@ export async function releasedOnNode(version: string, nodeBuild: string): Promis
   for (const kind of ADAPTED) {
     adapters[kind] = await archive(`adapter ${kind}`, async (work) => {
       await mkdir(join(work, 'node_modules', '.bin'), { recursive: true });
-      await writeFile(join(work, 'node_modules', '.bin', CLIS[kind]!.adapter!.bin), `#!/bin/sh\necho ${adapterArchive(kind)}\n`, { mode: 0o755 });
+      await writeFile(join(work, 'node_modules', '.bin', HARNESSES[kind]!.adapter!.bin), `#!/bin/sh\necho ${adapterArchive(kind)}\n`, { mode: 0o755 });
       return packed(work, 'node_modules');
     });
   }
@@ -119,7 +119,7 @@ export function callUpdate(hosted: Hosted, id: string, release: string): void {
     kind: 'update',
     conversation_id: null,
     agent_id: null,
-    provider_session_id: null,
+    harness_session_id: null,
     release,
   });
 }

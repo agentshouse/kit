@@ -25,7 +25,7 @@ function send(hosted: Hosted, frame: HouseOneWayCall | KitCall): void {
   hosted.house.connections.at(-1)!.send(frame);
 }
 
-type FunctionCall = Omit<KitCallOf<'run_function'>, 'type' | 'input_id' | 'provider_session_id'>;
+type FunctionCall = Omit<KitCallOf<'run_function'>, 'type' | 'input_id' | 'harness_session_id'>;
 
 function call(script: string, fields: Partial<FunctionCall> = {}): FunctionCall {
   return {
@@ -263,7 +263,7 @@ it('starts a run id once however often House delivers it, answering each deliver
   const frame: KitCall = {
     type: 'input',
     input_id: 'run-delivered-again',
-    provider_session_id: null,
+    harness_session_id: null,
     ...call(`echo ran >> ${directory}/runs; echo once`),
   };
   const answered = () => hosted.results.filter((result) => idOf(result, 'call') === 'run-delivered-again');

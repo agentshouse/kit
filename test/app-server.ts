@@ -11,7 +11,7 @@ const hung = existsSync(join(home, 'hung-app-server'));
 
 appendFileSync(join(home, 'app-server.log'), `${JSON.stringify(process.argv.slice(2))}\n`);
 if (hung) {
-  // An idle tick each minute keeps a hung app server alive after its input ends, as a CLI stuck in its start stays.
+  // An idle tick each minute keeps a hung app server alive after its input ends, as a harness stuck in its start stays.
   setInterval(() => undefined, 60_000);
 }
 

@@ -5,7 +5,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { signedOut, startAdapter, type Adapter } from './acp.ts';
 import type { House } from './api.ts';
-import { CLIS, KIT_RELEASE, below, cliEnvironment, installCli, locate, run, updateCli, versionOf } from './clis.ts';
+import { HARNESSES, KIT_RELEASE, below, harnessEnvironment, installHarness, locate, run, updateHarness, versionOf } from './harnesses.ts';
 import { agentBase, kitHome, reinstall } from './home.ts';
 import { heldSettings } from './settings.ts';
 
@@ -19,7 +19,7 @@ type Offer = Pick<ReportedAgentKind, 'signed_in' | 'api_key' | 'provider' | 'mod
 type Reading = Offer & Pick<ReportedAgentKind, 'release' | 'failure' | 'installing'>;
 
 interface Link {
-  cli: string;
+  harness: string;
   target: string | null;
   release: string | null;
   watcher: FSWatcher | null;
@@ -47,23 +47,23 @@ function values(options: SessionConfigSelectOptions): string[] {
   return choices(options).map((entry) => entry.value);
 }
 
-const CLI_DEFAULT = 'default';
+const HARNESS_DEFAULT = 'default';
 
 function effortsOf(option: ReturnType<typeof select>): string[] {
-  return option === undefined ? [] : values(option.options).filter((value) => value !== CLI_DEFAULT);
+  return option === undefined ? [] : values(option.options).filter((value) => value !== HARNESS_DEFAULT);
 }
 
 function named(options: SessionConfigSelectOptions) {
-  const listed = choices(options).filter((entry) => entry.value !== CLI_DEFAULT);
+  const listed = choices(options).filter((entry) => entry.value !== HARNESS_DEFAULT);
   return listed.filter((entry, at) => listed.findIndex((first) => first.name === entry.name) === at);
 }
 
 function starting(model: NonNullable<ReturnType<typeof select>>, effort: ReturnType<typeof select>): Pick<Offer, 'default_model' | 'default_effort'> {
   const current = choices(model.options).find((entry) => entry.value === model.currentValue);
-  const name = current?.value === CLI_DEFAULT ? current.description : current?.name;
+  const name = current?.value === HARNESS_DEFAULT ? current.description : current?.name;
   return {
     default_model: named(model.options).find((entry) => entry.name === name)?.value ?? null,
-    default_effort: effort === undefined || effort.currentValue === CLI_DEFAULT ? null : effort.currentValue,
+    default_effort: effort === undefined || effort.currentValue === HARNESS_DEFAULT ? null : effort.currentValue,
   };
 }
 
@@ -131,16 +131,16 @@ function keyedOf({ api_key, provider }: Pick<Offer, 'api_key' | 'provider'>): Pi
   return { ...(api_key === undefined ? {} : { api_key }), ...(provider === undefined ? {} : { provider }) };
 }
 
-async function offer(kind: string, cli: string, known: Offer, signal = AbortSignal.timeout(MODEL_READ_MS)): Promise<Offer> {
-  const { signedIn: probe, key } = CLIS[kind]!;
+async function offer(kind: string, harness: string, known: Offer, signal = AbortSignal.timeout(MODEL_READ_MS)): Promise<Offer> {
+  const { signedIn: probe, key } = HARNESSES[kind]!;
   const keyed = await key.read();
   // A sign-in check that has not answered in half a minute counts as signed out rather than stalling the report.
-  if ('command' in probe && !keyed.api_key && (await run(cli, probe.command, 30_000, false, signal, await cliEnvironment(kind))).status !== 0) {
+  if ('command' in probe && !keyed.api_key && (await run(harness, probe.command, 30_000, false, signal, await harnessEnvironment(kind))).status !== 0) {
     return { ...SIGNED_OUT, ...keyed };
   }
   let adapter: Adapter | undefined;
   try {
-    adapter = await startAdapter(kind, cli, kitHome(), client({ name: '@agentshouse/kit' }), () => null, {}, signal);
+    adapter = await startAdapter(kind, harness, kitHome(), client({ name: '@agentshouse/kit' }), () => null, {}, signal);
     signal.throwIfAborted();
     if ('initializeMeta' in probe) {
       const method = adapter.initialized._meta?.[probe.initializeMeta];
@@ -166,7 +166,7 @@ async function offer(kind: string, cli: string, known: Offer, signal = AbortSign
 }
 
 function reported(kind: string, reading: Reading): ReportedAgentKind {
-  const { minimum, update } = CLIS[kind]!;
+  const { minimum, update } = HARNESSES[kind]!;
   return {
     kind,
     release: reading.release,
@@ -177,13 +177,13 @@ function reported(kind: string, reading: Reading): ReportedAgentKind {
     ...keyedOf(reading),
     models: reading.models,
     modes: reading.modes,
-    full_access: CLIS[kind]!.fullAccess,
+    full_access: HARNESSES[kind]!.fullAccess,
     ...(reading.default_model === null ? {} : { default_model: reading.default_model }),
     ...(reading.default_effort === null ? {} : { default_effort: reading.default_effort }),
   };
 }
 
-const NOT_READY = "the Agent's CLI is not ready on this computer";
+const NOT_READY = "the Agent's AI is not ready on this computer";
 
 async function sshHostKey(): Promise<string | null> {
   // Listing a local host key takes a moment, so ten seconds only bounds a stuck ssh-keygen.
@@ -279,12 +279,12 @@ export class Agents {
     return reading.then(() => undefined);
   }
 
-  updateClis(): void {
+  updateHarnesses(): void {
     this.updating = this.loaded
       .then(async () => {
         for (const kind of this.desired.agents) {
           if (this.installs.has(kind) || !this.readings.get(kind)?.release) continue;
-          const failure = await updateCli(kind);
+          const failure = await updateHarness(kind);
           if (failure !== null) process.stderr.write(`kit: ${kind} did not update: ${failure}\n`);
         }
       })
@@ -296,17 +296,17 @@ export class Agents {
     this.changed();
   }
 
-  cli(kind: string): Promise<string> {
+  harness(kind: string): Promise<string> {
     return this.queue(kind, async () => {
       const owner = {};
       const missing = this.readings.get(kind)?.release === null;
       const resolved = await this.resolve(kind, undefined, owner);
-      if (!('cli' in resolved)) {
+      if (!('harness' in resolved)) {
         this.update(kind, resolved);
         throw new Error(NOT_READY);
       }
       if (missing || this.installs.get(kind) === owner) this.readModels(kind, resolved).catch(logged);
-      return resolved.cli;
+      return resolved.harness;
     });
   }
 
@@ -322,7 +322,7 @@ export class Agents {
       await this.examine(
         kind,
         known,
-        (kind, cli) => offer(kind, cli, known, AbortSignal.any([signal, AbortSignal.timeout(MODEL_READ_MS)])),
+        (kind, harness) => offer(kind, harness, known, AbortSignal.any([signal, AbortSignal.timeout(MODEL_READ_MS)])),
         signal,
         owner,
       );
@@ -377,12 +377,12 @@ export class Agents {
     if (found !== null) return found;
     this.installs.set(kind, owner);
     this.report().catch(logged);
-    const installing = this.installing.catch(() => undefined).then(() => installCli(kind, signal));
+    const installing = this.installing.catch(() => undefined).then(() => installHarness(kind, signal));
     this.installing = installing;
     const failure = await installing;
     if (failure !== null) throw new Error(failure);
     const installed = await locate(kind, signal);
-    if (installed === null) throw new Error(`the login shell does not find ${CLIS[kind]!.bin} after its install`);
+    if (installed === null) throw new Error(`the login shell does not find ${HARNESSES[kind]!.bin} after its install`);
     return installed;
   }
 
@@ -390,39 +390,39 @@ export class Agents {
     kind: string,
     signal?: AbortSignal,
     owner?: object,
-  ): Promise<{ cli: string; release: string } | Reading> {
-    let cli: string;
+  ): Promise<{ harness: string; release: string } | Reading> {
+    let harness: string;
     try {
-      cli = await this.ensure(kind, signal, owner);
+      harness = await this.ensure(kind, signal, owner);
     } catch (error) {
       const failure = causeOf(error);
       process.stderr.write(`kit: ${kind} did not install: ${failure}\n`);
       return { release: null, failure, ...SIGNED_OUT };
     }
-    const release = await versionOf(kind, cli, signal);
-    await this.linked(kind, cli, release);
-    if (release === null) return { release: null, failure: `${cli} --version names no version`, ...SIGNED_OUT };
-    return { cli, release };
+    const release = await versionOf(kind, harness, signal);
+    await this.linked(kind, harness, release);
+    if (release === null) return { release: null, failure: `${harness} --version names no version`, ...SIGNED_OUT };
+    return { harness, release };
   }
 
-  private async linked(kind: string, cli: string, release: string | null): Promise<void> {
+  private async linked(kind: string, harness: string, release: string | null): Promise<void> {
     const known = this.links.get(kind);
-    if (known?.cli === cli && known.watcher !== null) return;
-    const target = await realpath(cli).catch(() => null);
+    if (known?.harness === harness && known.watcher !== null) return;
+    const target = await realpath(harness).catch(() => null);
     const watcher =
-      known !== undefined && known.watcher !== null && dirname(known.cli) === dirname(cli) ? known.watcher : this.watchFolder(kind, cli, known?.watcher ?? null);
-    this.links.set(kind, { cli, target, release, watcher });
+      known !== undefined && known.watcher !== null && dirname(known.harness) === dirname(harness) ? known.watcher : this.watchFolder(kind, harness, known?.watcher ?? null);
+    this.links.set(kind, { harness, target, release, watcher });
   }
 
-  private watchFolder(kind: string, cli: string, replaced: FSWatcher | null): FSWatcher | null {
+  private watchFolder(kind: string, harness: string, replaced: FSWatcher | null): FSWatcher | null {
     replaced?.close();
     try {
-      return watch(dirname(cli), () => this.folderChanged(kind)).on('error', (error) => {
+      return watch(dirname(harness), () => this.folderChanged(kind)).on('error', (error) => {
         logged(error);
         this.links.delete(kind);
       });
     } catch (error) {
-      process.stderr.write(`kit: Kit does not watch ${dirname(cli)} for ${kind}: ${causeOf(error)}\n`);
+      process.stderr.write(`kit: Kit does not watch ${dirname(harness)} for ${kind}: ${causeOf(error)}\n`);
       return null;
     }
   }
@@ -444,33 +444,33 @@ export class Agents {
       });
   }
 
-  private async readLink(kind: string): Promise<{ cli: string; release: string } | null> {
+  private async readLink(kind: string): Promise<{ harness: string; release: string } | null> {
     const link = this.links.get(kind);
     if (link === undefined) return null;
-    const target = await realpath(link.cli).catch(() => null);
-    const release = await versionOf(kind, link.cli);
-    if (target === null || (await realpath(link.cli).catch(() => null)) !== target) return null;
+    const target = await realpath(link.harness).catch(() => null);
+    const release = await versionOf(kind, link.harness);
+    if (target === null || (await realpath(link.harness).catch(() => null)) !== target) return null;
     this.links.set(kind, { ...link, target, release });
-    return release === null || (target === link.target && release === link.release) ? null : { cli: link.cli, release };
+    return release === null || (target === link.target && release === link.release) ? null : { harness: link.harness, release };
   }
 
-  private async readModels(kind: string, { cli, release }: { cli: string; release: string }): Promise<void> {
+  private async readModels(kind: string, { harness, release }: { harness: string; release: string }): Promise<void> {
     const read = this.nextRead(kind);
-    const offered = await offer(kind, cli, this.readings.get(kind) ?? SIGNED_OUT);
+    const offered = await offer(kind, harness, this.readings.get(kind) ?? SIGNED_OUT);
     if (this.reads.get(kind) === read) this.update(kind, { release, failure: null, ...offered });
   }
 
   private async examine(
     kind: string,
     known: Offer,
-    read: (kind: string, cli: string, known: Offer) => Promise<Offer>,
+    read: (kind: string, harness: string, known: Offer) => Promise<Offer>,
     signal?: AbortSignal,
     owner?: object,
   ): Promise<void> {
     const current = this.nextRead(kind);
     const resolved = await this.queue(kind, () => this.resolve(kind, signal, owner), signal);
     const reading =
-      'cli' in resolved ? { release: resolved.release, failure: null, ...(await read(kind, resolved.cli, known)) } : resolved;
+      'harness' in resolved ? { release: resolved.release, failure: null, ...(await read(kind, resolved.harness, known)) } : resolved;
     if (this.reads.get(kind) === current && !signal?.aborted) this.hold(kind, reading);
   }
 

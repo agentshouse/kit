@@ -24,8 +24,8 @@ async function recordedEarlier(hosted: Hosted, index: number, name: string, sess
   await writeFile(join(places, `conversation-${index}.json`), JSON.stringify({ session, folder: name, run: { copy } }));
 }
 
-function earlierSession(index: number): { provider_session_id: string } {
-  return { provider_session_id: `earlier-session-${index}` };
+function earlierSession(index: number): { harness_session_id: string } {
+  return { harness_session_id: `earlier-session-${index}` };
 }
 
 async function held(folder: string): Promise<string[]> {
@@ -51,9 +51,9 @@ async function staged(routes: RouteOverrides[], hosting: Hosting = {}): Promise<
 async function session(hosted: Hosted, index: number, room: Room | null, name: string, run = false): Promise<string> {
   const ran = run ? { run: { name, repository: null } } : {};
   hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room?.ref ?? null, name, ...ran });
-  const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
-  if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
-  return answer.provider_session_id;
+  const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
+  if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
+  return answer.harness_session_id;
 }
 
 function told(hosted: Hosted, index: number, text: string, fields: Record<string, unknown> = {}): void {
@@ -225,7 +225,7 @@ it("keeps a Run's new copy while its process runs, removes it once the Run is id
   await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
 
   expect(await readFile(join(worked, 'b.md'), 'utf8')).toBe('mine\n');
-  await turn(hosted, 1, '@sh echo again >> plan.md', { provider_session_id: made });
+  await turn(hosted, 1, '@sh echo again >> plan.md', { harness_session_id: made });
   expect((await opening(hosted, 'session/resume', 0)).cwd).toBe(imp);
   await until(() => (notes.files.get('plan.md')!.content === 'Plant beans\nmine\nagain\n' ? true : undefined));
   expect(await killed(hosted, 1)).toEqual({});
@@ -384,10 +384,10 @@ it("opens every Claude Code session, a Run's and its owner's alike, with the nam
   expect(await killed(hosted, 2)).toEqual({});
   expect(await killed(hosted, 4)).toEqual({});
 
-  await turn(hosted, 2, '@say again', { provider_session_id: named });
-  await turn(hosted, 4, '@say again', { provider_session_id: scouted });
+  await turn(hosted, 2, '@say again', { harness_session_id: named });
+  await turn(hosted, 4, '@say again', { harness_session_id: scouted });
   expect(await killed(hosted, 3)).toEqual({});
-  await turn(hosted, 3, '@say started', { provider_session_id: unprompted, first: true });
+  await turn(hosted, 3, '@say started', { harness_session_id: unprompted, first: true });
 
   const options = (opened: { _meta: Record<string, unknown> }) => (opened._meta.claudeCode as { options: Record<string, unknown> } | undefined)?.options;
   expect((await opening(hosted, 'session/new', 0))._meta).toEqual({});

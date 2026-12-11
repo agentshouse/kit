@@ -24,7 +24,7 @@ const OPERATION = 'agents.house/agent-operation';
 
 const called = (received: Received) => received.body as McpCall;
 
-it("reaches House under the Kit credential naming each process's own conversation, and never shows the credential to the CLI", async () => {
+it("reaches House under the Kit credential naming each process's own conversation, and never shows the credential to the harness", async () => {
   const hosted = await hostKit([{}, { kind: 'claude-agent-acp' }]);
   await opened(hosted);
   await opened(hosted, 'conversation-2', 'agent-2');
@@ -55,7 +55,7 @@ it.each([60, 120])("opens a conversation and answers its house calls under a Kit
 
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1' });
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   directed(hosted, '@house search {"query":"one"}');
   expect((await runs(hosted, 1)).map((ran) => ran.status)).toEqual([0]);
 });
@@ -315,7 +315,7 @@ it('refuses arguments that are no JSON object and a file it cannot read in one l
   const form = 'house: the arguments are one JSON object, in single quotes or on stdin after -, like';
   expect((await runs(hosted, 6)).map((ran) => ran.stderr)).toEqual([
     `${form} house shell '{"command":"rg -n \\"deadline\\" rooms/team-notes"}'\n`,
-    `${form} house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","cli":"claude-agent-acp","model":"opus"}'\n`,
+    `${form} house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","harness":"claude-agent-acp","model":"opus"}'\n`,
     'house: upload needs "file", a local file\n',
     'house: absent.txt is not a readable file\n',
     'house: . is a folder; upload one file at a time\n',

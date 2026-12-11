@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { CLIS, adapterArchive } from '../src/clis.ts';
+import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
 import { temporaryHome } from './kit.ts';
 import { ADAPTED, placing, released, releasedOnNode, served, sha256 } from './release.ts';
 
@@ -64,7 +64,7 @@ it('places a release in a directory of its own beside the launchers that start i
   expect(await readdir(join(prefix, 'bin'))).toEqual(['house']);
   expect(started(prefix)).toBe(`${prefix}/releases/${one.version}/bin/node|// house ${one.version}|status|1|${prefix}\n`);
   for (const kind of ADAPTED) {
-    const adapter = join(prefix, 'releases', one.version, 'adapters', kind, 'node_modules', '.bin', CLIS[kind]!.adapter!.bin);
+    const adapter = join(prefix, 'releases', one.version, 'adapters', kind, 'node_modules', '.bin', HARNESSES[kind]!.adapter!.bin);
     expect(spawnSync(adapter, { encoding: 'utf8' }).stdout).toBe(`${adapterArchive(kind)}\n`);
   }
   house.requests.length = 0;

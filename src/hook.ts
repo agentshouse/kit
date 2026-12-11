@@ -94,9 +94,9 @@ async function addCodexEntry(): Promise<void> {
   await trusted();
 }
 
-function said(cli: string): (error: Error) => void {
+function said(harness: string): (error: Error) => void {
   return (error) => {
-    process.stderr.write(`kit: ${cli}'s hook could not be added: ${error.message}\n`);
+    process.stderr.write(`kit: ${harness}'s hook could not be added: ${error.message}\n`);
   };
 }
 

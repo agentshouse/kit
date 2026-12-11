@@ -84,7 +84,7 @@ it.each([
   ['a Sandbox', { HOUSE_KIT_SANDBOX: '1' }],
   ["a VPS or a person's computer", {}],
 ])(
-  "on %s keeps a process idle inside the window House handed, ends it once the window has passed since its conversation's last turn ended, tells House, and resumes its provider session at the next message",
+  "on %s keeps a process idle inside the window House handed, ends it once the window has passed since its conversation's last turn ended, tells House, and resumes its harness session at the next message",
   async (_environment, environment) => {
     const { hosted, shift } = await staged({ environment: environment as Record<string, string> });
     hosted.idleEnd(WINDOW_SECONDS);
@@ -137,7 +137,7 @@ it('starts no process for the next message before House has answered the report 
   expect(await sessions(hosted)).toHaveLength(2);
 });
 
-it('ends a process whose turn ended while its CLI still held a steer it then refused', async () => {
+it('ends a process whose turn ended while its harness still held a steer it then refused', async () => {
   const { hosted, shift } = await staged();
   hosted.idleEnd(WINDOW_SECONDS);
   hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
@@ -207,10 +207,10 @@ it('keeps a process with background work past the window and ends it once that w
   expect(ended(hosted)).toHaveLength(1);
 });
 
-it('keeps a process whose background work ended past the window for the turn its CLI then starts to answer that work', async () => {
+it('keeps a process whose background work ended past the window for the turn its harness then starts to answer that work', async () => {
   const { hosted, shift } = await staged();
   hosted.idleEnd(WINDOW_SECONDS);
-  // The CLI reads idle for a second and a half between its job's end and its turn, fifteen reads of the moved clock during an idle end's wait.
+  // The harness reads idle for a second and a half between its job's end and its turn, fifteen reads of the moved clock during an idle end's wait.
   await said(hosted, '@job job-1\n@unprompted 0 @gate go;@jobdone job-1;@hold 1500;@started;@say answered;@ended\n@say started');
   const pid = await processOf(hosted);
   await shift(2 * HOUR);

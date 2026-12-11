@@ -116,8 +116,8 @@ function record(names: readonly string[], listed: readonly string[], approved: n
 async function opened(hosted: Hosted, index: number, room: Room, name: string, run = false): Promise<void> {
   const ran = run ? { run: { name, repository: null } } : {};
   hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
-  const answer = (await hosted.result(lastCall())) as { provider_session_id?: string; refused?: string };
-  if (answer.provider_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
+  const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
+  if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
 }
 
 function copyOf(hosted: Hosted, handle: string, name: string): string {

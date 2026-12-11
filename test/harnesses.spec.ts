@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:f
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { BINS, RELEASES, linkUserCli, placeUserCli, updatesRun } from './cli.ts';
+import { BINS, RELEASES, linkUserHarness, placeUserHarness, updatesRun } from './harness.ts';
 import { LOCATIONS } from './curl.ts';
 import { idOf, settle, until } from './double.ts';
 import { clocked, hostKit, lastCall, outcome, userBin, type Hosted } from './environment.ts';
@@ -75,23 +75,23 @@ async function initialized(hosted: Hosted): Promise<Record<string, unknown>[]> {
 it.each(KINDS)('runs the %s its login shell finds, through its adapter or itself, with no home or configuration variable of its own', async (kind) => {
   const hosted = await hostKit([{ kind }], {
     prepare: async (home) => {
-      placeUserCli(join(accountOf(home), '.local', 'bin'), kind, '0.0.1');
+      placeUserHarness(join(accountOf(home), '.local', 'bin'), kind, '0.0.1');
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
+  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
 
   const [entry] = await initialized(hosted);
-  const cli = join(userBin(hosted.home), BINS[kind]!);
+  const harness = join(userBin(hosted.home), BINS[kind]!);
   const env = entry!.env as Record<string, string | undefined>;
-  expect(entry!.cli).toEqual({ path: cli, release: RELEASES[kind] });
+  expect(entry!.harness).toEqual({ path: harness, release: RELEASES[kind] });
   const executable = EXECUTABLES[kind];
   if (executable === undefined) {
-    expect(env.CLI_PATH).toBe(cli);
+    expect(env.HARNESS_PATH).toBe(harness);
     expect((entry!.argv as string[]).slice(2)).toEqual(['--sandbox', 'off', 'agent', '--no-leader', 'stdio']);
   } else {
-    expect(env[executable]).toBe(cli);
-    expect(env.CLI_PATH).toBeUndefined();
+    expect(env[executable]).toBe(harness);
+    expect(env.HARNESS_PATH).toBeUndefined();
   }
   expect(env.CODEX_PATH).toBe(kind === 'codex-acp' ? join(hosted.home, 'launchers', 'codex') : undefined);
   expect(env.CLAUDE_CODE_ENTRYPOINT).toBe(kind === 'claude-agent-acp' ? 'claude-agent-acp' : undefined);
@@ -103,11 +103,11 @@ it('opens and resumes Claude sessions under the adapter entrypoint instead of an
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     environment: { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' },
   });
-  const opened = (await open(hosted, 'conversation-1')) as { provider_session_id: string };
+  const opened = (await open(hosted, 'conversation-1')) as { harness_session_id: string };
   hosted.call({ kind: 'kill' });
   await hosted.result(lastCall());
 
-  hosted.call({ kind: 'message', provider_session_id: opened.provider_session_id, text: '@say resumed', first: false });
+  hosted.call({ kind: 'message', harness_session_id: opened.harness_session_id, text: '@say resumed', first: false });
   await hosted.result(lastCall());
 
   const entries = await initialized(hosted);
@@ -117,7 +117,7 @@ it('opens and resumes Claude sessions under the adapter entrypoint instead of an
     'claude-agent-acp',
   ]);
   expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/resume')!.params).toMatchObject({
-    sessionId: opened.provider_session_id,
+    sessionId: opened.harness_session_id,
   });
 });
 
@@ -131,7 +131,7 @@ it.each(KINDS)('gives a %s conversation its login shell PATH with Kit shims and 
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
+  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
   await answer(hosted, 'conversation-1', `@sh command -v ${BINS[kind]}; user-tool`);
   const ran = (await hosted.adapterLog()).find((entry) => 'sh' in entry);
   expect(ran).toMatchObject({
@@ -155,14 +155,14 @@ it.each([
   ['grok-build', '1.0.61'],
 ])('runs a %s replaced between two conversations at its new version in the second while the first keeps its own', async (kind, next) => {
   const hosted = await hostKit([{ kind }]);
-  const cli = join(userBin(hosted.home), BINS[kind]!);
+  const harness = join(userBin(hosted.home), BINS[kind]!);
   await open(hosted, 'conversation-1');
 
-  placeUserCli(userBin(hosted.home), kind, next);
+  placeUserHarness(userBin(hosted.home), kind, next);
   await open(hosted, 'conversation-2');
 
-  expect(await answer(hosted, 'conversation-2', '@version')).toBe(`${cli} ${next}`);
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${cli} ${RELEASES[kind]}`);
+  expect(await answer(hosted, 'conversation-2', '@version')).toBe(`${harness} ${next}`);
+  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
 });
 
 it.each(KINDS)('runs a %s its official installer placed beneath the home when the login profile lacks a user binary directory', async (kind) => {
@@ -173,25 +173,25 @@ it.each(KINDS)('runs a %s its official installer placed beneath the home when th
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
+  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
   await answer(hosted, 'conversation-1', `@sh command -v ${BINS[kind]}; ${BINS[kind]} --version`);
 
   const entry = (await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!;
-  const cli = join(accountOf(hosted.home), LOCATIONS[kind]!, BINS[kind]!);
-  expect(entry.cli).toEqual({ path: cli, release: RELEASES[kind] });
+  const harness = join(accountOf(hosted.home), LOCATIONS[kind]!, BINS[kind]!);
+  expect(entry.harness).toEqual({ path: harness, release: RELEASES[kind] });
   expect((await hosted.adapterLog()).find((entry) => 'sh' in entry)).toMatchObject({
     status: 0,
-    stdout: expect.stringContaining(`${cli}\n`),
+    stdout: expect.stringContaining(`${harness}\n`),
     stderr: '',
   });
   expect((entry.env as Record<string, string>).PATH.split(':').filter((path) => path === join(accountOf(hosted.home), '.local', 'bin'))).toHaveLength(1);
 });
 
-it("runs a conversation on a CLI below its minimum, reported with the minimum and the CLI's update command, while a CLI that did not install refuses its own", async () => {
+it("runs a conversation on a harness below its minimum, reported with the minimum and the harness's update command, while a harness that did not install refuses its own", async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }], {
     prepare: async (home) => {
-      placeUserCli(userBin(home), 'codex-acp', '0.150.0');
-      placeUserCli(userBin(home), 'grok-build', '1.0.58');
+      placeUserHarness(userBin(home), 'codex-acp', '0.150.0');
+      placeUserHarness(userBin(home), 'grok-build', '1.0.58');
       await rm(join(userBin(home), 'claude'));
       await writeFile(join(home, 'install-fail'), 'claude-agent-acp\n');
     },
@@ -200,12 +200,12 @@ it("runs a conversation on a CLI below its minimum, reported with the minimum an
   expect(reported.find((agent) => agent.kind === 'codex-acp')).toMatchObject({ kind: 'codex-acp', release: '0.150.0', minimum: '0.166.0', update: 'codex update', failure: null });
   expect(reported.find((agent) => agent.kind === 'grok-build')).toMatchObject({ kind: 'grok-build', release: '1.0.58', minimum: '1.0.59', update: 'grok update', failure: null });
 
-  expect(await open(hosted, 'conversation-1', 'agent-1')).toEqual({ provider_session_id: expect.any(String) });
+  expect(await open(hosted, 'conversation-1', 'agent-1')).toEqual({ harness_session_id: expect.any(String) });
   expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${join(userBin(hosted.home), 'codex')} 0.150.0`);
-  expect(await open(hosted, 'conversation-2', 'agent-2')).toEqual({ refused: "the Agent's CLI is not ready on this computer" });
+  expect(await open(hosted, 'conversation-2', 'agent-2')).toEqual({ refused: "the Agent's AI is not ready on this computer" });
 });
 
-it('reads a CLI once, its sign-in and models, when a conversation installs it after its install failed at Kit start', async () => {
+it('reads a harness once, its sign-in and models, when a conversation installs it after its install failed at Kit start', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     prepare: async (home) => {
       await rm(join(userBin(home), 'claude'));
@@ -216,7 +216,7 @@ it('reads a CLI once, its sign-in and models, when a conversation installs it af
   await report(hosted, (agents) => agents.some((agent) => typeof agent.failure === 'string'));
   await rm(join(hosted.home, 'install-fail'));
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
+  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
 
   await report(hosted, (agents) =>
     agents.some((agent) => agent.release === RELEASES['claude-agent-acp'] && agent.signed_in === true && (agent.models as unknown[]).length > 0),
@@ -225,7 +225,7 @@ it('reads a CLI once, its sign-in and models, when a conversation installs it af
   expect(await probes(hosted)).toBe(1);
 });
 
-it('starts no second CLI and reads nothing when a conversation opens on a CLI the Kit read, though its sign-in and models changed since', async () => {
+it('starts no second harness and reads nothing when a conversation opens on a harness the Kit read, though its sign-in and models changed since', async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
   await report(hosted, (agents) => agents.length === 1);
   await idled(hosted, 0);
@@ -245,10 +245,10 @@ it('starts no second CLI and reads nothing when a conversation opens on a CLI th
   expect(reported(hosted)).toHaveLength(reports);
 });
 
-it("reports the read of a CLI's latest link change when an earlier read of the same CLI ends after it", async () => {
+it("reports the read of a harness's latest link change when an earlier read of the same harness ends after it", async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
-      linkUserCli(home, userBin(home), 'grok-build');
+      linkUserHarness(home, userBin(home), 'grok-build');
       await signIn(home, 'grok-build');
     },
   });
@@ -258,11 +258,11 @@ it("reports the read of a CLI's latest link change when an earlier read of the s
   await mkdir(join(hosted.home, 'models'));
   await offer('grok-older');
   await writeFile(join(hosted.home, 'probe-hold'), 'grok-older');
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
+  linkUserHarness(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
   await until(async () => (await hosted.adapterLog()).some((entry) => entry.heldProbe === 'grok-older'));
 
   await offer('grok-newer');
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', '1.0.62');
+  linkUserHarness(hosted.home, userBin(hosted.home), 'grok-build', '1.0.62');
   await report(hosted, (agents) => (agents[0]!.models as { model: string }[])[0]!.model === 'grok-newer');
   await rm(join(hosted.home, 'probe-hold'));
   await until(async () => (await hosted.adapterLog()).some((entry) => entry.releasedProbe === 'grok-older'));
@@ -275,28 +275,28 @@ it.each(KINDS)("runs a %s whose link the update command at Kit start moved at th
   const hosted = await hostKit([{ kind }], {
     untilIdle: false,
     prepare: async (home) => {
-      linkUserCli(home, userBin(home), kind);
+      linkUserHarness(home, userBin(home), kind);
       await writeFile(join(home, `update-${kind}`), NEXT[kind]!);
       await writeFile(join(home, 'update-hold'), '');
     },
   });
-  const cli = join(userBin(hosted.home), BINS[kind]!);
+  const harness = join(userBin(hosted.home), BINS[kind]!);
   await until(() => updatesRun(hosted.home).findLast((update) => update.held));
 
   await open(hosted, 'conversation-1');
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${cli} ${RELEASES[kind]}`);
+  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
   await rm(join(hosted.home, 'update-hold'));
   await report(hosted, (agents) => agents.some((agent) => agent.release === NEXT[kind]));
   await open(hosted, 'conversation-2');
 
-  expect(await readlink(cli)).toBe(join(hosted.home, 'versions', NEXT[kind]!, BINS[kind]!));
-  expect(await answer(hosted, 'conversation-2', '@version')).toBe(`${cli} ${NEXT[kind]}`);
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${cli} ${RELEASES[kind]}`);
+  expect(await readlink(harness)).toBe(join(hosted.home, 'versions', NEXT[kind]!, BINS[kind]!));
+  expect(await answer(hosted, 'conversation-2', '@version')).toBe(`${harness} ${NEXT[kind]}`);
+  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
   expect(alive(hosted.kit.pid)).toBe(true);
   expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart')).toHaveLength(1);
 });
 
-it("runs each chosen CLI's own update command once when Kit starts, through the CLI its login shell finds, before it first reports idle", async () => {
+it("runs each chosen harness's own update command once when Kit starts, through the harness its login shell finds, before it first reports idle", async () => {
   const hosted = await hostKit(KINDS.map((kind) => ({ kind })));
 
   await until(() => hosted.idles[0]);
@@ -310,7 +310,7 @@ it("runs each chosen CLI's own update command once when Kit starts, through the 
   expect(updatesRun(hosted.home)).toEqual(expect.arrayContaining(ran));
 });
 
-it("runs no CLI's update command when the Kit goes idle after a turn, however long after its start", async () => {
+it("runs no harness's update command when the Kit goes idle after a turn, however long after its start", async () => {
   const clock = await clocked();
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], clock.hosting);
   const path = join(userBin(hosted.home), 'claude');
@@ -326,7 +326,7 @@ it("runs no CLI's update command when the Kit goes idle after a turn, however lo
   expect(updatesRun(hosted.home)).toEqual(run);
 });
 
-it("runs a CLI's update command at Kit start beside a conversation, and no message waits for one", async () => {
+it("runs a harness's update command at Kit start beside a conversation, and no message waits for one", async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     untilIdle: false,
     prepare: (home) => writeFile(join(home, 'update-hold'), ''),
@@ -342,10 +342,10 @@ it("runs a CLI's update command at Kit start beside a conversation, and no messa
   expect(updatesRun(hosted.home).every((update) => update.kind === 'claude-agent-acp' && update.path === join(userBin(hosted.home), 'claude'))).toBe(true);
 });
 
-it("reads a CLI whose link is repointed to another version, and reports that version with the models it offers", async () => {
+it("reads a harness whose link is repointed to another version, and reports that version with the models it offers", async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
-      linkUserCli(home, userBin(home), 'grok-build');
+      linkUserHarness(home, userBin(home), 'grok-build');
       await signIn(home, 'grok-build');
     },
   });
@@ -353,7 +353,7 @@ it("reads a CLI whose link is repointed to another version, and reports that ver
   await mkdir(join(hosted.home, 'models'));
   await writeFile(join(hosted.home, 'models', 'grok-build'), JSON.stringify([{ id: 'grok-5', name: 'Grok 5', efforts: ['high'] }]));
 
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
+  linkUserHarness(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
 
   await reportOf(hosted, [
     {
@@ -370,10 +370,10 @@ it("reads a CLI whose link is repointed to another version, and reports that ver
   ]);
 });
 
-it('reads the sign-in and models of a CLI whose link is repointed while a conversation opening on it looks the CLI up', async () => {
+it('reads the sign-in and models of a harness whose link is repointed while a conversation opening on it looks the harness up', async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
-      linkUserCli(home, userBin(home), 'grok-build');
+      linkUserHarness(home, userBin(home), 'grok-build');
       await signIn(home, 'grok-build');
     },
   });
@@ -382,7 +382,7 @@ it('reads the sign-in and models of a CLI whose link is repointed while a conver
   const looking = join(hosted.home, 'profile-looking');
   const gate = join(hosted.home, 'profile-gate');
   const profile = join(accountOf(hosted.home), '.profile');
-  // The login profile looks for its gate every twentieth of a second, so the conversation's lookup of its CLI waits only as long as the spec holds it.
+  // The login profile looks for its gate every twentieth of a second, so the conversation's lookup of its harness waits only as long as the spec holds it.
   await writeFile(profile, `${await readFile(profile, 'utf8')}: > "${looking}"\nwhile [ ! -e "${gate}" ]; do sleep 0.05; done\n`);
   await mkdir(join(hosted.home, 'models'));
   await writeFile(join(hosted.home, 'models', 'grok-build'), JSON.stringify([{ id: 'grok-5', name: 'Grok 5', efforts: ['high'] }]));
@@ -390,21 +390,21 @@ it('reads the sign-in and models of a CLI whose link is repointed while a conver
   const opening = lastCall();
   await until(() => existsSync(looking));
 
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
+  linkUserHarness(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
   await settle();
   await writeFile(gate, '');
 
-  expect(await hosted.result(opening)).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(opening)).toEqual({ harness_session_id: expect.any(String) });
   await report(hosted, (agents) => agents.some((agent) => agent.release === NEXT['grok-build'] && (agent.models as { model: string }[])[0]?.model === 'grok-5'));
   expect(await probes(hosted)).toBe(2);
 });
 
 it.each([
   ['its file is replaced at the same version', async (hosted: Hosted) => {
-    placeUserCli(userBin(hosted.home), 'grok-build');
+    placeUserHarness(userBin(hosted.home), 'grok-build');
   }],
   ['another file in its folder changes', (hosted: Hosted) => writeFile(join(userBin(hosted.home), 'other-tool'), '')],
-])("reads only a CLI's version when %s, as the one models read once its link is repointed shows, and sends no second idle report", async (_case, change) => {
+])("reads only a harness's version when %s, as the one models read once its link is repointed shows, and sends no second idle report", async (_case, change) => {
   const hosted = await hostKit([{ kind: 'grok-build' }], { prepare: (home) => signIn(home, 'grok-build') });
   await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
   await until(() => hosted.idles[0]);
@@ -416,7 +416,7 @@ it.each([
   await change(hosted);
   await until(async () => (await versionReads(hosted)) > reads);
   await settle();
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
+  linkUserHarness(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
   await report(hosted, (agents) => agents.some((agent) => agent.release === NEXT['grok-build']));
   await settle();
 
@@ -424,10 +424,10 @@ it.each([
   expect(hosted.idles).toHaveLength(idles);
 });
 
-it("reads a CLI's models once, at its new version, when its link is repointed while Kit reads its version", async () => {
+it("reads a harness's models once, at its new version, when its link is repointed while Kit reads its version", async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
-      linkUserCli(home, userBin(home), 'grok-build');
+      linkUserHarness(home, userBin(home), 'grok-build');
       await signIn(home, 'grok-build');
     },
   });
@@ -436,15 +436,15 @@ it("reads a CLI's models once, at its new version, when its link is repointed wh
   const probed = await probes(hosted);
   const hold = join(hosted.home, 'version-hold');
   const reading = join(hosted.home, 'version-reading');
-  const cli = join(hosted.home, 'versions', RELEASES['grok-build']!, BINS['grok-build']!);
+  const harness = join(hosted.home, 'versions', RELEASES['grok-build']!, BINS['grok-build']!);
   // The held version read looks for its gate every twentieth of a second, so it answers only once the spec lets it, through whatever the link then names.
   const held = `if [ "$1" = --version ] && [ -e "${hold}" ]; then : > "${reading}"; while [ -e "${hold}" ]; do sleep 0.05; done; exec "$0" "$@"; fi\n`;
-  await writeFile(cli, (await readFile(cli, 'utf8')).replace('#!/bin/sh\n', `#!/bin/sh\n${held}`));
+  await writeFile(harness, (await readFile(harness, 'utf8')).replace('#!/bin/sh\n', `#!/bin/sh\n${held}`));
   await writeFile(hold, '');
 
   await writeFile(join(userBin(hosted.home), 'other-tool'), '');
   await until(() => existsSync(reading));
-  linkUserCli(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
+  linkUserHarness(hosted.home, userBin(hosted.home), 'grok-build', NEXT['grok-build']);
   await settle();
   await rm(hold);
   await report(hosted, (agents) => agents.some((agent) => agent.release === NEXT['grok-build']));
@@ -453,22 +453,22 @@ it("reads a CLI's models once, at its new version, when its link is repointed wh
   expect(await probes(hosted)).toBe(probed + 1);
 });
 
-it("reads a CLI whose --version named no version again once a reinstall changes its folder, and reports its version with its models", async () => {
+it("reads a harness whose --version named no version again once a reinstall changes its folder, and reports its version with its models", async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
       await writeFile(join(userBin(home), BINS['grok-build']!), '#!/bin/sh\necho unreadable\n');
       await signIn(home, 'grok-build');
     },
   });
-  const cli = join(userBin(hosted.home), BINS['grok-build']!);
-  await report(hosted, (agents) => agents.some((agent) => agent.failure === `${cli} --version names no version`));
+  const harness = join(userBin(hosted.home), BINS['grok-build']!);
+  await report(hosted, (agents) => agents.some((agent) => agent.failure === `${harness} --version names no version`));
 
-  placeUserCli(userBin(hosted.home), 'grok-build');
+  placeUserHarness(userBin(hosted.home), 'grok-build');
 
   await report(hosted, (agents) => agents.some((agent) => agent.release === RELEASES['grok-build'] && agent.failure === null && agent.signed_in === true));
 });
 
-it("reads no CLI's version or models while its link's folder stays unchanged and no conversation opens, however long the Kit waits", async () => {
+it("reads no harness's version or models while its link's folder stays unchanged and no conversation opens, however long the Kit waits", async () => {
   const clock = await clocked();
   const hosted = await hostKit([{ kind: 'grok-build' }], { ...clock.hosting, prepare: (home) => signIn(home, 'grok-build') });
   await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
@@ -477,14 +477,14 @@ it("reads no CLI's version or models while its link's folder stays unchanged and
   const probed = await probes(hosted);
 
   await clock.shift(6 * HOUR);
-  // Two seconds of a Kit six hours past its start show no timer reads the CLI.
+  // Two seconds of a Kit six hours past its start show no timer reads the harness.
   await new Promise((resolve) => setTimeout(resolve, 2000));
 
   expect(await versionReads(hosted)).toBe(reads);
   expect(await probes(hosted)).toBe(probed);
 });
 
-it("ends a CLI's update command still running at its deadline, with every process it started, and reports idle with the CLI as it was", async () => {
+it("ends a harness's update command still running at its deadline, with every process it started, and reports idle with the harness as it was", async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     environment: { NODE_OPTIONS: `--import=${FAST_DEADLINES}` },
     prepare: (home) => writeFile(join(home, 'update-hold'), ''),
@@ -497,12 +497,12 @@ it("ends a CLI's update command still running at its deadline, with every proces
   expect(hosted.reports.at(-1)!.agents).toEqual([expect.objectContaining({ kind: 'claude-agent-acp', release: RELEASES['claude-agent-acp'], failure: null })]);
 });
 
-it('runs a CLI the login shell finds through a relative PATH entry from any working directory', async () => {
+it('runs a harness the login shell finds through a relative PATH entry from any working directory', async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: (home) => writeFile(join(accountOf(home), '.profile'), `PATH="${relative(process.cwd(), userBin(home))}:$PATH"\n`),
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
+  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
   expect(hosted.workingDirectory).not.toBe(process.cwd());
 });
 
@@ -512,19 +512,19 @@ it.each([
     async (home: string) => {
       await mkdir(join(home, 'physical', 'work'), { recursive: true });
       await symlink(join(home, 'physical', 'work'), join(home, 'link'));
-      placeUserCli(join(home, 'elsewhere'), 'grok-build', '1.0.62');
-      placeUserCli(join(home, 'physical', 'elsewhere'), 'grok-build', '1.0.63');
+      placeUserHarness(join(home, 'elsewhere'), 'grok-build', '1.0.62');
+      placeUserHarness(join(home, 'physical', 'elsewhere'), 'grok-build', '1.0.63');
       await writeFile(join(accountOf(home), '.profile'), `cd "${join(home, 'link')}"\nPATH="../elsewhere"\n`);
     },
   ],
   [
     'an empty entry in the directory it ends its profile in',
     async (home: string) => {
-      placeUserCli(join(home, 'there'), 'grok-build', '1.0.63');
+      placeUserHarness(join(home, 'there'), 'grok-build', '1.0.63');
       await writeFile(join(accountOf(home), '.profile'), `cd "${join(home, 'there')}"\nPATH=":$PATH"\n`);
     },
   ],
-])('runs the CLI the login shell runs through %s', async (_case, prepare) => {
+])('runs the harness the login shell runs through %s', async (_case, prepare) => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
       await rm(join(userBin(home), 'grok'));
@@ -532,19 +532,19 @@ it.each([
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ provider_session_id: expect.any(String) });
-  expect((await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!.cli).toMatchObject({ release: '1.0.63' });
+  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
+  expect((await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!.harness).toMatchObject({ release: '1.0.63' });
 });
 
 it.each([
-  ['its CLI session does not open', 'refuse-new', 'the session did not open'],
-  ['its CLI does not initialize', 'refuse-initialize', 'the CLI did not initialize'],
-])('keeps the sign-in and models the Kit last read for a CLI it reads again while %s', async (_, refusal, cause) => {
+  ['its harness session does not open', 'refuse-new', 'the session did not open'],
+  ['its harness does not initialize', 'refuse-initialize', 'the harness did not initialize'],
+])('keeps the sign-in and models the Kit last read for a harness it reads again while %s', async (_, refusal, cause) => {
   const hosted = await hostKit([{ kind: 'grok-build' }], { prepare: (home) => signIn(home, 'grok-build') });
   const [known] = await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
   await writeFile(join(hosted.home, refusal), '');
 
-  placeUserCli(userBin(hosted.home), 'grok-build', '1.0.61');
+  placeUserHarness(userBin(hosted.home), 'grok-build', '1.0.61');
 
   await until(() => hosted.kit.stderr().includes(`grok-build did not offer its models: ${cause}`));
   await settle();
@@ -564,7 +564,7 @@ it.each(KINDS)('reports %s signed out when its sign-in check passes but its adap
   expect(reported(hosted).at(-1)!.agents).toEqual([expect.objectContaining({ kind, signed_in: false })]);
 });
 
-it('ends the CLI an adapter started when the Kit reads that CLI and the adapter does not initialize', async () => {
+it('ends the harness an adapter started when the Kit reads that harness and the adapter does not initialize', async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }], {
     prepare: async (home) => {
       await signIn(home, 'codex-acp');
@@ -573,14 +573,14 @@ it('ends the CLI an adapter started when the Kit reads that CLI and the adapter 
     },
   });
 
-  await until(() => hosted.kit.stderr().includes('codex-acp did not offer its models: the CLI did not initialize'));
+  await until(() => hosted.kit.stderr().includes('codex-acp did not offer its models: the harness did not initialize'));
 
   const started = (await hosted.adapterLog()).filter((entry) => entry.appServer !== undefined);
   expect(started).toHaveLength(1);
   await until(() => !alive(started[0]!.appServer as number));
 });
 
-it('reports a model its CLI refuses to select, when it reads that CLI again, with the efforts the Kit last read for it', async () => {
+it('reports a model its harness refuses to select, when it reads that harness again, with the efforts the Kit last read for it', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], { prepare: (home) => signIn(home, 'claude-agent-acp') });
   await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
   await writeFile(join(hosted.home, 'refuse-model'), 'sonnet');
@@ -593,7 +593,7 @@ it('reports a model its CLI refuses to select, when it reads that CLI again, wit
     ]),
   );
 
-  placeUserCli(userBin(hosted.home), 'claude-agent-acp', '2.1.318');
+  placeUserHarness(userBin(hosted.home), 'claude-agent-acp', '2.1.318');
 
   await reportOf(hosted, [
     {

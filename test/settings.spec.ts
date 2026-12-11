@@ -71,7 +71,7 @@ async function otherFilesystem(): Promise<string> {
 }
 
 function callSettings(hosted: Hosted, change: Record<string, unknown>, input_id = `settings-${randomUUID()}`): string {
-  hosted.call({ input_id, conversation_id: null, agent_id: null, provider_session_id: null, kind: 'settings', ...change });
+  hosted.call({ input_id, conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', ...change });
   return input_id;
 }
 

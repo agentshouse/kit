@@ -103,7 +103,7 @@ it('changes no Local copy on the agents One-way call or a Kit call, and still ta
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   hosted.call({ kind: 'open' });
 
-  expect(await hosted.result(lastCall())).toHaveProperty('provider_session_id');
+  expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
   expect(hosted.house.requests.slice(asked).some((request) => request.path === '/kit/agents/desired/list')).toBe(true);
   expect(
     hosted.house.requests.slice(asked).filter((request) => request.path === '/kit/local-copies/selection/read' || request.path.startsWith('/kit/door/')),

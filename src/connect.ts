@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { HouseRefusal, kitAct } from './api.ts';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { otherAccountKit, takeOverEarlier } from './earlier.ts';
 import { kitHome, readDisconnected, readEnrolment, storedConfiguration, writeConfiguration } from './home.ts';
 import { DEFAULT_HOUSE, enrol, placeConnection } from './login.ts';

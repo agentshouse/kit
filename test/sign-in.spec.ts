@@ -3,7 +3,7 @@ import { access, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
-import { updatesRun } from './cli.ts';
+import { updatesRun } from './harness.ts';
 import { codexTrust } from './codex-trust.ts';
 import { DEVICE_LOGINS } from './device-login.ts';
 import { idOf, settle, until, without } from './double.ts';
@@ -34,7 +34,7 @@ async function signingIn(
     await new Promise((resolve) => setTimeout(resolve, 100));
     return { status, body: answer(holds.length) };
   });
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: kind, ends_in: 600 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: kind, ends_in: 600 });
   return { hosted, holds, call: lastCall() };
 }
 
@@ -91,7 +91,7 @@ it.each(['codex-acp', 'grok-build'])(
   },
 );
 
-it('reports a CLI signed out after a sign-in whose status check passes while its adapter still refuses a session as not signed in', async () => {
+it('reports a harness signed out after a sign-in whose status check passes while its adapter still refuses a session as not signed in', async () => {
   const home = await temporaryHome();
   await writeFile(join(home, 'signed-out'), '');
   const { hosted, holds, call } = await signingIn('codex-acp', undefined, 200, { home });
@@ -186,7 +186,7 @@ it('holds the page again after House answers its hold with a refusal it marks re
   ];
   let holds = 0;
   hosted.house.route('POST', '/kit/secret-inputs/await', () => answers[holds++] ?? { body: HELD });
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'grok-build', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'grok-build', ends_in: 600 });
 
   expect(await hosted.result(lastCall())).toEqual({});
 
@@ -205,7 +205,7 @@ it('ends the hold at once when House answers it with a 500 refusal it does not m
   expect(holds).toHaveLength(1);
 });
 
-it('reads a CLI once after its sign-in, reporting what that read found before it returns the result', async () => {
+it('reads a harness once after its sign-in, reporting what that read found before it returns the result', async () => {
   const { hosted, holds, call } = await signingIn('codex-acp');
   await until(() => holds[0]);
 
@@ -218,7 +218,7 @@ it('reads a CLI once after its sign-in, reporting what that read found before it
   expect(await probes(hosted)).toBe(1);
 });
 
-it('returns the result of a finished sign-in, with its CLI reported signed in, once the deadline ends a model read that CLI never answers, and then reports idle', async () => {
+it('returns the result of a finished sign-in, with its harness reported signed in, once the deadline ends a model read that harness never answers, and then reports idle', async () => {
   const home = await temporaryHome();
   await writeFile(join(home, 'hold-open'), '');
   const { hosted, holds, call } = await signingIn('codex-acp', () => HELD, 200, {
@@ -240,7 +240,7 @@ it('starts no second login for a sign-in call sent again while it runs, and retu
   hosted.connection.close(1001, 'shutting_down');
   await until(() => hosted.house.connections[1]);
 
-  hosted.call({ input_id: call, kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 600 });
+  hosted.call({ input_id: call, kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
   await settle();
   await finish(hosted, 'codex-acp');
 
@@ -262,7 +262,7 @@ it('starts no second login for a sign-in its reopened Kit connection sends after
   await hosted.result(call);
   await until(() => hosted.idles[1]);
 
-  hosted.call({ input_id: call, kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 600 });
+  hosted.call({ input_id: call, kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
 
   await until(() => hosted.results[1]);
   await settle();
@@ -291,7 +291,7 @@ it('ends a login that never prints its link when the time House gave the sign-in
   await writeFile(join(home, 'device-login-silent'), '');
   const hosted = await hostKit([{ kind: 'codex-acp' }], { home });
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 5 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 5 });
   const [login] = await until(async () => {
     const started = await logins(hosted).catch(() => []);
     return started.length > 0 && started;
@@ -302,7 +302,7 @@ it('ends a login that never prints its link when the time House gave the sign-in
   await until(() => hosted.kit.stderr().includes('the codex-acp sign-in reached the end House set for it'));
 });
 
-it('reports a CLI its sign-in installs as installing until the install ends, then as the Kit held it while the CLI signs in', async () => {
+it('reports a harness its sign-in installs as installing until the install ends, then as the Kit held it while the harness signs in', async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
   const codex = (report: Record<string, unknown>) =>
     (report.agents as { kind: string }[]).find((agent) => agent.kind === 'codex-acp');
@@ -319,14 +319,14 @@ it('reports a CLI its sign-in installs as installing until the install ends, the
     return { body: HELD };
   });
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
 
   await until(() => holds[0]);
   const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access: 'agent-full-access' };
   await until(() => JSON.stringify(hosted.reports.slice(before).map(codex)) === JSON.stringify([installing, held]));
 });
 
-it('keeps reporting a CLI installing when a sign-in queued behind its install runs out of time', async () => {
+it('keeps reporting a harness installing when a sign-in queued behind its install runs out of time', async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
   const codex = (report: Record<string, unknown>) =>
     (report.agents as { kind: string }[]).find((agent) => agent.kind === 'codex-acp');
@@ -334,10 +334,10 @@ it('keeps reporting a CLI installing when a sign-in queued behind its install ru
   await rm(join(userBin(hosted.home), 'codex'));
   await writeFile(join(hosted.home, 'install-stall-codex-acp'), '');
   const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access: 'agent-full-access' };
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
   await until(() => JSON.stringify(codex(hosted.reports.at(-1)!)) === JSON.stringify(installing));
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'codex-acp', ends_in: 1 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 1 });
 
   expect(await hosted.result(lastCall())).toEqual({});
   await until(() => hosted.kit.stderr().includes('the codex-acp sign-in reached the end House set for it'));
@@ -352,7 +352,7 @@ it('ends the install a sign-in started when the time House gave the sign-in runs
   onTestFinished(() => rm(hold, { force: true }));
   await rm(join(userBin(hosted.home), 'claude'));
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: 'claude-agent-acp', ends_in: 2 });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'claude-agent-acp', ends_in: 2 });
 
   expect(await hosted.result(lastCall())).toEqual({});
   await until(() => hosted.kit.stderr().includes('the claude-agent-acp sign-in reached the end House set for it'));
@@ -389,7 +389,7 @@ async function signingInByKey(kind: string, endpoint: string, prepare: (account:
     holds.push({ subject: idOf(request, 'subject'), body: without(request, 'subject') });
     return { body: { outcome: 'collected', content: { key: STAND_IN_KEY, endpoint } } };
   });
-  hosted.call({ kind: 'sign_in', conversation_id: null, cli: kind, ends_in: 600, api_key: true });
+  hosted.call({ kind: 'sign_in', conversation_id: null, harness: kind, ends_in: 600, api_key: true });
   return { hosted, holds, call: lastCall() };
 }
 
@@ -531,7 +531,7 @@ async function grokEnvironment(hosted: Hosted, cwd: string): Promise<Record<stri
 
 async function grokAgentEnvironment(hosted: Hosted): Promise<Record<string, string | undefined>> {
   hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1' });
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   return grokEnvironment(hosted, hosted.workingDirectory);
 }
 
@@ -605,7 +605,7 @@ it("runs Grok Build's update in the person's login shell without the key Kit hom
   expect(new Set(await keyedStarts(hosted, 'version'))).toEqual(new Set(['GROK_MODELS_BASE_URL XAI_API_KEY']));
 });
 
-it('ends a sign-in by key whose CLI settings it cannot read with their cause, writing nothing and naming no key', async () => {
+it('ends a sign-in by key whose harness settings it cannot read with their cause, writing nothing and naming no key', async () => {
   const settings = (account: string) => join(account, '.claude', 'settings.json');
   const { hosted, call } = await signingInByKey('claude-agent-acp', ENDPOINT, (account) => placeFile(settings(account), '{ "model": "opus", '));
 

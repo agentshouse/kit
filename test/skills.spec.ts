@@ -159,11 +159,11 @@ const OWN_FILES = {
 
 function callSettings(hosted: Hosted, change: Record<string, unknown>): string {
   const input_id = `settings-${randomUUID()}`;
-  hosted.call({ input_id, conversation_id: null, agent_id: null, provider_session_id: null, kind: 'settings', ...change });
+  hosted.call({ input_id, conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', ...change });
   return input_id;
 }
 
-it("installs every Skill of the package at the version the Kit pins, file for file, for the home it launches agent CLIs with, with a relative Claude link resolving to each", async () => {
+it("installs every Skill of the package at the version the Kit pins, file for file, for the home it launches harnesses with, with a relative Claude link resolving to each", async () => {
   const pinned = MANIFEST.dependencies[PACKAGE]!;
   expect(pinned).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   expect(JSON.parse(await readFile(join(PACKAGE_ROOT, 'package.json'), 'utf8'))).toMatchObject({ name: PACKAGE, version: pinned });

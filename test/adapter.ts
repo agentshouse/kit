@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { MODELS, SESSION_OPTIONS, type CliModel } from './fixtures/clis/session-options.ts';
+import { MODELS, SESSION_OPTIONS, type HarnessModel } from './fixtures/harnesses/session-options.ts';
 import { recordStart } from './started.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -17,9 +17,9 @@ const kind = process.env.ADAPTER_KIND ?? 'codex-acp';
 const home = join(process.env.HOME ?? '/tmp', '.agents', 'house');
 const signedIn = () => existsSync(join(home, 'signed-in', kind));
 const executable = process.env.CODEX_PATH ?? process.env.CLAUDE_CODE_EXECUTABLE;
-const cli =
+const harness =
   executable === undefined
-    ? { path: process.env.CLI_PATH, release: process.env.CLI_RELEASE }
+    ? { path: process.env.HARNESS_PATH, release: process.env.HARNESS_RELEASE }
     : {
         path: process.env.HOUSE_KIT_CODEX ?? executable,
         release: /\d+\.\d+\.\d+/.exec(spawnSync(executable, ['--version'], { encoding: 'utf8' }).stdout)?.[0],
@@ -51,7 +51,7 @@ function neverWritten(sessionId: string): RequestError {
 }
 
 const offered = join(home, 'models', kind);
-const models = existsSync(offered) ? (JSON.parse(readFileSync(offered, 'utf8')) as CliModel[]) : MODELS[kind]!;
+const models = existsSync(offered) ? (JSON.parse(readFileSync(offered, 'utf8')) as HarnessModel[]) : MODELS[kind]!;
 let model = models[0]!.id;
 let effort = models[0]!.effort ?? 'medium';
 let mode: string | undefined;
@@ -320,7 +320,7 @@ async function directive(
   const [name, ...rest] = line.slice(1).split(' ');
   const argument = rest.join(' ');
   if (name === 'say') await say(client, sessionId, argument.replaceAll('\\n', '\n'));
-  if (name === 'version') await say(client, sessionId, `${cli.path} ${cli.release}`);
+  if (name === 'version') await say(client, sessionId, `${harness.path} ${harness.release}`);
   if (name === 'note') await note(client, sessionId, argument);
   if (name === 'tool') await tool(client, sessionId, argument);
   if (name === 'subagent') await subagent(client, sessionId, argument);
@@ -365,7 +365,7 @@ async function directive(
     process.stdin.destroy();
     closeSync(0);
     log({ deaf: true });
-    // An idle tick each minute keeps the deaf CLI alive after it stops reading, as a hung one stays.
+    // An idle tick each minute keeps the deaf harness alive after it stops reading, as a hung one stays.
     setInterval(() => undefined, 60_000);
   }
   if (name === 'plan') {
@@ -385,7 +385,7 @@ async function directive(
   }
   if (name === 'later') {
     const [delay, ...text] = rest;
-    // The CLI starts a turn of its own the milliseconds its spec names after the prompted turn ends.
+    // The harness starts a turn of its own the milliseconds its spec names after the prompted turn ends.
     setTimeout(async () => {
       await turnStarted(client, sessionId);
       if (text.length > 0) await say(client, sessionId, text.join(' '));
@@ -395,7 +395,7 @@ async function directive(
   }
   if (name === 'itself') {
     const [delay, ...script] = rest;
-    // The CLI starts a turn of its own the milliseconds its spec names after the prompted turn ends.
+    // The harness starts a turn of its own the milliseconds its spec names after the prompted turn ends.
     setTimeout(async () => {
       await turnStarted(client, sessionId);
       for (const step of script.join(' ').split(';')) await directive(client, sessionId, step.trim());
@@ -404,7 +404,7 @@ async function directive(
   }
   if (name === 'unprompted') {
     const [delay, ...script] = rest;
-    // The CLI sends what its spec names the milliseconds it names after the prompt asked, in no turn of its own.
+    // The harness sends what its spec names the milliseconds it names after the prompt asked, in no turn of its own.
     setTimeout(async () => {
       for (const step of script.join(' ').split(';')) await directive(client, sessionId, step.trim());
     }, Number(delay));
@@ -424,7 +424,7 @@ async function directive(
   if (name === 'abandon' && !asks(sessionId, 'session/request_permission')) log({ unasked: 'session/request_permission' });
   else if (name === 'abandon') {
     const abandon = new AbortController();
-    // The CLI stops waiting on its question after the milliseconds its spec names.
+    // The harness stops waiting on its question after the milliseconds its spec names.
     setTimeout(() => abandon.abort(), Number(argument));
     const outcome = await client
       .request(
@@ -478,7 +478,7 @@ async function directive(
     });
   }
   if (name === 'config') {
-    effort = 'from-cli';
+    effort = 'from-harness';
     await client.notify('session/update', {
       sessionId,
       update: { sessionUpdate: 'config_option_update', configOptions: options() },
@@ -610,9 +610,9 @@ function authMethod(): { defaultAuthMethodId?: string } {
 
 const app = agent({ name: 'adapter-double' })
   .onRequest('initialize', ({ params }) => {
-    log({ method: 'initialize', params, env: process.env, argv: process.argv, cli });
+    log({ method: 'initialize', params, env: process.env, argv: process.argv, harness });
     forms = params.clientCapabilities?.elicitation?.form !== undefined;
-    if (existsSync(join(home, 'refuse-initialize'))) throw new RequestError(-32603, 'the CLI did not initialize');
+    if (existsSync(join(home, 'refuse-initialize'))) throw new RequestError(-32603, 'the harness did not initialize');
     return {
       protocolVersion: params.protocolVersion,
       agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
@@ -626,7 +626,7 @@ const app = agent({ name: 'adapter-double' })
     log({ method: 'session/new', params, sessionId });
     launched(sessionId, params._meta);
     if (appServer !== null) await threadOpen('thread/start', sessionId, params.cwd);
-    // The CLI asks a fifth of a second after it opens, with no prompt, once the Kit has taken the session.
+    // The harness asks a fifth of a second after it opens, with no prompt, once the Kit has taken the session.
     if (existsSync(join(home, 'ask-unprompted'))) setTimeout(() => void directive(client, sessionId, '@asked codex-permission'), 200);
     if (existsSync(join(home, 'refuse-new'))) throw new RequestError(-32603, 'the session did not open');
     if (existsSync(join(home, 'signed-out'))) throw RequestError.authRequired();
@@ -708,7 +708,7 @@ const app = agent({ name: 'adapter-double' })
     if (kind === 'claude-agent-acp') return { outcome: 'promptRequired' };
     const late = existsSync(join(home, 'late-new-turn'));
     void (async () => {
-      // A third of a second puts the new turn's first event well after the steer's answer, as a busy CLI sends it.
+      // A third of a second puts the new turn's first event well after the steer's answer, as a busy harness sends it.
       if (late) await new Promise((resolve) => setTimeout(resolve, 300));
       await turnStarted(client, params.sessionId);
       for (const line of steps) await directive(client, params.sessionId, line);

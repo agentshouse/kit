@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util';
 import type { z } from 'zod';
 import { HouseRefusal, post, retrying } from './api.ts';
 import { placeAppGit } from './app-git.ts';
-import { writeCodexRule } from './clis.ts';
+import { writeCodexRule } from './harnesses.ts';
 import { placeHook } from './hook.ts';
 import { forgetDisconnected, readDisconnected, readEnrolment, writeEnrolment } from './home.ts';
 import { refusalOf } from './refusals.ts';

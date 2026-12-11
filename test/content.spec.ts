@@ -483,7 +483,7 @@ it.each([
   ['codex-web', 1, ['title']],
   ['grok-tools', 1, ['title']],
 ] as [string, number, ('title' | 'cost')[]][])(
-  "sends neither the title nor the cost the CLI of %s reports in the session's state, and every turn it ends is Session content",
+  "sends neither the title nor the cost the harness of %s reports in the session's state, and every turn it ends is Session content",
   async (fixture, count, fields) => {
     const { hosted, turns } = await replayed(fixture, count);
     await settle();
@@ -764,7 +764,7 @@ it("marks every model switch Claude Code makes after the Kit asked for a model, 
   expect(states(hosted).map((state) => state.model)).toEqual(expect.arrayContaining(['haiku', 'sonnet']));
 });
 
-it('marks a model switch Claude Code makes to a model the Kit asked for and the CLI refused', async () => {
+it('marks a model switch Claude Code makes to a model the Kit asked for and the harness refused', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
@@ -843,7 +843,7 @@ it("splits each Claude Code turn's cache writes by the lifetimes its own results
   const turn = async (lifetimes: [number, number], write: number): Promise<Ended> => {
     const said = [claudeResult('human', { 'claude-main': lifetimes }), `@spent ${JSON.stringify(claudeAnswer(claudeRow('claude-main', 1, 2, write, 3)))}`, '@say ok'];
     const before = hosted.turns.filter((ended) => ended.path === '/kit/turns/end').length;
-    hosted.call({ kind: 'message', provider_session_id: 'session-stored', text: said.join('\n'), first: false });
+    hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: said.join('\n'), first: false });
     return endedOf(await until(() => hosted.turns.filter((ended) => ended.path === '/kit/turns/end')[before]));
   };
 

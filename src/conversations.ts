@@ -31,7 +31,7 @@ import { signedOut, startAdapter, type Adapter } from './acp.ts';
 import type { Agents } from './agents.ts';
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
 import { openBridge, type Bridge } from './bridge.ts';
-import { CLIS } from './clis.ts';
+import { HARNESSES } from './harnesses.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type Message, type Reader, type Spent, type Stop } from './events.ts';
@@ -93,7 +93,7 @@ const KILLED = 'the conversation was killed';
 
 const INTERRUPTED = 'the conversation was interrupted';
 
-const REFUSED = 'the CLI refused the prompt';
+const REFUSED = 'the harness refused the prompt';
 
 const NO_CONNECTION = "the Agent's computer could not open this conversation; try again";
 
@@ -106,19 +106,19 @@ const ENDED: Readonly<Record<string, string>> = {
   conversation_historical: RETIRED,
 };
 
-const NO_START = "the Agent's CLI did not start";
+const NO_START = "the Agent's AI did not start";
 
 const NO_COPY = "the Agent's computer could not copy this conversation's Room; try again";
 
-const NO_SESSION = "the Agent's CLI did not open a session";
+const NO_SESSION = "the Agent's AI did not open a session";
 
-const NO_RESUME = "the Agent's CLI could not resume this conversation";
+const NO_RESUME = "the Agent's AI could not resume this conversation";
 
-const NOT_SIGNED_IN = "the Agent's CLI is not signed in; sign it in on the Agent's machine";
+const NOT_SIGNED_IN = "the Agent's AI is not signed in; sign it in on the Agent's machine";
 
-const NO_SETTINGS = "the Agent's CLI refused the model, effort or mode it was to start in";
+const NO_SETTINGS = "the Agent's AI refused the model, effort or mode it was to start in";
 
-const UNSTEERED = "the Agent's CLI did not take the message into its running turn";
+const UNSTEERED = "the Agent's AI did not take the message into its running turn";
 
 const TAKEN_OUT = 'the message was taken out before it started';
 
@@ -228,7 +228,7 @@ function addedTokens(sum: Tokens | null, spent: readonly Spent[]): Tokens {
   );
 }
 
-function cliSaid(error: unknown): string {
+function harnessSaid(error: unknown): string {
   const details = (error as { data?: { details?: unknown } } | null)?.data?.details;
   return typeof details === 'string' && details !== '' ? `${causeOf(error)}: ${details}` : causeOf(error);
 }
@@ -280,7 +280,7 @@ function marker(bridge: Bridge): string {
 }
 
 function compactCommand(kind: string, text: string): string {
-  return CLIS[kind]!.compactWords ? text : text.split(' ', 1)[0]!;
+  return HARNESSES[kind]!.compactWords ? text : text.split(' ', 1)[0]!;
 }
 
 function steers(adapter: Adapter): boolean {
@@ -615,7 +615,7 @@ export class Conversations {
       this.launch(conversation, this.route(conversation, call.agent_id).then((route) => conversationRoute(route, call)), null, true, opening);
     return {
       result: launch.session.then(
-        (session) => ({ provider_session_id: session }),
+        (session) => ({ harness_session_id: session }),
         (error: unknown) => ({ refused: refusal(conversation, error) }),
       ),
     };
@@ -731,7 +731,7 @@ export class Conversations {
       if (begun) void claimed.promise.then((turn) => turn.reported).then(() => waiting.settle({}));
       else waiting.settle({});
     } else {
-      const cause = outcome instanceof Error ? outcome : new Error(`the CLI answered ${JSON.stringify(outcome)}`);
+      const cause = outcome instanceof Error ? outcome : new Error(`the harness answered ${JSON.stringify(outcome)}`);
       waiting.settle({ refused: refusal(conversation, new NotStarted(UNSTEERED, { cause })) });
     }
   }
@@ -740,7 +740,7 @@ export class Conversations {
     if (this.stopping || conversation.sending !== null || conversation.turns.size > 0) return;
     const waiting = conversation.waiting.shift();
     if (waiting === undefined) {
-      const step = conversation.preparing ?? (conversation.launch === null ? null : 'session');
+      const step = conversation.preparing ?? (conversation.launch === null ? null : 'harness_session');
       if (conversation.starting !== step) this.starts(conversation, step);
       return;
     }
@@ -758,23 +758,23 @@ export class Conversations {
     const prompt: ContentBlock[] = [];
     try {
       if (conversation.running === null) {
-        this.starts(conversation, 'session');
+        this.starts(conversation, 'harness_session');
         await this.launched(conversation);
       }
       if (conversation.running === null) {
-        const stored = conversation.session ?? call.provider_session_id;
+        const stored = conversation.session ?? call.harness_session_id;
         const empty = call.first === true && conversation.prompted !== stored;
         const launch = this.launch(conversation, Promise.resolve(waiting.route), stored, empty, null);
         started = (await launch.session) !== stored;
       }
       const session = conversation.running!.sessionId;
-      if (started || (call.first === true && session !== call.provider_session_id)) {
-        result = { provider_session_id: session };
+      if (started || (call.first === true && session !== call.harness_session_id)) {
+        result = { harness_session_id: session };
       }
       const place = conversation.place!;
       if (call.first === true) {
         const base = waiting.route.base_instructions;
-        const reads = CLIS[waiting.route.kind]!.reads !== null;
+        const reads = HARNESSES[waiting.route.kind]!.reads !== null;
         prompt.push({ type: 'text', text: place.copy ? await copyInstructions(base, place.directory, reads) : instructions(base) });
       }
       if (conversation.kills > 0) throw new Error(KILLED);
@@ -960,7 +960,7 @@ export class Conversations {
     const route = await routed;
     const { afk } = route;
     const unanswered = (method: string) =>
-      faulted(new Error(`conversation ${conversation.id}: ${CLIS[route.kind]!.name} sent ${method} from an AFK session, which starts unable to ask`));
+      faulted(new Error(`conversation ${conversation.id}: ${HARNESSES[route.kind]!.name} sent ${method} from an AFK session, which starts unable to ask`));
     const reader = readerFor(route.kind);
     reader.session = sessionId;
     conversation.reader = reader;
@@ -985,7 +985,7 @@ export class Conversations {
         if (afk) throw unanswered('_x.ai/mcp/elicit');
         throw RequestError.methodNotFound('_x.ai/mcp/elicit');
       });
-    const cli = await unlessAborted(this.kit.agents.cli(route.kind), conversation.killed.signal);
+    const harness = await unlessAborted(this.kit.agents.harness(route.kind), conversation.killed.signal);
     const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, conversation.id, () => this.kit.connected()));
     let place: Place;
     try {
@@ -1011,14 +1011,14 @@ export class Conversations {
     let adapter: Adapter | null = null;
     try {
       bridged(bridge);
-      await CLIS[route.kind]!.allowHouse(bridge.env.PATH!);
-      const streamed = await step(NO_CONNECTION, work.open(cli));
+      await HARNESSES[route.kind]!.allowHouse(bridge.env.PATH!);
+      const streamed = await step(NO_CONNECTION, work.open(harness));
       if (this.stopping) throw new Error(KILLED);
       adapter = await step(
         NO_START,
         startAdapter(
           route.kind,
-          cli,
+          harness,
           place.directory,
           app,
           (message) => {
@@ -1034,12 +1034,12 @@ export class Conversations {
       void adapter.exited.then(() => bridge.close());
       const agent = adapter.connection.agent;
       const cwd = place.directory;
-      const _meta = CLIS[route.kind]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
+      const _meta = HARNESSES[route.kind]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
       const resumed = sessionId === null ? null : await this.resume(conversation, route.kind, adapter, { sessionId, cwd, mcpServers: [], _meta }, empty);
       const opened =
         resumed ?? (await step(unopened(NO_SESSION), agent.request('session/new', { cwd, mcpServers: [], _meta })));
       reader.session = opened.sessionId;
-      const renames = CLIS[route.kind]!.renames;
+      const renames = HARNESSES[route.kind]!.renames;
       if (renames !== null && place.name !== null) {
         await step(unopened(NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
@@ -1075,7 +1075,7 @@ export class Conversations {
     try {
       return { ...(await adapter.connection.agent.request('session/resume', request)), sessionId: request.sessionId };
     } catch (error) {
-      if (!empty || conversation.kills > 0 || !CLIS[kind]!.unknownSession(error)) {
+      if (!empty || conversation.kills > 0 || !HARNESSES[kind]!.unknownSession(error)) {
         throw signedOut(error) ? new NotStarted(NOT_SIGNED_IN, { cause: error }) : new ResumeRefused(NO_RESUME, { cause: error });
       }
       logged(new Error(`conversation ${conversation.id} opens a new session: ${NO_RESUME}: ${causeOf(error)}`));
@@ -1089,7 +1089,7 @@ export class Conversations {
     offered: SessionConfigOption[],
   ): Promise<SessionConfigOption[]> {
     let options = offered;
-    const mode = route.mode === undefined ? null : (route.mode ?? CLIS[route.kind]!.fullAccess);
+    const mode = route.mode === undefined ? null : (route.mode ?? HARNESSES[route.kind]!.fullAccess);
     if (mode !== null) options = (await this.setOption(running, options, 'mode', mode)) ?? options;
     options = (await this.setOption(running, options, 'model', route.model)) ?? options;
     if (route.effort !== null) options = (await this.setOption(running, options, EFFORT, route.effort)) ?? options;
@@ -1282,7 +1282,7 @@ export class Conversations {
             running.adapter.retire();
             this.detach(conversation, running);
           }
-          this.end(conversation, turn, answeredWith(error), cliSaid(error));
+          this.end(conversation, turn, answeredWith(error), harnessSaid(error));
         }
       },
     );

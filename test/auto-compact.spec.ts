@@ -82,7 +82,7 @@ it.each([
   [CLAUDE, TOKENS],
   [CLAUDE, 'off'],
   [CODEX, TOKENS],
-] as const)("hands the %s process of an Agent's conversation its auto-compact setting %s as the CLI's own auto-compact, a number's on above the user's own", async (kind, setting) => {
+] as const)("hands the %s process of an Agent's conversation its auto-compact setting %s as the harness's own auto-compact, a number's on above the user's own", async (kind, setting) => {
   const hosted = await hostKit([{ kind, auto_compact: setting }]);
 
   hosted.call({ kind: 'open' });
@@ -93,7 +93,7 @@ it.each([
   expect(await processes(hosted)).toEqual([HANDED[kind]!(setting)]);
 });
 
-it.each([CLAUDE, CODEX])("hands the %s process of an Agent whose auto-compact setting is unset nothing, so the CLI keeps its own", async (kind) => {
+it.each([CLAUDE, CODEX])("hands the %s process of an Agent whose auto-compact setting is unset nothing, so the harness keeps its own", async (kind) => {
   const hosted = await hostKit([{ kind }]);
 
   await openEach(hosted, 1);
@@ -102,7 +102,7 @@ it.each([CLAUDE, CODEX])("hands the %s process of an Agent whose auto-compact se
 });
 
 it.each([CLAUDE, CODEX])(
-  "runs each of an Environment's %s Agents on its own setting and an unset one on the CLI's own, writing none into settings.json or config.toml",
+  "runs each of an Environment's %s Agents on its own setting and an unset one on the harness's own, writing none into settings.json or config.toml",
   async (kind) => {
     const own = OWN_SETTINGS[kind]!;
     const hosted = await hostKit([...own.map((auto_compact) => ({ kind, auto_compact })), { kind }], {
@@ -126,7 +126,7 @@ it.each([CLAUDE, CODEX])(
 it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's conversation on its changed setting", async (kind) => {
   const hosted = await hostKit([{ kind, auto_compact: TOKENS }]);
   hosted.call({ kind: 'open' });
-  const { provider_session_id: session } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: session } = (await hosted.result(lastCall())) as { harness_session_id: string };
   hosted.call({ kind: 'message', text: '@say first', first: true });
   await turnsEnded(hosted, 1);
   const read = desiredReads(hosted);
@@ -146,7 +146,7 @@ it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's conversation 
   await hosted.result(lastCall());
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 
-  hosted.call({ kind: 'message', text: '@say back', first: false, provider_session_id: session });
+  hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: session });
 
   await turnsEnded(hosted, 2);
   expect(await processes(hosted)).toEqual([HANDED[kind]!(TOKENS), HANDED[kind]!(CHANGED[kind]!)]);

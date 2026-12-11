@@ -3,7 +3,7 @@ import { access, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { CLIS, KIT_RELEASE, adapterArchive } from '../src/clis.ts';
+import { HARNESSES, KIT_RELEASE, adapterArchive } from '../src/harnesses.ts';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, releasePrefix, type Hosted } from './environment.ts';
 import { alive, entriesUnder } from './kit.ts';
@@ -38,7 +38,7 @@ async function current(hosted: Hosted): Promise<string> {
 }
 
 function adapterOf(hosted: Hosted, release: string, kind: string): string {
-  const adapter = join(prefix(hosted), 'releases', release, 'adapters', kind, 'node_modules', '.bin', CLIS[kind]!.adapter!.bin);
+  const adapter = join(prefix(hosted), 'releases', release, 'adapters', kind, 'node_modules', '.bin', HARNESSES[kind]!.adapter!.bin);
   return spawnSync(adapter, { encoding: 'utf8' }).stdout;
 }
 

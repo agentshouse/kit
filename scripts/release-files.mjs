@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { CLIS, adapterArchive } from '../src/clis.ts';
+import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
 
 const PLATFORMS = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'];
 const QUIET = ['--ignore-scripts', '--no-audit', '--no-fund', '--no-update-notifier', '--loglevel=error'];
@@ -32,7 +32,7 @@ try {
     execFileSync('tar', ['-xzf', join(work, filename), '-C', placed, '--strip-components=1', '--no-same-owner']);
   }
   execFileSync('tar', ['-czf', join(release, `kit-${version}.tar.gz`), '-C', prefix, 'lib', 'bin']);
-  for (const [kind, { adapter }] of Object.entries(CLIS)) {
+  for (const [kind, { adapter }] of Object.entries(HARNESSES)) {
     if (adapter === null) continue;
     const adapterPrefix = join(work, kind);
     npm(['install', '--prefix', adapterPrefix, '--no-save', '--omit=optional', ...QUIET, `${adapter.package}@${peerDependencies[adapter.package]}`]);

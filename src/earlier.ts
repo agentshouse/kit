@@ -4,7 +4,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { KIT_RELEASE } from './clis.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { restart } from './end.ts';
 import { awaitsTakeover, desktopPrefix, earlierHome, earlierPrefix, oneFolder } from './home.ts';
 import { placedLink } from './placement.ts';

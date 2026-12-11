@@ -74,7 +74,7 @@ async function turnsEnded(hosted: Hosted, count: number): Promise<void> {
 
 async function prompted(hosted: Hosted): Promise<string> {
   hosted.call({ kind: 'open' });
-  const { provider_session_id: session } = (await hosted.result(lastCall())) as { provider_session_id: string };
+  const { harness_session_id: session } = (await hosted.result(lastCall())) as { harness_session_id: string };
   hosted.call({ kind: 'message', text: '@say first', first: true });
   await turnsEnded(hosted, 1);
   return session;
@@ -104,7 +104,7 @@ it.each(KINDS)("runs a session $kind opens for an `open` that names neither with
   expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(expected(case_, 'session/new', case_.agent.model, case_.agent.effort));
 });
 
-it.each(KINDS)('runs a session $kind opens for an Agent that holds no effort with its model alone, sending the CLI no effort', async (case_) => {
+it.each(KINDS)('runs a session $kind opens for an Agent that holds no effort with its model alone, sending the harness no effort', async (case_) => {
   const hosted = await hostKit([{ kind: case_.kind, model: case_.agent.model, effort: null }]);
 
   hosted.call({ kind: 'open' });
@@ -154,12 +154,12 @@ it.each(KINDS)("runs the new session $kind opens after it refused a resume with 
   const session = await prompted(hosted);
   await hosted.restart();
   await writeFile(join(hosted.home, 'refuse-resume'), '');
-  hosted.call({ kind: 'message', text: '@say lost', first: false, provider_session_id: session, ...case_.chosen });
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI could not resume this conversation", resume_refused: true });
+  hosted.call({ kind: 'message', text: '@say lost', first: false, harness_session_id: session, ...case_.chosen });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this conversation", resume_refused: true });
   await rm(join(hosted.home, 'refuse-resume'));
 
-  hosted.call({ kind: 'open', provider_session_id: session, ...case_.chosen });
-  hosted.call({ kind: 'message', text: '@say again', first: true, provider_session_id: session, recent: 'Earlier: first' });
+  hosted.call({ kind: 'open', harness_session_id: session, ...case_.chosen });
+  hosted.call({ kind: 'message', text: '@say again', first: true, harness_session_id: session, recent: 'Earlier: first' });
 
   await turnsEnded(hosted, 2);
   expect(beforePrompt(await hosted.adapterLog(), 1)).toEqual(expected(case_, 'session/new', case_.chosen.model, case_.chosen.effort));
@@ -170,10 +170,10 @@ it.each(KINDS.filter((case_) => case_.kind !== 'grok-build'))(
   async (case_) => {
     const hosted = await host(case_);
     hosted.call({ kind: 'open' });
-    const { provider_session_id: stored } = (await hosted.result(lastCall())) as { provider_session_id: string };
+    const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
     await hosted.restart();
 
-    hosted.call({ kind: 'message', text: '@say first', first: true, provider_session_id: stored, ...case_.chosen });
+    hosted.call({ kind: 'message', text: '@say first', first: true, harness_session_id: stored, ...case_.chosen });
 
     await turnsEnded(hosted, 1);
     const entries = await hosted.adapterLog();
@@ -193,7 +193,7 @@ it.each(KINDS)('resumes a session whose $kind process ended with the model and t
   await hosted.result(lastCall());
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 
-  hosted.call({ kind: 'message', text: '@say back', first: false, provider_session_id: session, ...case_.chosen });
+  hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: session, ...case_.chosen });
 
   await turnsEnded(hosted, 2);
   expect(beforePrompt(await hosted.adapterLog(), 1)).toEqual(expected(case_, 'session/resume', case_.chosen.model, case_.chosen.effort));
@@ -204,7 +204,7 @@ it.each(KINDS)('resumes a $kind session after a Kit restart with the model and t
   const session = await prompted(hosted);
   await hosted.restart();
 
-  hosted.call({ kind: 'message', text: '@say back', first: false, provider_session_id: session, ...case_.chosen });
+  hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: session, ...case_.chosen });
 
   await turnsEnded(hosted, 2);
   expect(beforePrompt(await hosted.adapterLog(), 1)).toEqual(expected(case_, 'session/resume', case_.chosen.model, case_.chosen.effort));
@@ -215,13 +215,13 @@ it.each(KINDS)('resumes a $kind session for an answer the Kit holds no question 
   const request = { method: 'session/request_permission', params: { sessionId: 'session-stored' } };
   const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
 
-  hosted.call({ kind: 'answer', provider_session_id: 'session-stored', interaction_id: 'interaction-1', request, response, ...case_.chosen });
+  hosted.call({ kind: 'answer', harness_session_id: 'session-stored', interaction_id: 'interaction-1', request, response, ...case_.chosen });
 
   await turnsEnded(hosted, 1);
   expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(expected(case_, 'session/resume', case_.chosen.model, case_.chosen.effort));
 });
 
-it.each(KINDS)("sets only what a typed `option` carries on the running $kind process, by the option of the CLI's category", async (case_) => {
+it.each(KINDS)("sets only what a typed `option` carries on the running $kind process, by the option of the harness's category", async (case_) => {
   const hosted = await host(case_);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
@@ -289,7 +289,7 @@ it('changes nothing for an `option` that reaches a conversation with no process,
   expect(await hosted.result(lastCall())).toEqual({});
   await settle();
   expect((await hosted.adapterLog()).filter((entry) => SESSION.has(entry.method as string))).toEqual([]);
-  hosted.call({ kind: 'message', text: '@say back', first: false, provider_session_id: 'session-stored' });
+  hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: 'session-stored' });
   await turnsEnded(hosted, 1);
   expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(expected(case_!, 'session/resume', case_!.agent.model, case_!.agent.effort));
 });
@@ -304,7 +304,7 @@ it.each([
 
   hosted.call({ kind: 'open', ...chosen });
 
-  expect(await hosted.result(lastCall())).toEqual({ provider_session_id: expect.any(String) });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   expect(settings(await hosted.adapterLog())).toEqual(set);
 });
 
@@ -337,12 +337,12 @@ it('leaves the model and the effort of a running process as they are for a messa
   expect(settings(await hosted.adapterLog(), started)).toEqual([]);
 });
 
-it("refuses an `open` whose model the CLI refuses as it refuses the Agent's, and logs the CLI's words", async () => {
+it("refuses an `open` whose model the harness refuses as it refuses the Agent's, and logs the harness's words", async () => {
   const hosted = await host(KINDS[0]!);
   await writeFile(join(hosted.home, 'refuse-model'), 'gpt-refused');
 
   hosted.call({ kind: 'open', model: 'gpt-refused' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's CLI refused the model, effort or mode it was to start in" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI refused the model, effort or mode it was to start in" });
   expect(hosted.kit.stderr()).toContain('Model switch blocked by a PreModelSwitch hook: gpt-refused is not allowed');
 });

@@ -205,7 +205,7 @@ it("holds the wait in the foreground of a conversation's turn, which ends once t
 });
 
 it.each([
-  ['a failed Run, with its cause', 'failed' as const, { name: 'plan-1', cause: 'cli_limit_reached' }, 'plan-1 {plan} failed: cli_limit_reached'],
+  ['a failed Run, with its cause', 'failed' as const, { name: 'plan-1', cause: 'harness_limit_reached' }, 'plan-1 {plan} failed: harness_limit_reached'],
   ['a stored declined Run', 'declined' as const, { name: 'plan-1' }, 'plan-1 {plan} declined'],
   ['a deleted document', 'deleted' as const, {}, '{plan} deleted'],
 ])('ends with exit 1 at %s', async (_case, state, more, line) => {

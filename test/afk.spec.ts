@@ -71,7 +71,7 @@ function unasked(log: Record<string, unknown>[]): unknown[] {
 
 it.each([
   ['opens', { kind: 'open', afk: true }, 'session/new'],
-  ['resumes', { kind: 'message', provider_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
+  ['resumes', { kind: 'message', harness_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
 ])('%s an AFK Claude Code session unable to ask, its adapter told the client shows no form', async (_, call, method) => {
   const hosted = await hostKit([{ kind: CLAUDE }]);
 
@@ -94,7 +94,7 @@ it('starts a Claude Code session that is not AFK with none of it, its adapter to
 it.each([
   ['Claude Code', CLAUDE, 'claude'],
   ['Codex', CODEX, 'codex'],
-])('runs an AFK %s turn to its end with nothing asked, since its CLI starts unable to ask', async (_, kind, prefix) => {
+])('runs an AFK %s turn to its end with nothing asked, since its harness starts unable to ask', async (_, kind, prefix) => {
   const hosted = await opened(kind);
   hosted.call({ kind: 'message', text: `@asked ${prefix}-permission\n@asked ${prefix}-question\n@asked ${prefix}-mcp-form\n@say went on`, first: true, afk: true });
 
@@ -119,7 +119,7 @@ it.each([
   ['Grok Build', GROK, 'codex-permission', 'session/request_permission'],
   ['Grok Build', GROK, 'codex-mcp-form', 'elicitation/create'],
   ['Grok Build', GROK, 'grok-mcp-form', '_x.ai/mcp/elicit'],
-])('fails what still reaches an AFK %s session from %s as a Fault naming the conversation, the CLI and %s, and tells House nothing', async (name, kind, fixture, method) => {
+])('fails what still reaches an AFK %s session from %s as a Fault naming the conversation, the harness and %s, and tells House nothing', async (name, kind, fixture, method) => {
   const { hosted, answer } = await asked(kind, fixture, true, ASKS_ANYWAY);
 
   expect(answer).toEqual({ code: -32603 });
@@ -158,7 +158,7 @@ it.each([
 
 it.each([
   ['opens', { kind: 'open', afk: true }, 'session/new'],
-  ['resumes', { kind: 'message', provider_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
+  ['resumes', { kind: 'message', harness_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
 ])('%s an AFK Grok Build session with its question tool off, its process told the client shows no form', async (_, call, method) => {
   const hosted = await hostKit([{ kind: GROK }]);
 
@@ -212,7 +212,7 @@ it('runs an AFK Grok Build turn in a Run’s full access to its end with no perm
 
 it.each([
   ['opens', { kind: 'open', afk: true }, 'session/new'],
-  ['resumes', { kind: 'message', provider_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
+  ['resumes', { kind: 'message', harness_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
 ])('%s an AFK Codex session with its question tool off beside the Kit’s own feature, its thread under approvals never and its adapter told the client shows no form', async (_, call, method) => {
   const hosted = await hostKit([{ kind: CODEX }]);
 
@@ -316,7 +316,7 @@ it.each([
     { outcome: 'accepted', answers: { 'Which colour?': 'Red', 'Which size?': 'S, L' } },
   ],
   ['a decline', { action: 'decline' }, { outcome: 'cancelled' }],
-])("asks a Grok question in a form with the CLI's own options while no call marks the conversation, and gives Grok %s in its own words", async (_, response, told) => {
+])("asks a Grok question in a form with the harness's own options while no call marks the conversation, and gives Grok %s in its own words", async (_, response, told) => {
   const { question, answer } = await answeredByOwner('grok-question', response);
 
   expect(question).toMatchObject({
