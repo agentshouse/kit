@@ -96,6 +96,8 @@ class ClaudeWork extends Work {
   private readonly listed = new Set<string>();
   private readonly started = new Map<string, unknown>();
   private running = false;
+  private idle = false;
+  private answering = false;
   private readonly hooks = new Set<string>();
   private readonly calls = new Map<string, Fields>();
   private readonly crons = new Map<string, string>();
@@ -131,7 +133,7 @@ class ClaudeWork extends Work {
 
   override shown(): Shown {
     const jobs = super.shown();
-    if (jobs === 'work' || this.running || this.hooks.size > 0 || this.crons.size > 0 || this.wakeups.length > 0 || this.goal) return 'work';
+    if (jobs === 'work' || this.running || this.answering || this.hooks.size > 0 || this.crons.size > 0 || this.wakeups.length > 0 || this.goal) return 'work';
     const tasks = shown([...this.level, ...this.started].map(([id, type]) => type === SHELL_TASK && this.waits(id)));
     if (tasks === 'work' || this.durable()) return 'work';
     return joined(jobs, tasks);
@@ -154,10 +156,13 @@ class ClaudeWork extends Work {
         break;
       case 'task_notification':
         this.started.delete(message.task_id);
+        if (this.idle) this.answering = true;
         break;
       case 'session_state_changed':
         if (message.state === 'running' && !this.running) this.wakeups = this.wakeups.filter((due) => due > Date.now());
         this.running = message.state === 'running';
+        this.idle = message.state === 'idle';
+        if (this.running) this.answering = false;
         break;
       case 'hook_started':
         this.hooks.add(message.hook_id);

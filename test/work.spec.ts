@@ -66,6 +66,18 @@ it.each([
   await stays(hosted, `@play ${fixture(name)} ${end}`, true);
 });
 
+it.each([
+  ['a background shell', 'claude-shell'],
+  ['a Monitor', 'claude-monitor'],
+])('stays busy over Claude Code’s recorded %s from its notification until the turn that answers it runs', async (_form, name) => {
+  const hosted = await opened('claude-agent-acp');
+  const answers = recorded(name).findLastIndex((line) => raw(line).subtype === 'session_state_changed' && raw(line).state === 'running');
+
+  await stays(hosted, `@play ${fixture(name)} 0 ${answers}`, false);
+
+  await stays(hosted, `@play ${fixture(name)} ${answers}`, true);
+});
+
 it('stays busy while the level lists an ambient task', async () => {
   const hosted = await opened('claude-agent-acp');
   const levels = recorded('claude-monitor')
