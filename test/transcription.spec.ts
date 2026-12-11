@@ -116,7 +116,7 @@ it("writes a first message as House's instructions, then the primer it carries, 
 
   hosted.call({ kind: 'message', text, recent, first: true });
 
-  expect(await prompted(hosted, 0)).toEqual([block([...agentInstructions(), '', 'Be useful.'].join('\n')), block(recent), block(text), transcribed(NOTE, NOTE_SAID)]);
+  expect(await prompted(hosted, 0)).toEqual([block(agentInstructions().join('\n')), block(recent), block(text), transcribed(NOTE, NOTE_SAID)]);
   expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), NOTE]]);
 });
 

@@ -170,7 +170,7 @@ function routed(hosted: Hosted, routes: { agent_id: string; working_directory: s
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({
     body: {
       agents: ['codex-acp'],
-      routes: routes.map((route) => ({ kind: 'codex-acp', base_instructions: 'Be useful.', model: 'route-model', effort: 'route-effort', mode: null, ...route })),
+      routes: routes.map((route) => ({ kind: 'codex-acp', model: 'route-model', effort: 'route-effort', mode: null, ...route })),
     },
   }));
 }

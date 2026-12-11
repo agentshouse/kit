@@ -176,7 +176,6 @@ it('opens a conversation of an Agent House added after the Kit read its Agents',
   const added: DesiredAgentRoute = {
     agent_id: 'agent-2',
     kind: 'codex-acp',
-    base_instructions: 'Be useful.',
     working_directory: hosted.workingDirectory,
     model: 'route-model',
     effort: 'route-effort',
@@ -210,7 +209,6 @@ it('opens a conversation with the harness its route named after House moved that
   const route: DesiredAgentRoute = {
     agent_id: agentId,
     kind: 'grok-build',
-    base_instructions: 'Be useful.',
     working_directory: directory,
     model: 'route-model',
     effort: 'route-effort',
@@ -242,7 +240,6 @@ it('opens a conversation with the launch settings House changed while the Kit wa
   const changed: DesiredAgentRoute = {
     agent_id: 'agent-1',
     kind: 'codex-acp',
-    base_instructions: 'Be useful.',
     working_directory: hosted.workingDirectory,
     model: 'changed-model',
     effort: 'changed-effort',
@@ -333,7 +330,6 @@ it('opens a conversation with the launch settings House changed while the Kit wa
   const changed: DesiredAgentRoute = {
     agent_id: 'agent-1',
     kind: 'codex-acp',
-    base_instructions: 'Be useful.',
     working_directory: hosted.workingDirectory,
     model: 'changed-model',
     effort: 'changed-effort',
@@ -514,7 +510,7 @@ it("prepares a new conversation's first message, asking House for the transcript
   await rm(join(hosted.home, 'hold-new'));
   const prompted = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt'));
   expect((prompted.params as { prompt: { text: string }[] }).prompt.map((block) => block.text)).toEqual([
-    [...agentInstructions(), '', 'Be useful.'].join('\n'),
+    agentInstructions().join('\n'),
     text,
   ]);
   expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), photo]]);
@@ -534,7 +530,7 @@ it("prompts a first message with House's instructions through the harness it sta
   expect(await hosted.result(message)).toHaveProperty('harness_session_id');
   const prompted = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt'));
   expect((prompted.params as { prompt: { text: string }[] }).prompt.map((block) => block.text)).toEqual([
-    [...agentInstructions(), '', 'Be useful.'].join('\n'),
+    agentInstructions().join('\n'),
     '@say hello',
   ]);
 });
@@ -624,7 +620,7 @@ it('starts no harness once it stops while House has not answered its close, neit
   const listing = () => hosted.house.requests.filter((request) => request.path === '/kit/agents/desired/list').length;
   const listed = listing();
   const { promise: answered, resolve: answer } = Promise.withResolvers<void>();
-  const route = { kind: 'codex-acp', base_instructions: 'Be useful.', working_directory: hosted.workingDirectory, model: 'route-model', effort: 'route-effort', mode: null };
+  const route = { kind: 'codex-acp', working_directory: hosted.workingDirectory, model: 'route-model', effort: 'route-effort', mode: null };
   hosted.house.route('POST', '/kit/agents/desired/list', async () => {
     await answered;
     return { body: { agents: ['codex-acp'], routes: [{ agent_id: 'agent-1', ...route }, { agent_id: 'agent-2', ...route }] } };

@@ -176,7 +176,6 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
   const resolved = routes.map((route, index): DesiredAgentRoute => ({
     agent_id: `agent-${index + 1}`,
     kind: 'codex-acp',
-    base_instructions: 'Be useful.',
     working_directory: workingDirectory,
     model: 'route-model',
     effort: 'route-effort',
@@ -409,7 +408,6 @@ export async function installHeld(hosted: Hosted): Promise<string> {
   const added: DesiredAgentRoute = {
     agent_id: 'agent-2',
     kind: 'claude-agent-acp',
-    base_instructions: 'Be useful.',
     working_directory: hosted.workingDirectory,
     model: 'route-model',
     effort: 'route-effort',

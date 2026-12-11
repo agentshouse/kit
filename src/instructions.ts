@@ -34,14 +34,7 @@ export function houseInstructions(): string {
   return agentInstructions().join('\n');
 }
 
-function block(base: string, last: string): string {
-  return [houseInstructions(), base, last.replace(/\n$/, '')].filter((part) => part !== '').join('\n\n');
-}
-
-export function instructions(base: string): string {
-  return block(base, '');
-}
-
-export async function copyInstructions(base: string, copy: string, reads: boolean): Promise<string> {
-  return block(base, reads ? '' : await readFile(join(copy, 'AGENTS.md'), 'utf8').catch(() => ''));
+export async function copyInstructions(copy: string, reads: boolean): Promise<string> {
+  const read = reads ? '' : await readFile(join(copy, 'AGENTS.md'), 'utf8').catch(() => '');
+  return [houseInstructions(), read.replace(/\n$/, '')].filter((part) => part !== '').join('\n\n');
 }

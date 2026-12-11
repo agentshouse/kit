@@ -650,7 +650,7 @@ it("reports a turn's end that leaves a file House refused, which the next prompt
   expect(reports(hosted)).toHaveLength(2);
 });
 
-it("opens a first prompt in a copy with House's lines, ending with the where-work-goes page, then the base instructions, taking the Room's parts from the copy's file for a harness that reads one and after them for one that reads neither, with no read of owner-rules.md", async () => {
+it("opens a first prompt in a copy with House's lines, ending with the where-work-goes page, and nothing after them for a harness that reads the copy's file, the copy's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
   const routes = [{}, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }];
   const { hosted, notes } = await staged(routes);
   hosted.tools.shell = () => shelled(OWN_RULES);
@@ -664,13 +664,13 @@ it("opens a first prompt in a copy with House's lines, ending with the where-wor
     await turned(hosted, index + 1);
   }
 
-  expect(await prompt(hosted, 0)).toBe(`${house}\n\nBe useful.\n@say hello`);
-  expect(await prompt(hosted, 1)).toBe(`${house}\n\nBe useful.\n@say hello`);
-  expect(await prompt(hosted, 2)).toBe(`${house}\n\nBe useful.\n\n${INSTRUCTIONS.trimEnd()}\n@say hello`);
+  expect(await prompt(hosted, 0)).toBe(`${house}\n@say hello`);
+  expect(await prompt(hosted, 1)).toBe(`${house}\n@say hello`);
+  expect(await prompt(hosted, 2)).toBe(`${house}\n\n${INSTRUCTIONS.trimEnd()}\n@say hello`);
   expect(hosted.mcp.filter((received) => JSON.stringify((received.body as McpCall).params).includes('owner-rules.md'))).toEqual([]);
 });
 
-it("runs a conversation in a Room held at the Open level in a copy holding the two files alone, one with no Room or in a Room no longer reached in its launch directory with House's lines and the base instructions alone, and drops the two files from a copy whose Room is no longer reached", async () => {
+it("runs a conversation in a Room held at the Open level in a copy holding the two files alone, one with no Room or in a Room no longer reached in its launch directory with House's lines alone, and drops the two files from a copy whose Room is no longer reached", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}, {}, {}]);
   hosted.tools.shell = () => shelled(OWN_RULES);
   const garden = rooms.room('garden');
@@ -691,7 +691,7 @@ it("runs a conversation in a Room held at the Open level in a copy holding the t
   expect(await cwdOf(hosted, 'session/new', 1)).toBe(hosted.workingDirectory);
   expect(await cwdOf(hosted, 'session/new', 2)).toBe(hosted.workingDirectory);
   first('conversation-3', 'agent-3');
-  expect(await prompt(hosted, 0)).toBe(`${house}\n\nBe useful.\n@say hello`);
+  expect(await prompt(hosted, 0)).toBe(`${house}\n@say hello`);
   await turned(hosted, 1);
 
   const copy = copyOf(hosted, 'notebook', 'Plan');

@@ -39,7 +39,7 @@ import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } 
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
 import type { Calls } from './calls.ts';
-import { copyInstructions, instructions, shellDocument } from './instructions.ts';
+import { copyInstructions, houseInstructions, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { relayed } from './relay.ts';
@@ -773,9 +773,8 @@ export class Conversations {
       }
       const place = conversation.place!;
       if (call.first === true) {
-        const base = waiting.route.base_instructions;
         const reads = HARNESSES[waiting.route.kind]!.reads !== null;
-        prompt.push({ type: 'text', text: place.copy ? await copyInstructions(base, place.directory, reads) : instructions(base) });
+        prompt.push({ type: 'text', text: place.copy ? await copyInstructions(place.directory, reads) : houseInstructions() });
       }
       if (conversation.kills > 0) throw new Error(KILLED);
     } catch (error) {

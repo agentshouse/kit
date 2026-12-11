@@ -133,7 +133,6 @@ it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's conversation 
   const changed: DesiredAgentRoute = {
     agent_id: 'agent-1',
     kind,
-    base_instructions: 'Be useful.',
     working_directory: hosted.workingDirectory,
     model: 'route-model',
     effort: 'route-effort',
