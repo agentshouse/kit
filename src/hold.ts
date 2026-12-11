@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { relayed } from './relay.ts';
 import { retryable } from './refusals.ts';
 
@@ -14,6 +15,42 @@ export interface Answer {
 }
 
 export class Superseded extends Error {}
+
+const CONNECTION_FAILURES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+
+export class Unreached extends TypeError {
+  readonly code: string | null;
+
+  constructor(failed: TypeError) {
+    const code = (failed.cause as { code?: unknown } | undefined)?.code;
+    super(typeof code === 'string' ? `${failed.message} (${code})` : failed.message, { cause: failed.cause });
+    this.code = typeof code === 'string' ? code : null;
+  }
+}
+
+export function unreached(error: unknown): unknown {
+  return error instanceof TypeError && error.message === 'fetch failed' ? new Unreached(error) : error;
+}
+
+export function resendable(error: unknown): error is Unreached {
+  return error instanceof Unreached && error.code !== null && CONNECTION_FAILURES.has(error.code);
+}
+
+// A request whose connection failed before any answer is sent again after half a second, one second and two seconds, so a connection dropped or refused on the way is outlasted before the step that sent it fails.
+const UNANSWERED_WAITS_MS = [500, 1_000, 2_000];
+
+export async function resent<T>(unanswered: string, send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (error) {
+      const wait = UNANSWERED_WAITS_MS[attempt];
+      if (wait === undefined || !resendable(error)) throw error;
+      process.stderr.write(`kit: ${unanswered}: ${error.message}; Kit sends it again\n`);
+      await delay(wait, undefined, { signal });
+    }
+  }
+}
 
 export function judgement(status: number, retryAfter: string | null, said: string | null): Answer {
   return { status, retryAfter, own: status < 400 || (said !== null && retryable(said) !== null) };
@@ -141,7 +178,7 @@ export async function carried(target: string | URL, init: RequestInit = {}, curr
   } catch (error) {
     if (signal?.aborted === true) passed(pass);
     else answered(pass, null);
-    throw error;
+    throw unreached(error);
   }
   let judgement: Answer | null = null;
   try {

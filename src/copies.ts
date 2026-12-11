@@ -1155,7 +1155,7 @@ export class LocalCopies {
       },
       finish: async (upload, _path, partSha256) => {
         try {
-          return (await house.act('uploads/finish', { upload, part_sha256: partSha256 })) as Finished<Staged>;
+          return (await house.once('uploads/finish', { upload, part_sha256: partSha256 })) as Finished<Staged>;
         } catch (error) {
           if (!(error instanceof HouseRefusal)) throw new Unsettled(causeOf(error));
           throw retryable(error.text) === false ? new Error(houseCause(error)) : new Unsettled(houseCause(error), namedWait(error.text));

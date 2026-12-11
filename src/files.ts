@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { destinationText, isRoomHandle, linkSpans, parseRoomPath, relativePath, retarget, roomPathLink, writeRoomPath, type LinkSpan } from '@agentshouse/mdmodel';
 import { parseDocument } from 'yaml';
 import { resendDelay, retryDelay } from './api.ts';
+import { resent, unreached } from './hold.ts';
 import { synced } from './manifest.ts';
 import { workspaceRoot } from './home.ts';
 import { answerDocument, Unsettled } from './mcp.ts';
@@ -329,6 +330,6 @@ export async function downloaded(
 }
 
 export async function fetched(url: string, signal?: AbortSignal): Promise<Answered> {
-  const answer = await fetch(relayed(url), { signal });
+  const answer = await resent("a download did not reach House's store", () => fetch(relayed(url), { signal }).catch((error: unknown) => Promise.reject(unreached(error))), signal);
   return { status: answer.status, body: answer.body === null ? Readable.from([]) : Readable.fromWeb(answer.body) };
 }

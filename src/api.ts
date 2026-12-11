@@ -9,7 +9,7 @@ import {
 } from '@agentshouse/kit-wire';
 import { setTimeout as delay } from 'node:timers/promises';
 import { signInAgain } from './end.ts';
-import { carried, doubled, holding, Superseded } from './hold.ts';
+import { carried, doubled, holding, resent, Superseded } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { namedWait, retryable } from './refusals.ts';
 import { endUnserved } from './wire.ts';
@@ -104,6 +104,7 @@ export interface House {
   act<Name extends KitActName>(act: Name, request: KitActRequest<Name>, signal?: AbortSignal): Promise<KitActAnswer<Name>>;
   door<T>(act: KitDoorAct, body: object, signal?: AbortSignal): Promise<T>;
   deliver<Name extends KitActName>(act: Name, request: KitActRequest<Name>, current?: () => boolean): Promise<KitActAnswer<Name>>;
+  once<Name extends KitActName>(act: Name, request: KitActRequest<Name>, signal?: AbortSignal): Promise<KitActAnswer<Name>>;
 }
 
 async function enrolledPost<T>(path: string, body: unknown, signal?: AbortSignal, current?: () => boolean): Promise<T> {
@@ -116,12 +117,16 @@ async function enrolledPost<T>(path: string, body: unknown, signal?: AbortSignal
   }
 }
 
+function answeredPost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return resent(`${path} did not reach House`, () => enrolledPost<T>(path, body, signal), signal);
+}
+
 export const house: House = {
   act: (act, request, signal) => {
     const { path, body } = routed(act, request);
-    return enrolledPost(path, body, signal);
+    return answeredPost(path, body, signal);
   },
-  door: (act, body, signal) => enrolledPost(`/kit/door/${act}`, body, signal),
+  door: (act, body, signal) => answeredPost(`/kit/door/${act}`, body, signal),
   deliver: async (act, request, current = () => true) => {
     const { path, body } = routed(act, request);
     for (let attempt = 0; ; attempt++) {
@@ -136,6 +141,10 @@ export const house: House = {
       }
     }
   },
+  once: (act, request, signal) => {
+    const { path, body } = routed(act, request);
+    return enrolledPost(path, body, signal);
+  },
 };
 
 export async function hold<Name extends KitActName>(
@@ -148,7 +157,7 @@ export async function hold<Name extends KitActName>(
 ): Promise<KitActAnswer<Name> | null> {
   for (let failures = 0; waiting(); ) {
     try {
-      const answer = await house.act(act, request, signal);
+      const answer = await house.once(act, request, signal);
       if (!again(answer)) return answer;
       failures = 0;
     } catch (error) {

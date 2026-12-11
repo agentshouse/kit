@@ -624,6 +624,8 @@ export interface Rooms {
   expired: Set<string>;
   omitted: Set<string>;
   dropping: number;
+  dropsSelections: number;
+  refusesSelections: Answer[];
   dropsEdits: number;
   refusesBatches: Answer[];
   refusesUploads: Answer[];
@@ -694,6 +696,8 @@ export function serveRooms(hosted: Hosted): Rooms {
     expired: new Set(),
     omitted: new Set(),
     dropping: 0,
+    dropsSelections: 0,
+    refusesSelections: [],
     dropsEdits: 0,
     refusesBatches: [],
     refusesUploads: [],
@@ -800,16 +804,24 @@ export function serveRooms(hosted: Hosted): Rooms {
     return kept;
   };
   const refusalStatus = (refusal: Refused) => (refusal.code === 'batch_too_large' ? 413 : refusal.code === 'protected_path' ? 403 : 409);
-  hosted.house.route('POST', '/kit/local-copies/selection/read', () => ({
-    body: {
-      local_copy: {
-        rooms: [
-          ...state.answered.map((room) => ({ room_ref: room.ref, room_handle: room.handle, level: 'keep' })),
-          ...state.open.map((room) => ({ room_ref: room.ref, room_handle: room.handle, level: 'open' })),
-        ],
+  hosted.house.route('POST', '/kit/local-copies/selection/read', () => {
+    if (state.dropsSelections > 0) {
+      state.dropsSelections--;
+      return { drop: true };
+    }
+    const refused = state.refusesSelections.shift();
+    if (refused !== undefined) return refused;
+    return {
+      body: {
+        local_copy: {
+          rooms: [
+            ...state.answered.map((room) => ({ room_ref: room.ref, room_handle: room.handle, level: 'keep' })),
+            ...state.open.map((room) => ({ room_ref: room.ref, room_handle: room.handle, level: 'open' })),
+          ],
+        },
       },
-    },
-  }));
+    };
+  });
   hosted.house.route('POST', '/kit/door/rooms/discover', (request) => {
     const { prefixes } = request.body as { prefixes: string[] };
     if (prefixes.length > state.maxPrefixes) return INVALID;

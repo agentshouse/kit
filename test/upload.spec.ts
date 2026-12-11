@@ -356,7 +356,7 @@ it('uploads a change past one batch as consecutive whole batches in path order a
 it('keeps a batch whose answer did not arrive and sends it first, unchanged under its operation, on the next upload', async () => {
   const { hosted, rooms, room } = await copied();
   await writeFile(join(room.repository, 'plan.md'), 'one\ntwo\nthree\nfour\n');
-  rooms.dropping = 1;
+  rooms.dropping = 4;
 
   expect(await upload(hosted, room)).toEqual({
     status: 1,
@@ -368,8 +368,11 @@ it('keeps a batch whose answer did not arrive and sends it first, unchanged unde
 
   expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'House accepted 2 files of rooms/notebook in 2 batches.\n' });
 
-  const [lost, again, newer] = batches(hosted);
-  expect(again).toEqual(lost);
+  const sent = batches(hosted);
+  const [lost] = sent;
+  const newer = sent.at(-1);
+  expect(sent).toHaveLength(6);
+  expect(sent.slice(0, 5)).toEqual(Array(5).fill(lost));
   expect(newer!.changes).toEqual([{ op: 'write', path: 'rooms/notebook/later.md', content: 'later\n' }]);
   expect(newer!.operation_id).not.toBe(lost!.operation_id);
   expect(room.batches).toHaveLength(2);

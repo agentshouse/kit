@@ -40,6 +40,7 @@ export interface Store {
   holdReads(): () => void;
   holdWrites(): () => void;
   refuseReads(count: number): void;
+  dropReads(count: number): void;
   address(method: 'GET' | 'PUT', key: string, fields?: Record<string, string>, expired?: boolean): string;
   cut(part: number): void;
   declare(declared: Declared, partBytes: number): UploadAnswer;
@@ -75,6 +76,7 @@ export async function startStore(tls?: Certificate): Promise<Store> {
   let writing = 0;
   let reading = 0;
   let refused = 0;
+  let dropped = 0;
   const signature = (method: string, address: URL, checksum: string) =>
     createHmac('sha256', secret)
       .update(JSON.stringify([method, address.pathname, [...address.searchParams].filter(([name]) => name !== 'signature').sort(), checksum]))
@@ -98,6 +100,12 @@ export async function startStore(tls?: Certificate): Promise<Store> {
       if (refused > 0) {
         refused--;
         return answer(500);
+      }
+      if (dropped > 0) {
+        dropped--;
+        requests.push({ method: 'GET', key, part, checksum, status: 0, bytes: 0, relayed, port });
+        request.socket.destroy();
+        return;
       }
       reading++;
       await held;
@@ -167,6 +175,9 @@ export async function startStore(tls?: Certificate): Promise<Store> {
     failing,
     refuseReads: (count) => {
       refused = count;
+    },
+    dropReads: (count) => {
+      dropped = count;
     },
     holdReads: () => {
       let release = () => {};

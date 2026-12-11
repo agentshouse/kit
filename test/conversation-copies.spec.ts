@@ -287,6 +287,42 @@ it("makes a conversation's copy at copies/<name>/<handle> from House's state lin
   await absent(join(hosted.workspace, 'conversations'));
 });
 
+it("makes a conversation's copy though House's selection was asked over a connection dropped before any answer, asking it again", async () => {
+  const { hosted, rooms, notes } = await staged();
+  const selections = () => hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
+  const asked = selections();
+  rooms.dropsSelections = 1;
+
+  await opened(hosted, notes, 'Plan');
+
+  expect(selections() - asked).toBe(2);
+  expect(await readFile(join(copyOf(hosted, notes.handle, 'Plan'), 'a.md'), 'utf8')).toBe('one\ntwo\nthree\n');
+  expect(hosted.kit.stderr()).toContain('kit: /kit/local-copies/selection/read did not reach House: fetch failed (UND_ERR_SOCKET); Kit sends it again\n');
+});
+
+it("refuses a conversation's opening as uncopied when House answers its selection with a 5xx, asking it once", async () => {
+  const { hosted, rooms, notes } = await staged();
+  const selections = () => hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
+  const asked = selections();
+  rooms.refusesSelections = [{ status: 500, body: { error: { code: 'internal', message: 'internal', retryable: false } } }];
+
+  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
+
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not copy this conversation's Room; try again" });
+  expect(selections() - asked).toBe(1);
+  expect(hosted.kit.stderr()).not.toContain('Kit sends it again');
+});
+
+it("refuses a conversation's opening as uncopied once every connection asking House's selection dropped, naming the failure's cause in its log", async () => {
+  const { hosted, rooms, notes } = await staged();
+  rooms.dropsSelections = Infinity;
+
+  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
+
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not copy this conversation's Room; try again" });
+  expect(hosted.kit.stderr()).toMatch(/kit: conversation conversation-1 did not start: .*fetch failed \(UND_ERR_SOCKET\)\n/u);
+});
+
 it("makes the copy of a conversation its owner renamed before its first session at the conversation's own name, which its open carries, and opens its Claude Code session with that name", async () => {
   const { hosted, notes } = await staged([{ kind: 'claude-agent-acp' }]);
 

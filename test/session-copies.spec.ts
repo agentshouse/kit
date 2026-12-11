@@ -815,7 +815,7 @@ it('lets a call through where House refuses the copy or its name, and asks for t
   rooms.unreadable.clear();
   expect(await hooked(stage, 'Read', read)).toMatchObject({ updatedInput: { file_path: join(copyOf(stage, notes, 'claude-9'), 'plan.md') }, additionalContext: instructed(notice(notes, copyOf(stage, notes, 'claude-9'))) });
 
-  expect(takes).toHaveLength(2);
+  expect(takes).toHaveLength(5);
   expect(new Set(takes.map((take) => (take.body as { operation_id: string }).operation_id)).size).toBe(1);
 });
 

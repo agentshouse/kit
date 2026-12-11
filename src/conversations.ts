@@ -42,6 +42,7 @@ import type { Calls } from './calls.ts';
 import { copyInstructions, houseInstructions, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
+import { unreached } from './hold.ts';
 import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { RunWaits } from './run-waits.ts';
@@ -254,7 +255,7 @@ interface SavedImage {
 }
 
 async function sentPart(url: string, bytes: Buffer, headers: Record<string, string>): Promise<void> {
-  const answer = await fetch(relayed(url), { method: 'PUT', headers, body: bytes });
+  const answer = await fetch(relayed(url), { method: 'PUT', headers, body: bytes }).catch((error: unknown) => Promise.reject(unreached(error)));
   await answer.arrayBuffer();
   if (!answer.ok) throw storeRefusal('upload', answer.status);
 }

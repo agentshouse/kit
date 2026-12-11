@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { HouseRefusal, kitAct } from './api.ts';
+import { Unreached } from './hold.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { otherAccountKit, takeOverEarlier } from './earlier.ts';
 import { kitHome, readDisconnected, readEnrolment, storedConfiguration, writeConfiguration } from './home.ts';
@@ -22,7 +23,7 @@ const RECORDS = ['credential.json', 'disconnected.json'];
 const ENDS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
 
 function unanswered(error: unknown): boolean {
-  return error instanceof HouseRefusal ? error.status >= 500 : error instanceof TypeError && error.message === 'fetch failed';
+  return error instanceof HouseRefusal ? error.status >= 500 : error instanceof Unreached;
 }
 
 async function standing(house: string, credential: string): Promise<boolean> {

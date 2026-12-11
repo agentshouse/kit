@@ -388,6 +388,22 @@ it('downloads what a failed chunk left once more and finishes the copy from what
   expect(listed(hosted)).toHaveLength(2);
 });
 
+it('downloads a chunk whose connection dropped before any answer again at once, naming the cause, and lists nothing again', async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('large');
+  room.put('a.md', 'a\n');
+  rooms.expired.add(room.ref);
+  hosted.store.dropReads(1);
+
+  expect(await rooms.download([room])).toMatchObject({ stderr: '', status: 0 });
+
+  expect(hosted.kit.stderr()).toContain("kit: a download did not reach House's store: fetch failed (UND_ERR_SOCKET); Kit sends it again\n");
+  expect(hosted.store.requests.filter((request) => request.key.startsWith('room-chunks/')).map((request) => request.status)).toEqual([0, 200]);
+  expect(tracked(room)).toHaveLength(1);
+  expect(listed(hosted)).toHaveLength(1);
+});
+
 it("sweeps the staging its Kit left when stopped during a copy as it starts again, and leaves another Kit's", async () => {
   const workspace = await temporaryHome();
   const hosted = await hostKit([{}], { workspace });
