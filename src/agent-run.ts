@@ -6,7 +6,7 @@ import { text as textOf } from 'node:stream/consumers';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<card>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or name>"]}' to wait again; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or name>"]}' to wait again; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 
@@ -113,8 +113,8 @@ function entryOf(run: unknown, index: number): Entry {
   if (typeof run !== 'object' || run === null || Array.isArray(run)) throw new Error(`each of "runs" is an object; ${AGENT_RUN_USAGE}`);
   const other = Object.keys(run).find((key) => !ENTRY_KEYS.has(key));
   if (other !== undefined) throw new Error(`runs[${index}] takes no "${other}"; ${AGENT_RUN_USAGE}`);
-  const { room, agent_function: card, payload } = run as Record<string, unknown>;
-  if (typeof room !== 'string' || room === '' || typeof card !== 'string' || card === '' || (payload !== undefined && typeof payload !== 'string')) {
+  const { room, agent_function: name, payload } = run as Record<string, unknown>;
+  if (typeof room !== 'string' || room === '' || typeof name !== 'string' || name === '' || (payload !== undefined && typeof payload !== 'string')) {
     throw new Error(`runs[${index}] names its "room" and "agent_function", and its "payload" is text; ${AGENT_RUN_USAGE}`);
   }
   return run as Entry;

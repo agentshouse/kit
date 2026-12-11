@@ -15,8 +15,8 @@ const ROOM = 'garden-club';
 const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
 const REVIEW = { room: ROOM, agent_function: 'review', payload: 'the diff' };
 const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', model: 'route-model', effort: 'high', repository: 'https://example.com/garden.git', code: 'new_worktree', branch: 'plan-1', read_only: true };
-const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<card>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or name>"]}' to wait again; - reads them from stdin`;
-const WRITTEN = (card: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${card}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
+const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or name>"]}' to wait again; - reads them from stdin`;
+const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
 interface Command {
   pid: number;
