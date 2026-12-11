@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,6 +17,8 @@ const MANAGER_CHECK_MS = 100;
 const RESTART_SECONDS = 5;
 // A Mac's LaunchAgent is reloaded by a process of its own, which ends this one within moments; a minute bounds a reload that never comes.
 const RELOAD_MS = 60_000;
+// launchd appends every line Kit writes to kit.log and trims nothing; ten megabytes keep far more of Kit's recent lines than reading a failure needs and take no notable room on a Mac.
+const LOG_BYTES = 10_000_000;
 
 export function userUnit(): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd', 'user', UNIT);
@@ -28,6 +30,10 @@ export function launchAgent(): string {
 
 export function launcher(): string {
   return join(oneFolder(), 'bin', 'house');
+}
+
+function kitLog(): string {
+  return join(oneFolder(), 'kit.log');
 }
 
 export function systemd(): boolean {
@@ -96,7 +102,7 @@ function plistText(): string {
 \t<key>ProcessType</key>
 \t<string>Interactive</string>
 \t<key>StandardErrorPath</key>
-\t<string>${xmlText(join(oneFolder(), 'kit.log'))}</string>
+\t<string>${xmlText(kitLog())}</string>
 </dict>
 </plist>
 `;
@@ -108,6 +114,22 @@ async function define(path: string, text: string): Promise<boolean> {
   await writeFile(`${path}.new`, text);
   await rename(`${path}.new`, path);
   return true;
+}
+
+export async function boundLog(): Promise<void> {
+  if (!existsSync(kitLog())) return;
+  const log = await open(kitLog(), 'r+');
+  try {
+    const { size } = await log.stat();
+    if (size <= LOG_BYTES) return;
+    const tail = Buffer.alloc(LOG_BYTES / 2 + 1);
+    await log.read(tail, 0, tail.length, size - tail.length);
+    const kept = tail.subarray(tail.indexOf('\n') + 1);
+    await log.write(kept, 0, kept.length, 0);
+    await log.truncate(kept.length);
+  } finally {
+    await log.close();
+  }
 }
 
 export function defineSupervisor(): Promise<boolean> {

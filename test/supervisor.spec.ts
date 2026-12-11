@@ -1,6 +1,6 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { KIT_RELEASE } from '../src/clis.ts';
 import { until } from './double.ts';
 import { hostKit, macOS } from './environment.ts';
@@ -94,4 +94,33 @@ it("reloads a Mac's LaunchAgent an earlier release wrote otherwise at the releas
   expect(await until(() => hosted.reports[0])).toMatchObject({ kit_release: KIT_RELEASE });
   expect(tools.calls('launchctl')).toHaveLength(2);
   expect((await stat(agent)).mtimeMs).toBe(written.mtimeMs);
+});
+
+function logLine(index: number): string {
+  return `kit: ${String(index).padStart(10, '0')} ${'.'.repeat(111)}\n`;
+}
+
+it("keeps only the newest whole lines within five megabytes of a Mac's kit.log past ten megabytes at the resident's start, in the file launchd appends to, and keeps a kit.log of ten megabytes whole at the start that follows", async () => {
+  const home = await temporaryHome();
+  const log = join(home, 'kit.log');
+  const lines = Array.from({ length: 90_000 }, (_, index) => logLine(index));
+  await writeFile(log, lines.join(''));
+  const launchd = await open(log, 'a');
+  onTestFinished(() => launchd.close());
+
+  const hosted = await hostKit([], { home, skills: [], environment: await macOS(home) });
+
+  const kept = lines.slice(-Math.floor(5_000_000 / 128)).join('');
+  expect((await stat(log)).size).toBe(kept.length);
+  expect(await readFile(log, 'utf8') === kept, 'kit.log holds the newest whole lines').toBe(true);
+
+  const later = Array.from({ length: (10_000_000 - kept.length) / 128 }, (_, index) => logLine(90_000 + index)).join('');
+  await launchd.write(later);
+  const appended = await stat(log);
+  expect(appended.size).toBe(10_000_000);
+
+  await hosted.restart();
+
+  expect((await stat(log)).mtimeMs).toBe(appended.mtimeMs);
+  expect(await readFile(log, 'utf8') === kept + later, 'kit.log holds the lines launchd appended after the start').toBe(true);
 });

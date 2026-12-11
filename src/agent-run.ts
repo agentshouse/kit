@@ -6,7 +6,7 @@ import { text as textOf } from 'node:stream/consumers';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or name>"]}' to wait again; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or conversation name>"]}' to wait again; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 

@@ -26,7 +26,7 @@ import { installShim } from './shell.ts';
 import { routed, SESSION_CALL_PATH, type SessionAnswer, type SessionCall } from './sessions.ts';
 import { SignIns } from './sign-in.ts';
 import { placeSkills } from './skills.ts';
-import { keepSupervisor } from './supervisor.ts';
+import { boundLog, keepSupervisor } from './supervisor.ts';
 import { holdConnection, type Connection } from './connection.ts';
 import { environmentCall } from './mcp.ts';
 import { KitUpdate } from './update.ts';
@@ -124,6 +124,7 @@ export async function resident(): Promise<void> {
   await moveEarlier();
   await mkdir(kitHome(), { recursive: true, mode: 0o700 });
   const lock = await holdOwner();
+  await boundLog();
   await foldKitIntoHouse();
   await keepSupervisor();
   const forgotten = await forgetRecordedRelay();
