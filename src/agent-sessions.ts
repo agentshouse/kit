@@ -272,7 +272,7 @@ function faulted(error: Error): Error {
 function refusal(agentSession: AgentSession, error: unknown): string {
   if (agentSession.kills > 0) return KILLED;
   const cause = error instanceof Error && error.cause !== undefined ? `${error.message}: ${causeOf(error.cause)}` : causeOf(error);
-  logged(new Error(`session ${agentSession.id} did not start: ${cause}`));
+  logged(new Error(`Session ${agentSession.id} did not start: ${cause}`));
   return causeOf(error);
 }
 
@@ -960,7 +960,7 @@ export class AgentSessions {
     const route = await routed;
     const { afk } = route;
     const unanswered = (method: string) =>
-      faulted(new Error(`session ${agentSession.id}: ${HARNESSES[route.kind]!.name} sent ${method} from an AFK session, which starts unable to ask`));
+      faulted(new Error(`Session ${agentSession.id}: ${HARNESSES[route.kind]!.name} sent ${method} from an AFK session, which starts unable to ask`));
     const reader = readerFor(route.kind);
     reader.session = sessionId;
     agentSession.reader = reader;
@@ -1078,7 +1078,7 @@ export class AgentSessions {
       if (!empty || agentSession.kills > 0 || !HARNESSES[kind]!.unknownSession(error)) {
         throw signedOut(error) ? new NotStarted(NOT_SIGNED_IN, { cause: error }) : new ResumeRefused(NO_RESUME, { cause: error });
       }
-      logged(new Error(`session ${agentSession.id} opens a new session: ${NO_RESUME}: ${causeOf(error)}`));
+      logged(new Error(`Session ${agentSession.id} opens a new harness session: ${NO_RESUME}: ${causeOf(error)}`));
       return null;
     }
   }
@@ -1235,7 +1235,7 @@ export class AgentSessions {
 
   private end(agentSession: AgentSession, turn: Turn, failed: Failed | null, notice: string | null = null): void {
     if (turn.ended) return;
-    if (failed !== null) logged(new Error(`session ${agentSession.id} turn ${turn.id} failed: ${failed.cause}`));
+    if (failed !== null) logged(new Error(`Session ${agentSession.id} turn ${turn.id} failed: ${failed.cause}`));
     if (agentSession.turn === turn) agentSession.reader?.closeTurn();
     if (notice !== null) turn.content.add({ type: 'notice', kind: 'error', text: notice });
     turn.ended = true;

@@ -412,7 +412,7 @@ it("reports a refused resume in the Kit's words, never the harness's, marked as 
   hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
   expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
-  expect(hosted.kit.stderr()).toMatch(/^kit: session .+ did not start: the Agent's AI could not resume this chat: .*the session cannot be resumed/m);
+  expect(hosted.kit.stderr()).toMatch(/^kit: Session .+ did not start: the Agent's AI could not resume this chat: .*the session cannot be resumed/m);
 });
 
 it('refuses a message whose harness does not start before resuming its session with that reason and no mark of a refused resume', async () => {
@@ -737,7 +737,7 @@ it.each([
     const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
     expect(outcome(ended.body)).toEqual({ text: 'started' });
     expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt')!.params).toMatchObject({ sessionId: opened });
-    expect(hosted.kit.stderr()).toContain(`opens a new session: the Agent's AI could not resume this chat: ${refused}`);
+    expect(hosted.kit.stderr()).toContain(`opens a new harness session: the Agent's AI could not resume this chat: ${refused}`);
   },
 );
 
@@ -1669,7 +1669,7 @@ it('ends a turn failed as exited when its process exits during it, with the part
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(saved(ended)).toEqual({ parts: [{ type: 'text', text: 'partial' }], failed: 'exited' });
-  expect(hosted.kit.stderr()).toMatch(/^kit: session agent-session-1 turn \S+ failed: the harness exited with 3/m);
+  expect(hosted.kit.stderr()).toMatch(/^kit: Session agent-session-1 turn \S+ failed: the harness exited with 3/m);
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 });
 
@@ -1741,7 +1741,7 @@ it.each(KINDS)('ends a turn failed as an error when %s fails the prompt after it
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(outcome(ended.body)).toEqual({ failed: 'error' });
-  expect(hosted.kit.stderr()).toMatch(/^kit: session agent-session-1 turn \S+ failed: provider request failed/m);
+  expect(hosted.kit.stderr()).toMatch(/^kit: Session agent-session-1 turn \S+ failed: provider request failed/m);
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start').map((turn) => idOf(turn, 'turn'))).toEqual([
     idOf(ended, 'turn'),
   ]);
@@ -1787,7 +1787,7 @@ it.each(KINDS)("ends a turn failed as signed out when %s answers its prompt that
     ],
     failed: 'signed_out',
   });
-  expect(hosted.kit.stderr()).toMatch(/^kit: session agent-session-1 turn \S+ failed: Authentication required/m);
+  expect(hosted.kit.stderr()).toMatch(/^kit: Session agent-session-1 turn \S+ failed: Authentication required/m);
 });
 
 it('ends a turn when Claude answers its prompt without an end notice, as it does for a local command', async () => {

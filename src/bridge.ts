@@ -98,7 +98,7 @@ function resendAfter(forwarded: Forwarded | null, attempt: number, pushing: bool
 
 function agentSessionHolder(agentSessionId: string, path: string | null): Holder {
   return {
-    key: `agent-session:${agentSessionId}`,
+    key: `conversation:${agentSessionId}`,
     agentSession: agentSessionId,
     named: { [SESSION_META_KEY]: agentSessionId },
     git: { [SESSION_GIT_HEADER]: agentSessionId },

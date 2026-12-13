@@ -23,6 +23,9 @@ const REFUSED_LINKS = ['--import', fileURLToPath(new URL('./refused-links.ts', i
 const MEGABYTE_AND_ONE = 1_000_001;
 const LIMITED = "limit_reached: you reached today's Write limit; try again at 2026-11-17T00:00:00.000Z";
 const PAST_DEFAULT_SIZE = 10_000_001;
+// Five documents of nine hundred thousand bytes pass the four megabytes one request to House carries, so the Kit stages their batch.
+const LARGE_BATCH = ['1.md', '2.md', '3.md', '4.md', '5.md'];
+const LARGE_LINES = 180_000;
 
 function copyOf(hosted: Hosted, handle: string, name: string): string {
   return join(hosted.workspace, 'copies', name, handle);
@@ -320,7 +323,7 @@ it("refuses a Session's opening as uncopied once every connection asking House's
   hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
 
   expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not copy this chat's Room; try again" });
-  expect(hosted.kit.stderr()).toMatch(/kit: session agent-session-1 did not start: .*fetch failed \(UND_ERR_SOCKET\)\n/u);
+  expect(hosted.kit.stderr()).toMatch(/kit: Session agent-session-1 did not start: .*fetch failed \(UND_ERR_SOCKET\)\n/u);
 });
 
 it("makes the copy of a Session its owner renamed before its first session at the Session's own name, which its open carries, and opens its Claude Code session with that name", async () => {
@@ -497,6 +500,32 @@ it("sends a batch left pending in a Session's copy only by that copy's next save
   expect(notes.files.get('plan.md')!.content).toBe('Plant beans\ntwo\nthree\n');
   expect(await prompt(hosted, 2)).toBe(`@sh echo three >> plan.md\nNot saved:\n- rooms/notebook/plan.md: ${LIMITED}`);
   expect(await readFile(join(copy, 'plan.md'), 'utf8')).toBe('Plant beans\ntwo\nthree\n');
+});
+
+it("sends a batch the Kit before Session staged and held under its conversation: caller again from that staged upload, staging nothing anew", async () => {
+  const { hosted, rooms, notes } = await staged();
+  const copy = copyOf(hosted, 'notebook', 'Plan');
+  await opened(hosted, notes, 'Plan');
+  const record = copyRecordOf(hosted, 1, notes);
+  const pendingIn = async () => (JSON.parse(await readFile(record, 'utf8')) as { pending?: { caller: string; upload?: unknown } }).pending;
+  rooms.dropsEdits = Infinity;
+  for (const name of LARGE_BATCH) await writeFile(join(copy, name), `${name}\n`.repeat(LARGE_LINES));
+  const held = await until(async () => {
+    const pending = await pendingIn();
+    return pending?.upload === undefined ? undefined : pending;
+  });
+
+  await hosted.restart(async () => {
+    const kept = JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>;
+    await writeFile(record, JSON.stringify({ ...kept, pending: { ...held, caller: 'conversation:agent-session-1' } }));
+    rooms.dropsEdits = 0;
+  });
+
+  await until(async () => ((await pendingIn()) === undefined ? true : undefined));
+  expect(rooms.prepared).toHaveLength(1);
+  expect(new Set(rooms.edits().map(operationOf)).size).toBe(1);
+  expect(held.caller).toBe('conversation:agent-session-1');
+  expect(notes.files.get(LARGE_BATCH[0]!)!.content).toBe(`${LARGE_BATCH[0]}\n`.repeat(LARGE_LINES));
 });
 
 it("saves the copy as the Session's call while its turn runs and brings the merged text back, starts no save at a turn that changed nothing, and saves what a killed turn wrote", async () => {

@@ -123,7 +123,7 @@ it.each([
   const { hosted, answer } = await asked(kind, fixture, true, ASKS_ANYWAY);
 
   expect(answer).toEqual({ code: -32603 });
-  expect(hosted.kit.stderr()).toContain(`kit: session agent-session-1: ${name} sent ${method} from an AFK session, which starts unable to ask\n`);
+  expect(hosted.kit.stderr()).toContain(`kit: Session agent-session-1: ${name} sent ${method} from an AFK session, which starts unable to ask\n`);
   expect(reachedHouse(hosted)).toEqual([]);
   expect(hosted.interactions).toEqual([]);
 });
