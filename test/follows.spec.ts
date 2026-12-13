@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,13 +46,13 @@ function copyOf(hosted: Hosted, name: string): string {
 
 async function opened(hosted: Hosted, index: number, room: Room, name: string, run = false): Promise<void> {
   const ran = run ? { run: { name, repository: null } } : {};
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
   const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
   if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
 }
 
 function told(hosted: Hosted, index: number, text: string): void {
-  hosted.call({ kind: 'message', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, text, first: false });
+  hosted.call({ kind: 'message', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, text, first: false });
 }
 
 function ended(hosted: Hosted): Received[] {
@@ -69,11 +69,11 @@ function changesOf(received: Received): unknown {
 }
 
 function labelOf(received: Received): string | undefined {
-  return (received.body as { params: { _meta: Record<string, string> } }).params._meta[CONVERSATION_META_KEY];
+  return (received.body as { params: { _meta: Record<string, string> } }).params._meta[SESSION_META_KEY];
 }
 
-function savedBy(rooms: Rooms, conversation: string): Received[] {
-  return rooms.edits().filter((received) => labelOf(received) === conversation);
+function savedBy(rooms: Rooms, agentSession: string): Received[] {
+  return rooms.edits().filter((received) => labelOf(received) === agentSession);
 }
 
 function noticed(hosted: Hosted, room: Room): void {
@@ -100,7 +100,7 @@ async function recordOf(hosted: Hosted, room: Room): Promise<{ refused?: Record<
   return JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`), 'utf8')) as { refused?: Record<string, string>; pending?: unknown };
 }
 
-it("saves a write in a Room's folder, in a conversation's copy and in a Run's copy as one batch 3 seconds after the last change, while each turn runs and under each conversation's label", { timeout: 60_000 }, async () => {
+it("saves a write in a Room's folder, in a Session's copy and in a Run's copy as one batch 3 seconds after the last change, while each turn runs and under each Session's label", { timeout: 60_000 }, async () => {
   const { hosted, rooms, notes, arrivals } = await staged([{}, {}]);
   await opened(hosted, 1, notes, 'Plan');
   await opened(hosted, 2, notes, 'imp-1', true);
@@ -120,8 +120,8 @@ it("saves a write in a Room's folder, in a conversation's copy and in a Run's co
 
   told(hosted, 1, '@sh echo one > one.md && sleep 1 && echo two > two.md\n@gate plan-done');
   told(hosted, 2, '@sh echo imp > imp.md\n@gate imp-done');
-  const [plan] = await until(() => (savedBy(rooms, 'conversation-1').length === 1 ? savedBy(rooms, 'conversation-1') : undefined), SAVED_MS);
-  const [imp] = await until(() => (savedBy(rooms, 'conversation-2').length === 1 ? savedBy(rooms, 'conversation-2') : undefined), SAVED_MS);
+  const [plan] = await until(() => (savedBy(rooms, 'agent-session-1').length === 1 ? savedBy(rooms, 'agent-session-1') : undefined), SAVED_MS);
+  const [imp] = await until(() => (savedBy(rooms, 'agent-session-2').length === 1 ? savedBy(rooms, 'agent-session-2') : undefined), SAVED_MS);
 
   expect(ended(hosted)).toHaveLength(0);
   expect(changesOf(plan!)).toEqual([
@@ -190,7 +190,7 @@ it('sends a refused file again only with the next change, and the whole set a re
   expect(doorSaves(hosted)).toHaveLength(6);
 });
 
-it("sends a batch that did not reach House again unchanged before newer changes at the next connection, and a conversation's copy limited at the time House named", { timeout: 60_000 }, async () => {
+it("sends a batch that did not reach House again unchanged before newer changes at the next connection, and a Session's copy limited at the time House named", { timeout: 60_000 }, async () => {
   const { hosted, rooms, notes } = await staged();
   await opened(hosted, 1, notes, 'Plan');
   const copy = copyOf(hosted, 'Plan');
@@ -211,10 +211,10 @@ it("sends a batch that did not reach House again unchanged before newer changes 
   rooms.writeUnits = 0;
   rooms.retryAfter = 3;
   await writeFile(join(copy, 'a.md'), 'one\ntwo\n');
-  await until(() => (savedBy(rooms, 'conversation-1').length === 1 ? true : undefined), SAVED_MS);
+  await until(() => (savedBy(rooms, 'agent-session-1').length === 1 ? true : undefined), SAVED_MS);
   rooms.writeUnits = Infinity;
   await until(() => (notes.files.get('a.md')?.content === 'one\ntwo\n' ? true : undefined), SAVED_MS);
-  expect(savedBy(rooms, 'conversation-1')).toHaveLength(2);
+  expect(savedBy(rooms, 'agent-session-1')).toHaveLength(2);
 });
 
 it("lands a notice at once in a clean file of a copy while its turn runs, leaves a file changed there for the save to merge three ways and a folder holding a .git as it is", { timeout: 60_000 }, async () => {
@@ -337,7 +337,7 @@ it("holds an update's end and the Sandbox idle report while a save of the folder
   expect(notes.files.get('plan.md')!.content).toBe('Plant beans\nagain\n');
 });
 
-it("sends a turn's report once the copy's due save ends, and the report outside a turn of a file a save of a Room's folder or a deleted conversation's copy leaves refused once for each reason", { timeout: 60_000 }, async () => {
+it("sends a turn's report once the copy's due save ends, and the report outside a turn of a file a save of a Room's folder or a deleted Session's copy leaves refused once for each reason", { timeout: 60_000 }, async () => {
   const { hosted, rooms, notes } = await staged();
   await opened(hosted, 1, notes, 'Plan');
   const copy = copyOf(hosted, 'Plan');
@@ -357,7 +357,7 @@ it("sends a turn's report once the copy's due save ends, and the report outside 
   await writeFile(join(notes.repository, 'capture', 'x.md'), Buffer.from([0xff, 0xfe, 0x00]));
   await until(() => outside(hosted)[1], SAVED_MS);
 
-  hosted.call({ kind: 'kill', conversation_id: 'conversation-1', agent_id: 'agent-1', deleted: true });
+  hosted.call({ kind: 'kill', session_id: 'agent-session-1', agent_id: 'agent-1', deleted: true });
   expect(await hosted.result(lastCall())).toEqual({ kept: [{ room_ref: notes.ref, path: copy }] });
   await writeFile(join(copy, 'capture', 'x.md'), 'held, again\n');
   await until(() => outside(hosted)[2], SAVED_MS);

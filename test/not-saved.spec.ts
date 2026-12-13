@@ -120,19 +120,19 @@ it('reports a file holding conflict markers that house upload leaves in a Room f
   expect(await record(hosted, room)).not.toHaveProperty('reported');
 });
 
-it("reports a file house upload leaves refused in a deleted conversation's copy outside any turn, once for each reason", async () => {
+it("reports a file house upload leaves refused in a deleted Session's copy outside any turn, once for each reason", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('plan.md', 'Plant beans\n');
   rooms.answered = [notes];
   await rooms.download([notes]);
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
   await hosted.result(lastCall());
   const copy = join(hosted.workspace, 'copies', 'Plan', 'notebook');
-  hosted.call({ kind: 'message', conversation_id: 'conversation-1', agent_id: 'agent-1', text: '@sh mkdir -p capture && echo held > capture/x.md', first: false });
+  hosted.call({ kind: 'message', session_id: 'agent-session-1', agent_id: 'agent-1', text: '@sh mkdir -p capture && echo held > capture/x.md', first: false });
   await until(() => hosted.unsaved.find((received) => received.path === '/kit/turns/not-saved/report'));
-  hosted.call({ kind: 'kill', conversation_id: 'conversation-1', agent_id: 'agent-1', deleted: true });
+  hosted.call({ kind: 'kill', session_id: 'agent-session-1', agent_id: 'agent-1', deleted: true });
   expect(await hosted.result(lastCall())).toEqual({ kept: [{ room_ref: notes.ref, path: copy }] });
 
   expect(await house(hosted, copy, 'upload')).toEqual({ status: 1, stdout: '', stderr: `house: rooms/notebook/capture/x.md: not saved: ${PROTECTED}\n` });

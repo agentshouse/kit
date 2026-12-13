@@ -159,7 +159,7 @@ const OWN_FILES = {
 
 function callSettings(hosted: Hosted, change: Record<string, unknown>): string {
   const input_id = `settings-${randomUUID()}`;
-  hosted.call({ input_id, conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', ...change });
+  hosted.call({ input_id, session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', ...change });
   return input_id;
 }
 
@@ -587,7 +587,7 @@ it("places no skill at house login when an earlier Kit's settings declined the S
   expect(house.requests.filter((request) => request.path === '/')).toEqual([]);
 });
 
-it('opens a conversation when an empty list leaves recorded skills it could not remove', async () => {
+it('opens a Session when an empty list leaves recorded skills it could not remove', async () => {
   const hosted = await host({
     skills: [],
     prepare: async (home) => {
@@ -597,7 +597,7 @@ it('opens a conversation when an empty list leaves recorded skills it could not 
       onTestFinished(() => chmod(skills(home), 0o700));
     },
   });
-  await opened(hosted, 'conversation-1');
+  await opened(hosted, 'agent-session-1');
 
   expect(await until(() => /^kit: the skills could not be placed: EACCES: /m.test(hosted.kit.stderr()))).toBe(true);
 });

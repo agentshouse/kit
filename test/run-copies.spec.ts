@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { clocked, HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
 import { stop } from './kit.ts';
 import { fileReads, house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
@@ -21,7 +21,7 @@ function copyOf(hosted: Hosted, handle: string, name: string): string {
 async function recordedEarlier(hosted: Hosted, index: number, name: string, session: string, copy: 'none' | 'existing'): Promise<void> {
   const places = join(hosted.home, 'local-copies', 'places');
   await mkdir(places, { recursive: true });
-  await writeFile(join(places, `conversation-${index}.json`), JSON.stringify({ session, folder: name, run: { copy } }));
+  await writeFile(join(places, `agent-session-${index}.json`), JSON.stringify({ session, folder: name, run: { copy } }));
 }
 
 function earlierSession(index: number): { harness_session_id: string } {
@@ -50,18 +50,18 @@ async function staged(routes: RouteOverrides[], hosting: Hosting = {}): Promise<
 
 async function session(hosted: Hosted, index: number, room: Room | null, name: string, run = false): Promise<string> {
   const ran = run ? { run: { name, repository: null } } : {};
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room?.ref ?? null, name, ...ran });
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room?.ref ?? null, name, ...ran });
   const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
   if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
   return answer.harness_session_id;
 }
 
 function told(hosted: Hosted, index: number, text: string, fields: Record<string, unknown> = {}): void {
-  hosted.call({ kind: 'message', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, text, first: false, ...fields });
+  hosted.call({ kind: 'message', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, text, first: false, ...fields });
 }
 
 async function killed(hosted: Hosted, index: number, deleted?: true): Promise<unknown> {
-  hosted.call({ kind: 'kill', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, ...(deleted === undefined ? {} : { deleted }) });
+  hosted.call({ kind: 'kill', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, ...(deleted === undefined ? {} : { deleted }) });
   return hosted.result(lastCall());
 }
 
@@ -138,7 +138,7 @@ it("makes a Run's new copy follow its Room as every copy, downloading at a notic
   const earlier = copyOf(hosted, 'notebook', 'imp-0');
   await session(hosted, 1, notes, 'imp-1', true);
   await session(hosted, 3, notes, 'imp-0', true);
-  const place = join(hosted.home, 'local-copies', 'places', 'conversation-3.json');
+  const place = join(hosted.home, 'local-copies', 'places', 'agent-session-3.json');
   const recorded = JSON.parse(await readFile(place, 'utf8')) as { run: Record<string, unknown> };
   expect(recorded.run.follows).toBe(true);
   stop(hosted.kit.pid);
@@ -155,7 +155,7 @@ it("makes a Run's new copy follow its Room as every copy, downloading at a notic
   await turn(hosted, 3, '@sh echo earlier > b.md');
   await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
 
-  expect(rooms.edits().map((received) => (received.body as { params: { _meta: Record<string, string> } }).params._meta[CONVERSATION_META_KEY])).toEqual(['conversation-1']);
+  expect(rooms.edits().map((received) => (received.body as { params: { _meta: Record<string, string> } }).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1']);
   expect(await readFile(join(earlier, 'a.md'), 'utf8')).toBe('one\ntwo\nthree\n');
   expect(await prompt(hosted, 1)).toBe('@sh echo earlier > b.md');
   expect(await house(hosted, earlier, 'upload')).toMatchObject({ status: 0, stdout: 'House accepted 1 file of rooms/notebook.\n' });
@@ -175,7 +175,7 @@ it("keeps a Run's copy a Run recorded before this release works in while that Ru
   await session(hosted, 4, notes, 'cha-1', true);
   await turn(hosted, 1, '@say first');
   for (const index of [2, 3]) await turn(hosted, index, '@say first', earlierSession(index));
-  rooms.denied.add('conversation-4');
+  rooms.denied.add('agent-session-4');
   await turn(hosted, 4, '@sh echo mine >> plan.md');
   for (const index of [1, 2, 3, 4]) expect(await killed(hosted, index)).toEqual({});
   notes.put('a.md', 'one\ntwo\nthree, from House\n');
@@ -211,7 +211,7 @@ it("keeps a Run's new copy while its process runs, removes it once the Run is id
   const worked = copyOf(hosted, 'notebook', 'cha-1');
   const made = await session(hosted, 1, notes, 'imp-1', true);
   await session(hosted, 4, notes, 'cha-1', true);
-  rooms.denied.add('conversation-4');
+  rooms.denied.add('agent-session-4');
 
   await turn(hosted, 1, '@sh echo mine >> plan.md');
   await until(() => (notes.files.get('plan.md')!.content === 'Plant beans\nmine\n' ? true : undefined));
@@ -231,7 +231,7 @@ it("keeps a Run's new copy while its process runs, removes it once the Run is id
   expect(await killed(hosted, 1)).toEqual({});
   await until(() => (existsSync(imp) ? undefined : true));
 
-  rooms.denied.delete('conversation-4');
+  rooms.denied.delete('agent-session-4');
   expect(await house(hosted, worked, 'upload')).toMatchObject({ status: 0, stderr: '' });
   await new Promise((resolve) => setTimeout(resolve, NO_SAVE_MS));
   expect(existsSync(worked)).toBe(true);
@@ -241,7 +241,7 @@ it("keeps a Run's new copy while its process runs, removes it once the Run is id
   expect(notes.files.get('b.md')!.content).toBe('mine\n');
 });
 
-it("resumes each Run recorded before this release in the folder its record holds, its Agent's launch directory, another Run's copy or the Room's folder, removes none of them once that Run is idle and its process has ended, and removes a deleted conversation's copy only once no such Run works in it, naming it at that Run's deletion where it holds work", async () => {
+it("resumes each Run recorded before this release in the folder its record holds, its Agent's launch directory, another Run's copy or the Room's folder, removes none of them once that Run is idle and its process has ended, and removes a deleted Session's copy only once no such Run works in it, naming it at that Run's deletion where it holds work", async () => {
   const { hosted, notes } = await staged([{}, {}, {}, {}, {}, {}]);
   const imp = copyOf(hosted, 'notebook', 'imp-1');
   const cha = copyOf(hosted, 'notebook', 'cha-1');
@@ -279,7 +279,7 @@ it("resumes each Run recorded before this release in the folder its record holds
   expect(await held(notes.repository)).toEqual(MADE);
 });
 
-it("writes each document a house update changed and each attachment write of a file the copy holds, as House accepted it, into the file of the copy the conversation works in, or else of the copy holding the working directory, advancing its manifest entry, and keeps the bytes of a file changed since its entry, saying its local integration is pending", async () => {
+it("writes each document a house update changed and each attachment write of a file the copy holds, as House accepted it, into the file of the copy the Session works in, or else of the copy holding the working directory, advancing its manifest entry, and keeps the bytes of a file changed since its entry, saying its local integration is pending", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}], { node: HELD_SAVES });
   notes.upload('table.csv', Buffer.from('a,b\n'));
   await rooms.download([notes], '--with-attachments');
@@ -492,5 +492,5 @@ it("brings a held attachment House changed into a Run's copy at its new revision
   await turn(hosted, 1, '@sh house download');
 
   expect(await readFile(join(imp, 'photo.jpg'), 'utf8')).toBe('photo, from House\n');
-  expect(fileReads(hosted, asked)).toEqual([['conversation-1', { path: `rooms/notebook/${notes.revision('photo.jpg')}`, long: true }]]);
+  expect(fileReads(hosted, asked)).toEqual([['agent-session-1', { path: `rooms/notebook/${notes.revision('photo.jpg')}`, long: true }]]);
 });

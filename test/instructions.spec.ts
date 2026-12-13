@@ -27,7 +27,7 @@ function blockOf(prompt: Prompt): string {
   return prompt[0]!.text;
 }
 
-it("begins a first message outside a copy of a Room with House's lines alone, ending with the where-work-goes page, the same for every harness, reading nothing through House for it and naming no `conversation` action", async () => {
+it("begins a first message outside a copy of a Room with House's lines alone, ending with the where-work-goes page, the same for every harness, reading nothing through House for it and naming no `session` action", async () => {
   const kinds = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   const hosted = await hostKit(kinds.map((kind) => ({ kind })), { skills: 'all', tools: { guide: catalogue(SKILLS) } });
   hosted.tools.shell = () => shelled(OWN_RULES);
@@ -35,7 +35,7 @@ it("begins a first message outside a copy of a Room with House's lines alone, en
   for (const [index] of kinds.entries()) {
     hosted.call({
       kind: 'message',
-      conversation_id: `conversation-${index + 1}`,
+      session_id: `agent-session-${index + 1}`,
       agent_id: `agent-${index + 1}`,
       text: 'hello',
       first: true,
@@ -46,7 +46,7 @@ it("begins a first message outside a copy of a Room with House's lines alone, en
   expect(LINES.length).toBeGreaterThan(1);
   expect(LINES.at(-1)).toBe(WHERE_WORK_GOES);
   expect(blockOf(sent[0]!)).toBe(LINES.join('\n'));
-  expect(sent[0]![0]!.text).not.toMatch(/`conversation` action/i);
+  expect(sent[0]![0]!.text).not.toMatch(/`session` action/i);
   for (const prompt of sent) expect(prompt).toEqual(sent[0]);
   expect(hosted.mcp.filter((received) => (received.body as McpCall).params.name !== 'guide')).toEqual([]);
 });

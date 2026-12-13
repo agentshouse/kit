@@ -138,7 +138,7 @@ it('does not count a turn waiting on a question as idle while its harness report
   await until(() => hosted.idles[2]);
 });
 
-it('holds the exit of a placed Kit release while its harness reports a running background job, and not for a process the conversation left, and ends once the job ended', async () => {
+it('holds the exit of a placed Kit release while its harness reports a running background job, and not for a process the Session left, and ends once the job ended', async () => {
   const hosted = await hostKit();
   await serveRelease(hosted, await released('0.2.1-c000000000002'));
   await opened(hosted);
@@ -295,7 +295,7 @@ it.each(FORMS)('does not report idle while %s reports %s, from its start until i
   await until(() => hosted.idles[2]);
 });
 
-it('keeps a background form whose end never arrives busy until the Conversation process exits', async () => {
+it('keeps a background form whose end never arrives busy until the Session process exits', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
   await opened(hosted);
   await until(() => hosted.idles[1]);

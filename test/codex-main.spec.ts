@@ -77,7 +77,7 @@ const settingsUpdated = (codex: Wrapped) =>
 it.each([
   ['gives', 'an AFK', 'never', true],
   ['leaves', 'a', 'on-request', false],
-])('%s each thread and turn of %s Codex conversation the approval policy %s, its sandbox untouched', async (_, __, approvalPolicy, afk) => {
+])('%s each thread and turn of %s Codex Session the approval policy %s, its sandbox untouched', async (_, __, approvalPolicy, afk) => {
   const codex = await wrapped(afk);
 
   for (const [id, method] of ['thread/start', 'thread/resume', 'thread/fork'].entries()) codex.send({ id, method, params: { threadId: 'thread-1', cwd: '/work' } });
@@ -88,18 +88,18 @@ it.each([
   expect(settingsUpdated(codex)).toEqual([{ approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: SANDBOX }]);
 });
 
-it('refuses a switch into Plan mode while a Codex conversation is AFK, answering it itself so it never reaches Codex, and passes a switch out of it', async () => {
+it('refuses a switch into Plan mode while a Codex Session is AFK, answering it itself so it never reaches Codex, and passes a switch out of it', async () => {
   const codex = await wrapped(true);
 
   codex.send({ id: 1, method: 'thread/settings/update', params: { threadId: 'thread-1', collaborationMode: { mode: 'plan', settings: {} } } });
   codex.send({ id: 2, method: 'thread/settings/update', params: { threadId: 'thread-1', collaborationMode: { mode: 'default', settings: {} } } });
 
-  expect(await codex.answered(1)).toEqual({ jsonrpc: '2.0', id: 1, error: { code: -32600, message: 'an AFK conversation cannot enter Plan mode, since it cannot ask' } });
+  expect(await codex.answered(1)).toEqual({ jsonrpc: '2.0', id: 1, error: { code: -32600, message: 'an AFK chat cannot enter Plan mode, since it cannot ask' } });
   expect(await codex.answered(2)).toMatchObject({ result: {} });
   expect(settingsUpdated(codex)).toEqual([{ collaborationMode: { mode: 'default', settings: {} } }]);
 });
 
-it('passes a switch into Plan mode while a Codex conversation is not AFK', async () => {
+it('passes a switch into Plan mode while a Codex Session is not AFK', async () => {
   const codex = await wrapped(false);
 
   codex.send({ id: 1, method: 'thread/settings/update', params: { threadId: 'thread-1', collaborationMode: { mode: 'plan', settings: {} } } });

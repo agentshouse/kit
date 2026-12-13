@@ -149,7 +149,7 @@ export const LISTING: Listed[] = [
   ),
   tool(
     'agent_update',
-    'Change Agents and conversations',
+    'Change Agents and Sessions',
     family(
       {
         create: {
@@ -160,7 +160,7 @@ export const LISTING: Listed[] = [
               model: { type: 'string', minLength: 1, description: 'Its model as the harness names it.' },
               compaction_threshold: {
                 anyOf: [{ type: 'integer', exclusiveMinimum: 0, maximum: 2147483647 }, { type: 'null' }],
-                description: 'The context past which House compacts a conversation; null for never.',
+                description: 'The context past which House compacts a Session; null for never.',
               },
             },
             ['environment', 'model'],
@@ -179,18 +179,18 @@ export const LISTING: Listed[] = [
           ),
           example: { op: 'request_send', room: 'team-notes', agent_function: 'triage', payload: 'Sort the new tasks by due date.' },
         },
-        conversation_send: {
+        session_send: {
           inputSchema: object(
             {
-              conversation: { ...UUID, description: 'The conversation; for `mail`, one from `agent` `conversations`.' },
-              text: { type: 'string', minLength: 1, maxLength: 100000, description: '`mail`: the mail; `conversation_send`: the message.' },
+              session: { ...UUID, description: 'The Session; for `mail`, one of your User’s from `agent` `sessions`.' },
+              text: { type: 'string', minLength: 1, maxLength: 100000, description: '`mail`: the mail; `session_send`: the message.' },
             },
-            ['conversation', 'text'],
+            ['session', 'text'],
           ),
-          example: { op: 'conversation_send', conversation: '0199c58f-219e-7cb0-bb53-f16947ccf25e', text: "Summarise what's changed today." },
+          example: { op: 'session_send', session: '0199c58f-219e-7cb0-bb53-f16947ccf25e', text: "Summarise what's changed today." },
         },
       },
-      '`create` an Agent, `request_send` a Run, `conversation_send` a message.',
+      '`create` an Agent, `request_send` a Run, `session_send` a message.',
     ),
   ),
 ];

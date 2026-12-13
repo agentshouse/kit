@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Agents } from './agents.ts';
 import { house } from './api.ts';
-import { conversationCaller, received } from './bridge.ts';
-import { Conversations } from './conversations.ts';
+import { agentSessionCaller, received } from './bridge.ts';
+import { AgentSessions } from './agent-sessions.ts';
 import { DEFAULT_MAX_SIZE, LocalCopies, updateChanges, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
 import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordPlannedRestart, roomsFolder, takePlannedRestart } from './home.ts';
@@ -73,7 +73,7 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         const { cwd } = JSON.parse(text) as { cwd: string };
         answered = await copies.upload(cwd, copies.owner);
       } else if (request.url === SESSION_CALL_PATH) {
-        const { conversation: _conversation, ...call } = JSON.parse(text) as SessionCall;
+        const { agentSession: _agentSession, ...call } = JSON.parse(text) as SessionCall;
         answered = await routed(copies, call, { connected, listening: () => !response.destroyed });
       } else if (request.url === '/settings') {
         const applied = await settling.settle(JSON.parse(text) as SettingsChange);
@@ -131,9 +131,9 @@ export async function resident(): Promise<void> {
   if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
   const copies = new LocalCopies(house, launchDirectories, {
-    caller: conversationCaller,
+    caller: agentSessionCaller,
     changed: () => {
-      conversations.timeIdleEnds();
+      agentSessions.timeIdleEnds();
       changed();
     },
     made: () => idleCopies.look(),
@@ -142,15 +142,15 @@ export async function resident(): Promise<void> {
   const moved = await moveIntoHouse(copies);
   if (moved !== null) restart(moved);
   const planned = takePlannedRestart();
-  let running: { conversations: Conversations; agents: Agents; calls: Calls; stop(then: () => void): Promise<void> } | null = null;
+  let running: { agentSessions: AgentSessions; agents: Agents; calls: Calls; stop(then: () => void): Promise<void> } | null = null;
   let settings: Promise<unknown> = Promise.resolve();
   const settle = (change: SettingsChange): Promise<Applied> => {
     const applied = settings.then(() =>
       applySettings(change, {
-        working: () => running !== null && (running.conversations.turnRuns() || running.calls.busy() || copies.savesRun()),
+        working: () => running !== null && (running.agentSessions.turnRuns() || running.calls.busy() || copies.savesRun()),
         end: () => {
           copies.halted();
-          running?.conversations.stopped();
+          running?.agentSessions.stopped();
           killDescendants();
         },
         routes: async () => {
@@ -195,17 +195,17 @@ export async function resident(): Promise<void> {
     if (stopping) return;
     stopping = true;
     waits.stop();
-    conversations.stopped();
+    agentSessions.stopped();
     killDescendants();
     await connection?.close();
     then();
   };
-  const working = () => !calls.idle() || !conversations.stoppable() || !agents.idle();
+  const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
   const idle = () => !working() && idleCopies.idle();
   const changed = () => {
     if (!idle()) {
       reported = false;
-    } else if (update.placedRelease() !== null && conversations.idle() && process.env.HOUSE_KIT_SANDBOX !== '1') {
+    } else if (update.placedRelease() !== null && agentSessions.idle() && process.env.HOUSE_KIT_SANDBOX !== '1') {
       const placed = update.placedRelease()!;
       void stop(() => restartPlaced(placed));
     } else if (!reported && agents.linksRead()) {
@@ -214,7 +214,7 @@ export async function resident(): Promise<void> {
     }
   };
   const calls = new Calls(house, changed);
-  const conversations: Conversations = new Conversations({
+  const agentSessions: AgentSessions = new AgentSessions({
     house,
     agents,
     copies,
@@ -224,13 +224,13 @@ export async function resident(): Promise<void> {
     connected: () => connection?.open() ?? false,
     changed,
   });
-  const idleCopies = new IdleCopies(copies, (directory) => conversations.runsIn(directory), (conversation) => conversations.holdsProcess(conversation), changed);
+  const idleCopies = new IdleCopies(copies, (directory) => agentSessions.runsIn(directory), (agentSession) => agentSessions.holdsProcess(agentSession), changed);
   const signIns = new SignIns(house, agents, calls);
   const update = new KitUpdate(calls);
   takeUnservedRelease((release) => logged(update.takeRefused(release)));
   removeInputs();
   const scripts = new Scripts(calls, (oneWayCall) => connection?.send(oneWayCall) ?? false, copies, waits);
-  running = { conversations, agents, calls, stop };
+  running = { agentSessions, agents, calls, stop };
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
       recordPlannedRestart();
@@ -254,7 +254,7 @@ export async function resident(): Promise<void> {
   agents.updateHarnesses();
   connection = holdConnection({
     opened: () => {
-      conversations.opened();
+      agentSessions.opened();
       waits.opened();
       scripts.connected();
       changed();
@@ -275,11 +275,11 @@ export async function resident(): Promise<void> {
         });
       }
       else if (call.kind === 'run_wizard' || call.kind === 'run_function') scripts.start(call);
-      else conversations.call(call);
+      else agentSessions.call(call);
     },
     oneWayCall: (oneWayCall) => {
-      if (oneWayCall.type === 'watching') conversations.watching(oneWayCall.watching);
-      if (oneWayCall.type === 'idle_end') conversations.idleEnd(oneWayCall.seconds);
+      if (oneWayCall.type === 'watching') agentSessions.watching(oneWayCall.watching);
+      if (oneWayCall.type === 'idle_end') agentSessions.idleEnd(oneWayCall.seconds);
       if (oneWayCall.type === 'run') waits.heard(oneWayCall);
       if (oneWayCall.type === 'work_available' && oneWayCall.subject === 'agents') logged(agents.refresh());
       if (oneWayCall.type === 'work_available' && oneWayCall.subject === 'rooms') {

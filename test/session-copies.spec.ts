@@ -1,17 +1,17 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { cp, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { agentInstructions, GUIDE, listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { settle, until, type Received } from './double.ts';
 import { clocked, hostKit, lastCall, type Hosted, type Hosting, type McpCall } from './environment.ts';
 import { accountOf, runKit } from './kit.ts';
-import { house, manifestAt, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const PROTECTED = 'protected_path: rooms/notebook/capture/x.md is not writable';
 const MARKDOWN = 'it is Markdown, which holds text only: UTF-8 without NUL, at most 1000000 bytes';
@@ -181,7 +181,7 @@ function notSaved(...files: [string, string][]): string {
 
 async function opened(stage: Staged, room: Room | null, name: string): Promise<{ bridge: string; copy: string; event: Event }> {
   const { hosted } = stage;
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: room?.ref ?? null, name });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: room?.ref ?? null, name });
   const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
   if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
   const started = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'initialize'));
@@ -190,8 +190,8 @@ async function opened(stage: Staged, room: Room | null, name: string): Promise<{
   return { bridge, copy, event: { cwd: copy, project: copy, environment: { HOUSE_BRIDGE: bridge } } };
 }
 
-function labelled(rooms: Rooms, conversation: string): Received[] {
-  return rooms.edits().filter((received) => (received.body as McpCall).params._meta[CONVERSATION_META_KEY] === conversation);
+function labelled(rooms: Rooms, agentSession: string): Received[] {
+  return rooms.edits().filter((received) => (received.body as McpCall).params._meta[SESSION_META_KEY] === agentSession);
 }
 
 async function sessionRecords(hosted: Hosted): Promise<Record<string, unknown>[]> {
@@ -745,7 +745,7 @@ it('records each Codex and Grok session by its harness and the identifier its ha
   expect(takes).toHaveLength(3);
 });
 
-it("sends a House-started Codex or Grok session's call into its own Room's folder to its conversation's copy and into another Room's folder to a session copy beside it, and tells it at its next call of a file its copy left refused", async () => {
+it("sends a House-started Codex or Grok session's call into its own Room's folder to its Session's copy and into another Room's folder to a session copy beside it, and tells it at its next call of a file its copy left refused", async () => {
   const stage = await staged();
   const { hosted, notes, design, takes } = stage;
   const { copy, event } = await opened(stage, notes, 'Plan');
@@ -985,7 +985,7 @@ it("answers no allow where one of the person's ask or deny rules may name the ca
   }
 });
 
-it("saves the copy as the Environment's own upload with no conversation's label, follows the Room, and reports no file it could not save", async () => {
+it("saves the copy as the Environment's own upload with no Session's label, follows the Room, and reports no file it could not save", async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;
   const copy = copyOf(stage, notes);
@@ -1059,6 +1059,73 @@ it("reads back a session's record as the Kit before harness wrote it, under loca
   expect(rewritten).toEqual({ cli: 'claude', session, rooms: { [notes.ref]: { path: copy, written: expect.any(Number), told: { copy: true } } }, name: 'claude-4', instructed: true });
   expect((await readdir(join(hosted.home, 'local-copies'))).sort()).toEqual(folders);
   expect(takes).toHaveLength(1);
+});
+
+it("reads back a Kit home and a workspace as the Kit before Session wrote them, each copy by its conversations/ key, each record by its conversation field and the copy left under conversations, writing none of them anew and moving no folder", async () => {
+  const stage = await staged();
+  const { hosted, rooms, notes, design, takes, session } = stage;
+  const { copy, event } = await opened(stage, notes, 'Plan');
+  await hooked(stage, 'Read', { file_path: join(design.repository, 'brief.md') }, event);
+  const beside = join(hosted.workspace, 'copies', 'Plan', 'design');
+  const left = join(hosted.workspace, 'conversations', 'notebook', 'Gone');
+  const records = join(hosted.home, 'local-copies');
+  const recorded = async (key: string, room: Room, repository: string) => {
+    const { position, log_epoch, write, protected: closed } = JSON.parse(await readFile(join(records, 'rooms', `${room.ref}.json`), 'utf8')) as Record<string, unknown>;
+    return JSON.stringify({ key, room_ref: room.ref, room_handle: room.handle, repository, position, log_epoch, write, protected: closed });
+  };
+  const manifest = async (room: Room) => `${JSON.stringify({ room_ref: room.ref, files: (await manifestOf(room)).files })}\n`;
+  const started = Date.now();
+  const sessionRecord = { name: 'Plan', cli: 'claude', session, conversation: 'agent-session-1', rooms: { [design.ref]: { path: beside, written: started, told: { copy: true } } } };
+  const earlier: Record<string, string> = {
+    [`cli-sessions/claude.${session}.json`]: JSON.stringify(sessionRecord),
+    [`conversations/agent-session-1.${notes.ref}.house`]: await manifest(notes),
+    [`conversations/agent-session-1.${notes.ref}.json`]: await recorded(`conversations/agent-session-1.${notes.ref}`, notes, copy),
+    [`conversations/agent-session-2.${notes.ref}.house`]: await manifest(notes),
+    [`conversations/agent-session-2.${notes.ref}.json`]: await recorded(`conversations/agent-session-2.${notes.ref}`, notes, left),
+    'places/agent-session-1.json': JSON.stringify({ copy: { room: notes.ref, path: copy }, session: copy, ended: started }),
+    [`sessions/house.agent-session-1.${design.ref}.house`]: await manifest(design),
+    [`sessions/house.agent-session-1.${design.ref}.json`]: await recorded(`sessions/house.agent-session-1.${design.ref}`, design, beside),
+  };
+  const read = async () => Object.fromEntries(await Promise.all(Object.keys(earlier).map(async (name) => [name, await readFile(join(records, name), 'utf8')] as const)));
+  const untouched = () => Promise.all([`cli-sessions/claude.${session}.json`, 'places/agent-session-1.json'].map(async (name) => (await stat(join(records, name))).mtimeMs));
+  const named = async () => (await readdir(records, { recursive: true })).filter((name) => !name.startsWith('rooms') && name !== 'folders.json').sort();
+  let before: number[] = [];
+  await hosted.restart(async () => {
+    for (const folder of await readdir(records)) if (!['rooms', 'folders.json'].includes(folder)) await rm(join(records, folder), { recursive: true });
+    for (const [name, text] of Object.entries(earlier)) {
+      await mkdir(dirname(join(records, name)), { recursive: true });
+      await writeFile(join(records, name), text);
+    }
+    await cp(copy, left, { recursive: true });
+    before = await untouched();
+  });
+  await settle();
+
+  expect(await read()).toEqual(earlier);
+  expect(await untouched()).toEqual(before);
+  expect(await named()).toEqual(['cli-sessions', 'conversations', 'places', 'sessions', ...Object.keys(earlier)].sort());
+
+  hosted.call({ kind: 'message', session_id: 'agent-session-1', agent_id: 'agent-1', harness_session_id: 'session-stored', text: '@say ok', first: false });
+  const resumed = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/resume'));
+  expect((resumed.params as { cwd: string }).cwd).toBe(copy);
+  const bridge = (await hosted.adapterLog()).filter((entry) => entry.method === 'initialize').at(-1)!.env as Record<string, string>;
+  const again = { ...event, environment: { HOUSE_BRIDGE: bridge.HOUSE_BRIDGE! } };
+  expect(await hooked(stage, 'Read', { file_path: join(design.repository, 'brief.md') }, again)).toEqual({ hookEventName: 'PreToolUse', updatedInput: { file_path: join(beside, 'brief.md') } });
+  expect((await untouched())[0]).toBe(before[0]);
+  expect(takes).toEqual([]);
+
+  await writeFile(join(left, 'own.md'), 'Own work\n');
+  await writeFile(join(beside, 'brief.md'), 'Short brief\n');
+  await until(() => (notes.files.get('own.md')?.content === 'Own work\n' && design.files.get('brief.md')?.content === 'Short brief\n' ? true : undefined), SAVED_MS);
+  expect(labelled(rooms, 'agent-session-1').map((save) => (save.body as McpCall).params.arguments!.changes)).toEqual([[expect.objectContaining({ path: 'rooms/design/brief.md' })]]);
+  const [rewritten] = await until(async () => {
+    const held = await sessionRecords(hosted);
+    return (held[0]!.rooms as Record<string, { written: number }>)[design.ref]!.written > started ? held : undefined;
+  });
+  expect(rewritten).toEqual({ ...sessionRecord, rooms: { [design.ref]: { path: beside, written: expect.any(Number), told: { copy: true } } } });
+  expect(await readdir(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['Gone']);
+  expect((await readdir(join(hosted.workspace, 'copies'))).sort()).toEqual(['Plan']);
+  expect(await named()).toEqual(['cli-sessions', 'conversations', 'places', 'sessions', ...Object.keys(earlier)].sort());
 });
 
 it("asks House for a session's name in the harness names of the Kit wire it pins, House refusing a take in the earlier wire's names", async () => {
@@ -1173,7 +1240,7 @@ it("tells the session at its next call each file a save of one of its copies lef
   expect(await hooked(stage, 'Bash', { command: 'ls /' })).toBeNull();
 });
 
-it("sends a House-started session's call into its own Room's folder to its conversation's copy and into another Room's folder, or a relative link to one from its copy, to a session copy beside that copy, kept in the session's record and saved under the conversation's label", async () => {
+it("sends a House-started session's call into its own Room's folder to its Session's copy and into another Room's folder, or a relative link to one from its copy, to a session copy beside that copy, kept in the session's record and saved under the Session's label", async () => {
   const stage = await staged();
   const { hosted, rooms, notes, design, takes, session } = stage;
   const ledger = rooms.room('ledger');
@@ -1203,7 +1270,7 @@ it("sends a House-started session's call into its own Room's folder to its conve
     {
       cli: 'claude',
       session,
-      conversation: 'conversation-1',
+      conversation: 'agent-session-1',
       name: 'Plan',
       rooms: {
         [design.ref]: { path: besides(design), written: expect.any(Number), told: { copy: true } },
@@ -1211,13 +1278,13 @@ it("sends a House-started session's call into its own Room's folder to its conve
       },
     },
   ]);
-  const place = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'places', 'conversation-1.json'), 'utf8')) as { copy: unknown };
+  const place = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'places', 'agent-session-1.json'), 'utf8')) as { copy: unknown };
   expect(place.copy).toEqual({ room: notes.ref, path: copy });
   expect(JSON.stringify(place)).not.toContain(design.ref);
 
-  await writeFile(join(besides(design), 'brief.md'), 'Brief, from the conversation\n');
-  await until(() => (design.files.get('brief.md')!.content === 'Brief, from the conversation\n' ? true : undefined), SAVED_MS);
-  expect(labelled(rooms, 'conversation-1')).toHaveLength(1);
+  await writeFile(join(besides(design), 'brief.md'), 'Brief, from the Session\n');
+  await until(() => (design.files.get('brief.md')!.content === 'Brief, from the Session\n' ? true : undefined), SAVED_MS);
+  expect(labelled(rooms, 'agent-session-1')).toHaveLength(1);
   expect(doorSaves(hosted)).toEqual([]);
 
   const release = await disconnected(stage);
@@ -1232,13 +1299,13 @@ it("sends a House-started session's call into its own Room's folder to its conve
   expect(await hooked(stage, 'Read', { file_path: join(notes.repository, 'plan.md') }, next)).toEqual({ hookEventName: 'PreToolUse', updatedInput: { file_path: join(copy, 'plan.md') } });
   expect((await sessionRecords(hosted)).map((record) => (record.rooms as Record<string, { path: string }>)[design.ref]!.path)).toEqual([besides(design), besides(design)]);
   expect((await readdir(join(hosted.home, 'local-copies', 'sessions'))).filter((name) => name.includes(design.ref))).toEqual([
-    `house.conversation-1.${design.ref}.house`,
-    `house.conversation-1.${design.ref}.json`,
+    `house.agent-session-1.${design.ref}.house`,
+    `house.agent-session-1.${design.ref}.json`,
   ]);
   release();
 });
 
-it("gives a House-started session of a conversation with no copy of its own, as one opened with no Room, its copy of each Room it touches in one folder named by the conversation, asking House for no name", async () => {
+it("gives a House-started session of a Session with no copy of its own, as one opened with no Room, its copy of each Room it touches in one folder named by the Session, asking House for no name", async () => {
   const stage = await staged();
   const { hosted, notes, design, takes, session } = stage;
   await mkdir(join(hosted.workspace, 'copies', 'Loose'), { recursive: true });
@@ -1260,7 +1327,7 @@ it("gives a House-started session of a conversation with no copy of its own, as 
     {
       cli: 'claude',
       session,
-      conversation: 'conversation-1',
+      conversation: 'agent-session-1',
       name: 'Loose 2',
       rooms: {
         [notes.ref]: { path: join(folder, notes.handle), written: expect.any(Number), told: { copy: true } },
@@ -1268,12 +1335,12 @@ it("gives a House-started session of a conversation with no copy of its own, as 
       },
     },
   ]);
-  const place = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'places', 'conversation-1.json'), 'utf8')) as Record<string, unknown>;
+  const place = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'places', 'agent-session-1.json'), 'utf8')) as Record<string, unknown>;
   expect(place.copy).toBeUndefined();
   expect(JSON.stringify(place)).not.toContain(notes.ref);
 });
 
-it("holds the idle report while a save of a House-started session's copy of another Room is due or runs, and tells that session of a file refused in its conversation's copy beside the turn's Not saved", async () => {
+it("holds the idle report while a save of a House-started session's copy of another Room is due or runs, and tells that session of a file refused in its Session's copy beside the turn's Not saved", async () => {
   const stage = await staged();
   const { hosted, rooms, notes, design } = stage;
   const { copy, event } = await opened(stage, notes, 'Plan');
@@ -1291,14 +1358,14 @@ it("holds the idle report while a save of a House-started session's copy of anot
   };
   const idled = hosted.idles.length;
   await writeFile(join(beside, 'brief.md'), 'Brief, held\n');
-  await until(() => (labelled(rooms, 'conversation-1').length === 1 ? true : undefined), SAVED_MS);
+  await until(() => (labelled(rooms, 'agent-session-1').length === 1 ? true : undefined), SAVED_MS);
   await settle();
   expect(hosted.idles).toHaveLength(idled);
   release();
   await until(() => (hosted.idles.length > idled ? true : undefined), SAVED_MS);
   expect(design.files.get('brief.md')!.content).toBe('Brief, held\n');
 
-  hosted.call({ kind: 'message', conversation_id: 'conversation-1', agent_id: 'agent-1', text: '@sh mkdir -p capture && echo held > capture/x.md', first: false });
+  hosted.call({ kind: 'message', session_id: 'agent-session-1', agent_id: 'agent-1', text: '@sh mkdir -p capture && echo held > capture/x.md', first: false });
   await until(() => hosted.unsaved.find((received) => received.path === '/kit/turns/not-saved/report'), SAVED_MS);
   expect(await hooked(stage, 'Read', { file_path: join(copy, 'plan.md') }, event)).toEqual({
     hookEventName: 'PreToolUse',
@@ -1329,14 +1396,14 @@ it("ends no idle process while a save of a House-started session's copy of anoth
   await clock.shift(HOUR + MINUTE);
   await idleEndWakes();
   expect(hosted.processEnds).toEqual([]);
-  await until(() => (labelled(rooms, 'conversation-1').length === 1 ? true : undefined), SAVED_MS);
+  await until(() => (labelled(rooms, 'agent-session-1').length === 1 ? true : undefined), SAVED_MS);
   await idleEndWakes();
   expect(hosted.processEnds).toEqual([]);
 
   release();
 
   await until(() => hosted.processEnds[0], SAVED_MS);
-  expect(hosted.processEnds.map(({ body }) => body)).toEqual([{ conversation: 'conversation-1' }]);
+  expect(hosted.processEnds.map(({ body }) => body)).toEqual([{ session: 'agent-session-1' }]);
   expect(design.files.get('brief.md')!.content).toBe('Brief, held\n');
 });
 

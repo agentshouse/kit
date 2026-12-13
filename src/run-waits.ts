@@ -26,7 +26,7 @@ export type FoundRuns = KitActAnswer<'runs/find'>['runs'];
 export type FindRuns = (refs: string[], current: () => boolean) => Promise<FoundRuns>;
 
 export interface EndedWaits {
-  waits: WaitRecord[];
+  waits: { session_id: string; runs: string[] }[];
   forget(): Promise<void>;
 }
 
@@ -41,18 +41,18 @@ function isRoomPath(ref: string): boolean {
 export async function endedWaits(): Promise<EndedWaits> {
   const folder = join(kitHome(), RECORDS);
   const files = (await readdir(folder).catch(() => [] as string[])).filter((file) => file.endsWith('.json'));
-  const byConversation = new Map<string, Set<string>>();
+  const byAgentSession = new Map<string, Set<string>>();
   for (const file of files) {
     const record = await readHome<WaitRecord>(join(RECORDS, file));
     if (record === null) continue;
-    const runs = byConversation.get(record.conversation_id) ?? new Set<string>();
+    const runs = byAgentSession.get(record.conversation_id) ?? new Set<string>();
     for (const run of record.runs.filter(isRoomPath)) runs.add(run);
-    byConversation.set(record.conversation_id, runs);
+    byAgentSession.set(record.conversation_id, runs);
   }
   return {
-    waits: [...byConversation]
+    waits: [...byAgentSession]
       .filter(([, runs]) => runs.size > 0)
-      .map(([conversation, runs]) => ({ conversation_id: conversation, runs: [...runs].slice(0, KIT_WAITED_RUNS_MAX) }))
+      .map(([agentSession, runs]) => ({ session_id: agentSession, runs: [...runs].slice(0, KIT_WAITED_RUNS_MAX) }))
       .slice(0, KIT_WAITS_MAX),
     forget: async () => {
       await Promise.all(files.map((file) => rm(join(folder, file), { force: true })));
@@ -71,12 +71,12 @@ export class RunWaits {
     this.find = find;
   }
 
-  async serve(conversation: string | null, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async serve(agentSession: string | null, request: IncomingMessage, response: ServerResponse): Promise<void> {
     let wait: Wait | null = null;
     let gone = false;
     response.on('close', () => {
       gone = true;
-      if (wait !== null) void this.end(wait, conversation !== null);
+      if (wait !== null) void this.end(wait, agentSession !== null);
     });
     let refs: string[];
     try {
@@ -95,13 +95,13 @@ export class RunWaits {
     }
     const documents = new Map(found.flatMap((one) => (one === null ? [] : [[one.run, one.document] as const])));
     const id = randomUUID();
-    if (conversation !== null) {
+    if (agentSession !== null) {
       await mkdir(join(kitHome(), RECORDS), { recursive: true, mode: 0o700 });
-      await writeHome(recordOf(id), { conversation_id: conversation, runs: [...new Set(documents.values())] } satisfies WaitRecord);
+      await writeHome(recordOf(id), { conversation_id: agentSession, runs: [...new Set(documents.values())] } satisfies WaitRecord);
     }
     const held = [...this.waits.values()].reduce((sum, one) => sum + one.documents.size, 0);
     if (held + documents.size > KIT_WAITED_RUNS_MAX) {
-      if (conversation !== null) await rm(join(kitHome(), recordOf(id)), { force: true });
+      if (agentSession !== null) await rm(join(kitHome(), recordOf(id)), { force: true });
       response
         .writeHead(409, { 'content-type': 'text/plain; charset=utf-8' })
         .end(`this computer's waiting house agent run commands already wait on ${held} Runs, and together they wait on at most ${KIT_WAITED_RUNS_MAX}; wait on these ${documents.size} once one ends`);
@@ -113,7 +113,7 @@ export class RunWaits {
     response.write(`${JSON.stringify({ documents: refs.map((ref, index) => found[index]?.document ?? ref) } satisfies Found)}\n`);
     for (const [index, ref] of refs.entries()) if (found[index] === null) wait.heard(`${JSON.stringify({ document: ref, state: 'deleted' } satisfies Heard)}\n`);
     this.name(wait);
-    if (gone) void this.end(wait, conversation !== null);
+    if (gone) void this.end(wait, agentSession !== null);
   }
 
   opened(): void {

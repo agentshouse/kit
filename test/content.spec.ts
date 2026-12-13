@@ -567,7 +567,7 @@ it.each(['claude-tools', 'grok-tools', 'claude-web', 'codex-web'])(
     const { hosted } = await replayed(fixture, fixture === 'claude-tools' ? 2 : 1);
 
     const written = hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'turn');
-    for (const oneWayCall of written) expect(Object.keys(oneWayCall).sort()).toEqual(['conversation_id', 'operation', 'turn_id', 'type']);
+    for (const oneWayCall of written) expect(Object.keys(oneWayCall).sort()).toEqual(['operation', 'session_id', 'turn_id', 'type']);
     for (const ended of hosted.turns.filter((turn) => turn.path === '/kit/turns/end')) {
       let parts: readonly Part[] = [];
       for (const operation of operationsOf(hosted, idOf(ended, 'turn'))) {

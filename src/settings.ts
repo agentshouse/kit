@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { house } from './api.ts';
-import { conversationCaller } from './bridge.ts';
+import { agentSessionCaller } from './bridge.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { LocalCopies } from './copies.ts';
 import {
@@ -264,7 +264,7 @@ async function appliedHere(change: SettingsChange): Promise<Applied> {
   const lock = await holdOwner();
   try {
     await resumeWorkspaceMove();
-    const copies = new LocalCopies(house, launchDirectories, { caller: conversationCaller, changed: () => undefined, made: () => undefined });
+    const copies = new LocalCopies(house, launchDirectories, { caller: agentSessionCaller, changed: () => undefined, made: () => undefined });
     await copies.load();
     await moveIntoHouse(copies);
     return await applySettings(change, IDLE, copies);

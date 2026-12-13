@@ -84,7 +84,7 @@ it.each([
   ['a Sandbox', { HOUSE_KIT_SANDBOX: '1' }],
   ["a VPS or a person's computer", {}],
 ])(
-  "on %s keeps a process idle inside the window House handed, ends it once the window has passed since its conversation's last turn ended, tells House, and resumes its harness session at the next message",
+  "on %s keeps a process idle inside the window House handed, ends it once the window has passed since its Session's last turn ended, tells House, and resumes its harness session at the next message",
   async (_environment, environment) => {
     const { hosted, shift } = await staged({ environment: environment as Record<string, string> });
     hosted.idleEnd(WINDOW_SECONDS);
@@ -102,8 +102,8 @@ it.each([
     await shift(HOUR + MINUTE);
     await until(() => !alive(pid));
     await until(() => runs(hosted).at(-1) === false);
-    const conversation = (ended(hosted)[0]!.body as { conversation: string }).conversation;
-    expect((await until(() => hosted.processEnds[0])).body).toEqual({ conversation });
+    const { session } = ended(hosted)[0]!.body as { session: string };
+    expect((await until(() => hosted.processEnds[0])).body).toEqual({ session });
 
     await said(hosted, '@say again');
     expect((await sessions(hosted)).slice(1)).toEqual([expect.objectContaining({ method: 'session/resume', params: expect.objectContaining({ sessionId }) })]);

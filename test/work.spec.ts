@@ -282,7 +282,7 @@ it('stays busy while a Codex goal is active', async () => {
   await stays(hosted, `@stream ${fixture('codex-goal')} ${complete}`, true);
 });
 
-it('keeps a Codex conversation busy once its stream is lost', async () => {
+it('keeps a Codex Session busy once its stream is lost', async () => {
   const hosted = await opened('codex-acp');
 
   await stays(hosted, '@lose', false);
@@ -291,7 +291,7 @@ it('keeps a Codex conversation busy once its stream is lost', async () => {
   await until(() => hosted.idles[2]);
 });
 
-it('keeps a Codex conversation busy and its turn open once its stream stalls, until the Conversation process exits', async () => {
+it('keeps a Codex Session busy and its turn open once its stream stalls, until the Session process exits', async () => {
   const hosted = await opened('codex-acp');
   hosted.watch(true);
 
@@ -316,13 +316,13 @@ it('starts Codex with its memory feature off on a Sandbox whatever the User’s 
   expect(started).toContainEqual(['app-server', '--disable', 'memories']);
 });
 
-it('reports a Codex conversation idle once its turn ends, even with its memory feature on', async () => {
+it('reports a Codex Session idle once its turn ends, even with its memory feature on', async () => {
   const hosted = await opened('codex-acp', { prepare: (home) => writeFile(join(home, 'codex-memories'), '') });
 
   await stays(hosted, 'hello', true);
 });
 
-it('keeps every Grok conversation busy until its process exits', async () => {
+it('keeps every Grok Session busy until its process exits', async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }]);
   await until(() => hosted.idles[0]);
   hosted.call({ kind: 'open' });
@@ -335,7 +335,7 @@ it('keeps every Grok conversation busy until its process exits', async () => {
   await until(() => hosted.idles[1]);
 });
 
-it('keeps work whose end never arrives busy until the Conversation process exits', async () => {
+it('keeps work whose end never arrives busy until the Session process exits', async () => {
   const hosted = await opened('claude-agent-acp');
   const start = recorded('claude-shell').findIndex((line) => raw(line).subtype === 'task_started');
   await stays(hosted, `@play ${fixture('claude-shell')} 0 ${start + 1}`, false);

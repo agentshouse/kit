@@ -8,5 +8,5 @@ export function link(path: string): string {
 }
 
 export function asked(hosted: Hosted): [string, string, string][] {
-  return hosted.transcripts.map((received) => [idOf(received, 'conversation'), idOf(received, 'message'), idOf(received, 'path')]);
+  return hosted.transcripts.map((received) => [idOf(received, 'session'), idOf(received, 'message'), idOf(received, 'path')]);
 }

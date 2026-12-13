@@ -1,4 +1,4 @@
-import { CONVERSATION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitSkills } from '@agentshouse/kit-wire';
+import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitSkills } from '@agentshouse/kit-wire';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -242,7 +242,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     turns.push(request);
     return hosted.activity();
   });
-  house.route('POST', '/kit/agent_update.conversation_ask', (request) => {
+  house.route('POST', '/kit/agent_update.session_ask', (request) => {
     interactions.push(request);
     return { body: {} };
   });
@@ -331,11 +331,11 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
       house.connections.at(-1)!.send({
         type: 'input',
         input_id: `call-${calls}`,
-        conversation_id: 'conversation-1',
+        session_id: 'agent-session-1',
         agent_id: 'agent-1',
         harness_session_id: null,
         ...(fields.kind === 'message' ? { message_id: `message-${calls}` } : {}),
-        ...(fields.kind === 'open' ? { room_ref: null, name: String(fields.conversation_id ?? 'conversation-1') } : {}),
+        ...(fields.kind === 'open' ? { room_ref: null, name: String(fields.session_id ?? 'agent-session-1') } : {}),
         ...fields,
       } as KitCall);
     },
@@ -428,13 +428,13 @@ export interface Ran {
   stderr: string;
 }
 
-export async function opened(hosted: Hosted, conversation = 'conversation-1', agent = 'agent-1'): Promise<void> {
-  hosted.call({ kind: 'open', conversation_id: conversation, agent_id: agent });
+export async function opened(hosted: Hosted, agentSession = 'agent-session-1', agent = 'agent-1'): Promise<void> {
+  hosted.call({ kind: 'open', session_id: agentSession, agent_id: agent });
   await hosted.result(lastCall());
 }
 
-export function directed(hosted: Hosted, text: string, conversation = 'conversation-1', agent = 'agent-1'): void {
-  hosted.call({ kind: 'message', conversation_id: conversation, agent_id: agent, text, first: false });
+export function directed(hosted: Hosted, text: string, agentSession = 'agent-session-1', agent = 'agent-1'): void {
+  hosted.call({ kind: 'message', session_id: agentSession, agent_id: agent, text, first: false });
 }
 
 export async function runs(hosted: Hosted, count: number): Promise<Ran[]> {
@@ -450,7 +450,7 @@ function line(text: string): string {
 
 export interface Presented {
   credential: string;
-  conversation?: string;
+  agentSession?: string;
 }
 
 export function appRemote(house: House, commit: string): Presented[] {
@@ -458,10 +458,10 @@ export function appRemote(house: House, commit: string): Presented[] {
   house.route('GET', '/app/:app/info/refs', (received) => {
     const basic = /^Basic (.+)$/.exec(received.headers.authorization ?? '')?.[1];
     const presented = Buffer.from(basic ?? '', 'base64').toString('utf8');
-    const conversation = received.headers[CONVERSATION_GIT_HEADER];
+    const agentSession = received.headers[SESSION_GIT_HEADER];
     credentials.push({
       credential: presented.slice(presented.indexOf(':') + 1),
-      ...(typeof conversation === 'string' ? { conversation } : {}),
+      ...(typeof agentSession === 'string' ? { agentSession } : {}),
     });
     if (basic === undefined) {
       return {

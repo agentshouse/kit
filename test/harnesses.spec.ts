@@ -28,18 +28,18 @@ async function reportOf(hosted: Hosted, agents: unknown[]): Promise<void> {
   await report(hosted, (reported) => JSON.stringify(reported) === JSON.stringify(agents));
 }
 
-async function open(hosted: Hosted, conversation: string, agent = 'agent-1'): Promise<unknown> {
-  hosted.call({ kind: 'open', conversation_id: conversation, agent_id: agent });
+async function open(hosted: Hosted, agentSession: string, agent = 'agent-1'): Promise<unknown> {
+  hosted.call({ kind: 'open', session_id: agentSession, agent_id: agent });
   return hosted.result(lastCall());
 }
 
-async function answer(hosted: Hosted, conversation: string, text: string): Promise<unknown> {
+async function answer(hosted: Hosted, agentSession: string, text: string): Promise<unknown> {
   const before = hosted.turns.length;
-  hosted.call({ kind: 'message', conversation_id: conversation, text, first: false });
+  hosted.call({ kind: 'message', session_id: agentSession, text, first: false });
   const ended = await until(() =>
     hosted.turns
       .slice(before)
-      .find((turn) => turn.path === '/kit/turns/end' && idOf(turn, 'conversation') === conversation),
+      .find((turn) => turn.path === '/kit/turns/end' && idOf(turn, 'session') === agentSession),
   );
   return (outcome(ended.body) as { text: string }).text;
 }
@@ -79,7 +79,7 @@ it.each(KINDS)('runs the %s its login shell finds, through its adapter or itself
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
+  expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
 
   const [entry] = await initialized(hosted);
   const harness = join(userBin(hosted.home), BINS[kind]!);
@@ -103,7 +103,7 @@ it('opens and resumes Claude sessions under the adapter entrypoint instead of an
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     environment: { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' },
   });
-  const opened = (await open(hosted, 'conversation-1')) as { harness_session_id: string };
+  const opened = (await open(hosted, 'agent-session-1')) as { harness_session_id: string };
   hosted.call({ kind: 'kill' });
   await hosted.result(lastCall());
 
@@ -121,7 +121,7 @@ it('opens and resumes Claude sessions under the adapter entrypoint instead of an
   });
 });
 
-it.each(KINDS)('gives a %s conversation its login shell PATH with Kit shims and binaries first', async (kind) => {
+it.each(KINDS)('gives a %s Session its login shell PATH with Kit shims and binaries first', async (kind) => {
   const hosted = await hostKit([{ kind }], {
     prepare: async (home) => {
       const bin = userBin(home);
@@ -131,8 +131,8 @@ it.each(KINDS)('gives a %s conversation its login shell PATH with Kit shims and 
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
-  await answer(hosted, 'conversation-1', `@sh command -v ${BINS[kind]}; user-tool`);
+  expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
+  await answer(hosted, 'agent-session-1', `@sh command -v ${BINS[kind]}; user-tool`);
   const ran = (await hosted.adapterLog()).find((entry) => 'sh' in entry);
   expect(ran).toMatchObject({
     status: 0,
@@ -153,16 +153,16 @@ it.each(KINDS)('gives a %s conversation its login shell PATH with Kit shims and 
 it.each([
   ['codex-acp', '0.167.0'],
   ['grok-build', '1.0.61'],
-])('runs a %s replaced between two conversations at its new version in the second while the first keeps its own', async (kind, next) => {
+])('runs a %s replaced between two Sessions at its new version in the second while the first keeps its own', async (kind, next) => {
   const hosted = await hostKit([{ kind }]);
   const harness = join(userBin(hosted.home), BINS[kind]!);
-  await open(hosted, 'conversation-1');
+  await open(hosted, 'agent-session-1');
 
   placeUserHarness(userBin(hosted.home), kind, next);
-  await open(hosted, 'conversation-2');
+  await open(hosted, 'agent-session-2');
 
-  expect(await answer(hosted, 'conversation-2', '@version')).toBe(`${harness} ${next}`);
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
+  expect(await answer(hosted, 'agent-session-2', '@version')).toBe(`${harness} ${next}`);
+  expect(await answer(hosted, 'agent-session-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
 });
 
 it.each(KINDS)('runs a %s its official installer placed beneath the home when the login profile lacks a user binary directory', async (kind) => {
@@ -173,8 +173,8 @@ it.each(KINDS)('runs a %s its official installer placed beneath the home when th
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
-  await answer(hosted, 'conversation-1', `@sh command -v ${BINS[kind]}; ${BINS[kind]} --version`);
+  expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
+  await answer(hosted, 'agent-session-1', `@sh command -v ${BINS[kind]}; ${BINS[kind]} --version`);
 
   const entry = (await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!;
   const harness = join(accountOf(hosted.home), LOCATIONS[kind]!, BINS[kind]!);
@@ -187,7 +187,7 @@ it.each(KINDS)('runs a %s its official installer placed beneath the home when th
   expect((entry.env as Record<string, string>).PATH.split(':').filter((path) => path === join(accountOf(hosted.home), '.local', 'bin'))).toHaveLength(1);
 });
 
-it("runs a conversation on a harness below its minimum, reported with the minimum and the harness's update command, while a harness that did not install refuses its own", async () => {
+it("runs a Session on a harness below its minimum, reported with the minimum and the harness's update command, while a harness that did not install refuses its own", async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }], {
     prepare: async (home) => {
       placeUserHarness(userBin(home), 'codex-acp', '0.150.0');
@@ -200,12 +200,12 @@ it("runs a conversation on a harness below its minimum, reported with the minimu
   expect(reported.find((agent) => agent.kind === 'codex-acp')).toMatchObject({ kind: 'codex-acp', release: '0.150.0', minimum: '0.166.0', update: 'codex update', failure: null });
   expect(reported.find((agent) => agent.kind === 'grok-build')).toMatchObject({ kind: 'grok-build', release: '1.0.58', minimum: '1.0.59', update: 'grok update', failure: null });
 
-  expect(await open(hosted, 'conversation-1', 'agent-1')).toEqual({ harness_session_id: expect.any(String) });
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${join(userBin(hosted.home), 'codex')} 0.150.0`);
-  expect(await open(hosted, 'conversation-2', 'agent-2')).toEqual({ refused: "the Agent's AI is not ready on this computer" });
+  expect(await open(hosted, 'agent-session-1', 'agent-1')).toEqual({ harness_session_id: expect.any(String) });
+  expect(await answer(hosted, 'agent-session-1', '@version')).toBe(`${join(userBin(hosted.home), 'codex')} 0.150.0`);
+  expect(await open(hosted, 'agent-session-2', 'agent-2')).toEqual({ refused: "the Agent's AI is not ready on this computer" });
 });
 
-it('reads a harness once, its sign-in and models, when a conversation installs it after its install failed at Kit start', async () => {
+it('reads a harness once, its sign-in and models, when a Session installs it after its install failed at Kit start', async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     prepare: async (home) => {
       await rm(join(userBin(home), 'claude'));
@@ -216,7 +216,7 @@ it('reads a harness once, its sign-in and models, when a conversation installs i
   await report(hosted, (agents) => agents.some((agent) => typeof agent.failure === 'string'));
   await rm(join(hosted.home, 'install-fail'));
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
+  expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
 
   await report(hosted, (agents) =>
     agents.some((agent) => agent.release === RELEASES['claude-agent-acp'] && agent.signed_in === true && (agent.models as unknown[]).length > 0),
@@ -225,7 +225,7 @@ it('reads a harness once, its sign-in and models, when a conversation installs i
   expect(await probes(hosted)).toBe(1);
 });
 
-it('starts no second harness and reads nothing when a conversation opens on a harness the Kit read, though its sign-in and models changed since', async () => {
+it('starts no second harness and reads nothing when a Session opens on a harness the Kit read, though its sign-in and models changed since', async () => {
   const hosted = await hostKit([{ kind: 'codex-acp' }]);
   await report(hosted, (agents) => agents.length === 1);
   await idled(hosted, 0);
@@ -235,9 +235,9 @@ it('starts no second harness and reads nothing when a conversation opens on a ha
   await mkdir(join(hosted.home, 'models'));
   await writeFile(join(hosted.home, 'models', 'codex-acp'), JSON.stringify([{ id: 'gpt-6', name: '6', efforts: ['high'] }]));
 
-  await open(hosted, 'conversation-1');
-  expect(await answer(hosted, 'conversation-1', '@say answered')).toBe('answered');
-  // Three seconds give a read the conversation started time to reach the logs on a loaded runner.
+  await open(hosted, 'agent-session-1');
+  expect(await answer(hosted, 'agent-session-1', '@say answered')).toBe('answered');
+  // Three seconds give a read the Session started time to reach the logs on a loaded runner.
   await new Promise((resolve) => setTimeout(resolve, 3000));
 
   expect(await starts(hosted, 'adapter')).toBe(adapters + 1);
@@ -271,7 +271,7 @@ it("reports the read of a harness's latest link change when an earlier read of t
   expect(reported(hosted).at(-1)!.agents).toMatchObject([{ release: '1.0.62', models: [{ model: 'grok-newer', name: 'grok-newer', efforts: ['high'] }] }]);
 });
 
-it.each(KINDS)("runs a %s whose link the update command at Kit start moved at the new version in the next conversation, while the running one keeps its own and Kit runs on", async (kind) => {
+it.each(KINDS)("runs a %s whose link the update command at Kit start moved at the new version in the next Session, while the running one keeps its own and Kit runs on", async (kind) => {
   const hosted = await hostKit([{ kind }], {
     untilIdle: false,
     prepare: async (home) => {
@@ -283,15 +283,15 @@ it.each(KINDS)("runs a %s whose link the update command at Kit start moved at th
   const harness = join(userBin(hosted.home), BINS[kind]!);
   await until(() => updatesRun(hosted.home).findLast((update) => update.held));
 
-  await open(hosted, 'conversation-1');
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
+  await open(hosted, 'agent-session-1');
+  expect(await answer(hosted, 'agent-session-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
   await rm(join(hosted.home, 'update-hold'));
   await report(hosted, (agents) => agents.some((agent) => agent.release === NEXT[kind]));
-  await open(hosted, 'conversation-2');
+  await open(hosted, 'agent-session-2');
 
   expect(await readlink(harness)).toBe(join(hosted.home, 'versions', NEXT[kind]!, BINS[kind]!));
-  expect(await answer(hosted, 'conversation-2', '@version')).toBe(`${harness} ${NEXT[kind]}`);
-  expect(await answer(hosted, 'conversation-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
+  expect(await answer(hosted, 'agent-session-2', '@version')).toBe(`${harness} ${NEXT[kind]}`);
+  expect(await answer(hosted, 'agent-session-1', '@version')).toBe(`${harness} ${RELEASES[kind]}`);
   expect(alive(hosted.kit.pid)).toBe(true);
   expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart')).toHaveLength(1);
 });
@@ -316,25 +316,25 @@ it("runs no harness's update command when the Kit goes idle after a turn, howeve
   const path = join(userBin(hosted.home), 'claude');
   const run = [{ kind: 'claude-agent-acp', path }, { kind: 'claude-agent-acp', path, ended: true }];
   expect(updatesRun(hosted.home)).toEqual(run);
-  await open(hosted, 'conversation-1');
+  await open(hosted, 'agent-session-1');
 
   await clock.shift(25 * HOUR);
   const later = hosted.idles.length;
-  await answer(hosted, 'conversation-1', '@say later');
+  await answer(hosted, 'agent-session-1', '@say later');
   await idled(hosted, later);
 
   expect(updatesRun(hosted.home)).toEqual(run);
 });
 
-it("runs a harness's update command at Kit start beside a conversation, and no message waits for one", async () => {
+it("runs a harness's update command at Kit start beside a Session, and no message waits for one", async () => {
   const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
     untilIdle: false,
     prepare: (home) => writeFile(join(home, 'update-hold'), ''),
   });
   const held = await until(() => updatesRun(hosted.home).findLast((update) => update.held));
-  await open(hosted, 'conversation-1');
+  await open(hosted, 'agent-session-1');
 
-  expect(await answer(hosted, 'conversation-1', '@say answered')).toBe('answered');
+  expect(await answer(hosted, 'agent-session-1', '@say answered')).toBe('answered');
   expect(updatesRun(hosted.home).at(-1)).toEqual(held);
 
   await rm(join(hosted.home, 'update-hold'));
@@ -370,7 +370,7 @@ it("reads a harness whose link is repointed to another version, and reports that
   ]);
 });
 
-it('reads the sign-in and models of a harness whose link is repointed while a conversation opening on it looks the harness up', async () => {
+it('reads the sign-in and models of a harness whose link is repointed while a Session opening on it looks the harness up', async () => {
   const hosted = await hostKit([{ kind: 'grok-build' }], {
     prepare: async (home) => {
       linkUserHarness(home, userBin(home), 'grok-build');
@@ -382,11 +382,11 @@ it('reads the sign-in and models of a harness whose link is repointed while a co
   const looking = join(hosted.home, 'profile-looking');
   const gate = join(hosted.home, 'profile-gate');
   const profile = join(accountOf(hosted.home), '.profile');
-  // The login profile looks for its gate every twentieth of a second, so the conversation's lookup of its harness waits only as long as the spec holds it.
+  // The login profile looks for its gate every twentieth of a second, so the Session's lookup of its harness waits only as long as the spec holds it.
   await writeFile(profile, `${await readFile(profile, 'utf8')}: > "${looking}"\nwhile [ ! -e "${gate}" ]; do sleep 0.05; done\n`);
   await mkdir(join(hosted.home, 'models'));
   await writeFile(join(hosted.home, 'models', 'grok-build'), JSON.stringify([{ id: 'grok-5', name: 'Grok 5', efforts: ['high'] }]));
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1' });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1' });
   const opening = lastCall();
   await until(() => existsSync(looking));
 
@@ -468,7 +468,7 @@ it("reads a harness whose --version named no version again once a reinstall chan
   await report(hosted, (agents) => agents.some((agent) => agent.release === RELEASES['grok-build'] && agent.failure === null && agent.signed_in === true));
 });
 
-it("reads no harness's version or models while its link's folder stays unchanged and no conversation opens, however long the Kit waits", async () => {
+it("reads no harness's version or models while its link's folder stays unchanged and no Session opens, however long the Kit waits", async () => {
   const clock = await clocked();
   const hosted = await hostKit([{ kind: 'grok-build' }], { ...clock.hosting, prepare: (home) => signIn(home, 'grok-build') });
   await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
@@ -502,7 +502,7 @@ it('runs a harness the login shell finds through a relative PATH entry from any 
     prepare: (home) => writeFile(join(accountOf(home), '.profile'), `PATH="${relative(process.cwd(), userBin(home))}:$PATH"\n`),
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
+  expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
   expect(hosted.workingDirectory).not.toBe(process.cwd());
 });
 
@@ -532,7 +532,7 @@ it.each([
     },
   });
 
-  expect(await open(hosted, 'conversation-1')).toEqual({ harness_session_id: expect.any(String) });
+  expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
   expect((await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!.harness).toMatchObject({ release: '1.0.63' });
 });
 

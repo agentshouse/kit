@@ -113,7 +113,7 @@ export function roomFolder(handle: string): string {
   return join(workspaceRoot(), writeRoomPath({ handle, path: '' }));
 }
 
-export function conversationsFolder(): string {
+export function agentSessionsFolder(): string {
   return join(workspaceRoot(), 'conversations');
 }
 

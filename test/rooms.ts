@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -981,7 +981,7 @@ export function serveRooms(hosted: Hosted): Rooms {
   hosted.tools.update = (args, request) => {
     if (args.op === 'stage') return stage(args);
     const meta = (request.body as { params: { _meta: Record<string, string> } }).params._meta;
-    if (state.denied.has(meta[CONVERSATION_META_KEY] ?? '')) {
+    if (state.denied.has(meta[SESSION_META_KEY] ?? '')) {
       return { isError: true, content: [{ type: 'text', text: 'operation_denied: you may not write here; the Room owner grants Room access, your User widens an Agent at /agents\n' }] };
     }
     const upload = args.upload as { url: string } | undefined;
@@ -1043,7 +1043,7 @@ export function fileReads(hosted: Hosted, from: number): [unknown, unknown][] {
     .filter((received) => !readsRoomRoot(received))
     .map((received) => (received.body as { params: { name?: string; arguments?: unknown; _meta?: Record<string, unknown> } }).params)
     .filter((params) => params.name === 'info')
-    .map((params) => [params._meta?.[CONVERSATION_META_KEY], params.arguments]);
+    .map((params) => [params._meta?.[SESSION_META_KEY], params.arguments]);
 }
 
 export function upload(hosted: Hosted, room: Room, ...flags: string[]): Promise<HouseRun> {

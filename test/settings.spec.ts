@@ -71,7 +71,7 @@ async function otherFilesystem(): Promise<string> {
 }
 
 function callSettings(hosted: Hosted, change: Record<string, unknown>, input_id = `settings-${randomUUID()}`): string {
-  hosted.call({ input_id, conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', ...change });
+  hosted.call({ input_id, session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', ...change });
   return input_id;
 }
 
@@ -337,7 +337,7 @@ it('refuses to move the workspace while another Kit call is carried, a function 
   const go = join(hosted.home, 'go');
   hosted.call({
     kind: 'run_function',
-    conversation_id: null,
+    session_id: null,
     agent_id: null,
     script: `while [ ! -e '${go}' ]; do sleep 0.1; done`,
     input: null,

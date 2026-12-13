@@ -1,7 +1,7 @@
 import type { KitOneWayCallOf } from '@agentshouse/kit-wire';
 import type { Work } from './work.ts';
 
-export type Activity = Omit<KitOneWayCallOf<'activity'>, 'type' | 'conversation_id'>;
+export type Activity = Omit<KitOneWayCallOf<'activity'>, 'type' | 'session_id'>;
 
 export const IDLE: Activity = { turn: 'ended', secret: false, background: false };
 

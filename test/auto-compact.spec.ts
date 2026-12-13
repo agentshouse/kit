@@ -65,7 +65,7 @@ async function processes(hosted: Hosted): Promise<Record<string, unknown>[]> {
 
 async function openEach(hosted: Hosted, agents: number): Promise<void> {
   for (let index = 1; index <= agents; index++) {
-    hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}` });
+    hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}` });
     await hosted.result(lastCall());
   }
 }
@@ -82,7 +82,7 @@ it.each([
   [CLAUDE, TOKENS],
   [CLAUDE, 'off'],
   [CODEX, TOKENS],
-] as const)("hands the %s process of an Agent's conversation its auto-compact setting %s as the harness's own auto-compact, a number's on above the user's own", async (kind, setting) => {
+] as const)("hands the %s process of an Agent's Session its auto-compact setting %s as the harness's own auto-compact, a number's on above the user's own", async (kind, setting) => {
   const hosted = await hostKit([{ kind, auto_compact: setting }]);
 
   hosted.call({ kind: 'open' });
@@ -123,7 +123,7 @@ it.each([CLAUDE, CODEX])(
   },
 );
 
-it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's conversation on its changed setting", async (kind) => {
+it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's Session on its changed setting", async (kind) => {
   const hosted = await hostKit([{ kind, auto_compact: TOKENS }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: session } = (await hosted.result(lastCall())) as { harness_session_id: string };

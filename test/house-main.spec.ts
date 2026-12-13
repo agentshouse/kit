@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY, FUNCTION_RUN_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY, FUNCTION_RUN_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -26,7 +26,7 @@ const UPLOAD =
   "upload: in a Room's Local copy, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
 const UPLOAD_USAGE = `usage: house upload, house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const DOWNLOAD =
-  "download: brings House's changes into every Room's Local copy at once, or, run in a conversation's copy, into that copy alone, leaving each file changed here for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a conversation's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
+  "download: brings House's changes into every Room's Local copy at once, or, run in a Session's copy, into that copy alone, leaving each file changed here for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a Session's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
 const KIT_VERBS = [
   'login: connects this computer to House as an Environment, by a link you confirm or a login code',
   'logout: disconnects this computer and stops the Kit process',
@@ -35,9 +35,9 @@ const KIT_VERBS = [
   "settings: prints Kit's settings, or changes which skills Kit installs or where its workspace is",
   "git-credential: answers git with this computer's House credential; git runs it",
 ];
-const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or conversation name>"]}' to wait again; - reads them from stdin`;
+const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
 const AGENT_RUN =
-  'agent run: writes each of "runs" as a Run document through update, prints the document and then its conversation\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
+  'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
 const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}', with "path" "rooms/<handle>/<reference>" for a revision`;
 
 function runHouse(
@@ -74,7 +74,7 @@ async function connected(house: House, enrolled = true): Promise<string> {
   return home;
 }
 
-it("sends a Tool call outside a conversation to House's root under the Kit credential, naming nothing, with an operation id, and prints House's answer", async () => {
+it("sends a Tool call outside a Session to House's root under the Kit credential, naming nothing, with an operation id, and prints House's answer", async () => {
   const house = await startHouse();
   const home = await connected(house);
   await writeFile(join(home, 'own-agent.json'), JSON.stringify({ house: house.origin, user: 'user-one', credential: 'ahp_own' }));
@@ -88,7 +88,7 @@ it("sends a Tool call outside a conversation to House's root under the Kit crede
   expect(params).toMatchObject({ name: 'search', arguments: { query: 'invoice' } });
   expect(params.arguments).toEqual({ query: 'invoice' });
   expect(params._meta['agents.house/agent-operation']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect(params._meta).not.toHaveProperty(CONVERSATION_META_KEY);
+  expect(params._meta).not.toHaveProperty(SESSION_META_KEY);
   expect(params._meta).not.toHaveProperty(FUNCTION_RUN_META_KEY);
 });
 
@@ -135,7 +135,7 @@ function forwarded(relay: Relay): string[] {
   return relay.requests.map((request) => `${request.method} ${request.host}`);
 }
 
-it("uploads a file larger than the house CLI's memory budget from disk in parts outside a conversation, its peak memory under half the file's size, and prints House's answer once House accepts it", async () => {
+it("uploads a file larger than the house CLI's memory budget from disk in parts outside a Session, its peak memory under half the file's size, and prints House's answer once House accepts it", async () => {
   const house = await startHouse();
   const home = await connected(house);
   const store = await startStore();
@@ -217,7 +217,7 @@ it('gives up an upload whose store keeps refusing every part, saying so without 
   expect(uploads.calls.finished).toHaveLength(8);
 });
 
-it("resumes an upload outside a conversation after its connection drops, finishing again until House answers and sending only the part the store lost", async () => {
+it("resumes an upload outside a Session after its connection drops, finishing again until House answers and sending only the part the store lost", async () => {
   const house = await startHouse();
   const home = await connected(house);
   const store = await startStore();
@@ -246,7 +246,7 @@ it("resumes an upload outside a conversation after its connection drops, finishi
   expect(finishing).toBe(5);
 });
 
-it('finishes an upload outside a conversation again while House answers it with a 503, as a conversation resends an unsettled call, under the same operation id', async () => {
+it('finishes an upload outside a Session again while House answers it with a 503, as a Session resends an unsettled call, under the same operation id', async () => {
   const house = await startHouse();
   const home = await connected(house);
   const store = await startStore();
@@ -278,7 +278,7 @@ it('finishes an upload outside a conversation again while House answers it with 
   expect(next).not.toBe(resent);
 });
 
-it('finishes an upload outside a conversation again only once the wait House names in its own refusal of the finishing call has passed', async () => {
+it('finishes an upload outside a Session again only once the wait House names in its own refusal of the finishing call has passed', async () => {
   const house = await startHouse();
   const home = await connected(house);
   const store = await startStore();
@@ -468,7 +468,7 @@ it("stops acting as the User when House had already disconnected the computer", 
   expect((await runHouse(home, ['search', '{"query":"invoice"}'])).stderr).toMatch(/house login/);
 });
 
-it("never sends a call unlabelled when the conversation's bridge it names is gone", async () => {
+it("never sends a call unlabelled when the Session's bridge it names is gone", async () => {
   const house = await startHouse();
   const home = await connected(house);
 
@@ -479,7 +479,7 @@ it("never sends a call unlabelled when the conversation's bridge it names is gon
   expect(house.requests).toEqual([]);
 });
 
-it("refuses house upload where the conversation's bridge it names is gone, never sending it as the Environment's own upload", async () => {
+it("refuses house upload where the Session's bridge it names is gone, never sending it as the Environment's own upload", async () => {
   const home = await temporaryHome();
   vi.stubEnv('HOME', accountOf(home));
   const owner = ownerSocket();
@@ -536,7 +536,7 @@ const HOUSE_HELP = [
   'info: Show details',
   'update: Change documents',
   'guide: Read the Guide',
-  'agent_update: Change Agents and conversations',
+  'agent_update: Change Agents and Sessions',
   ...KIT_VERBS,
   UPLOAD,
   DOWNLOAD,
@@ -612,10 +612,10 @@ it.each([
   [
     'agent_update',
     [
-      'agent_update: Change Agents and conversations',
+      'agent_update: Change Agents and Sessions',
       '  create environment [harness] model [compaction_threshold]',
       '  request_send room [agent_function] payload [copy]',
-      '  conversation_send conversation text',
+      '  session_send session text',
     ],
   ],
   ['guide', ['guide: House’s guides and formats.', '  open [paths] [cursor]', '  search query [cursor]']],
@@ -633,12 +633,12 @@ it.each([
 
 it.each([
   [
-    ['agent_update', 'conversation_send'],
+    ['agent_update', 'session_send'],
     [
-      'agent_update conversation_send',
-      '  conversation (required): The conversation; for `mail`, one from `agent` `conversations`.',
-      '  text (required, 1 to 100000 characters): `mail`: the mail; `conversation_send`: the message.',
-      `example: house agent_update '{"op":"conversation_send","conversation":"0199c58f-219e-7cb0-bb53-f16947ccf25e","text":"Summarise what'\\''s changed today."}'`,
+      'agent_update session_send',
+      '  session (required): The Session; for `mail`, one of your User’s from `agent` `sessions`.',
+      '  text (required, 1 to 100000 characters): `mail`: the mail; `session_send`: the message.',
+      `example: house agent_update '{"op":"session_send","session":"0199c58f-219e-7cb0-bb53-f16947ccf25e","text":"Summarise what'\\''s changed today."}'`,
     ],
   ],
   [
@@ -648,7 +648,7 @@ it.each([
       '  environment (required): Its Environment.',
       '  harness "claude-agent-acp" | "codex-acp" | "grok-build": Its harness.',
       '  model (required, at least 1 character): Its model as the harness names it.',
-      '  compaction_threshold (more than 0, at most 2147483647): The context past which House compacts a conversation; null for never.',
+      '  compaction_threshold (more than 0, at most 2147483647): The context past which House compacts a Session; null for never.',
       `example: house agent_update '{"op":"create","environment":"0199c5fd-aeeb-7757-a9fa-e923d5a4fd12","harness":"claude-agent-acp","model":"opus"}'`,
     ],
   ],
@@ -684,7 +684,7 @@ it.each([
 });
 
 it.each([
-  [['help', 'agent_update', 'conversation_ask'], 'agent_update has no op conversation_ask; house help agent_update lists what it takes'],
+  [['help', 'agent_update', 'session_ask'], 'agent_update has no op session_ask; house help agent_update lists what it takes'],
   [['help', 'update', 'set_field'], 'update has no op set_field; house help update lists what it takes'],
   [['help', 'shell', 'run'], 'shell has no op run; house help shell lists what it takes'],
   [['help', 'agent_update', 'constructor'], 'agent_update has no op constructor; house help agent_update lists what it takes'],
@@ -838,7 +838,7 @@ it.each([
   [['upload', '--owner'], true, '--owner', UPLOAD_USAGE],
   [['upload', '{"file":"a.md","path":"rooms/notebook/a.md"}', '--owner'], false, '--owner', UPLOAD_USAGE],
   [['download', '--x'], false, '--x', DOWNLOAD_USAGE],
-])('refuses house %j with its usage before it opens a Kit connection', async (argv, conversation, unexpected, usage) => {
+])('refuses house %j with its usage before it opens a Kit connection', async (argv, agentSession, unexpected, usage) => {
   const home = await temporaryHome();
   vi.stubEnv('HOME', accountOf(home));
   const owner = ownerSocket();
@@ -854,7 +854,7 @@ it.each([
     onTestFinished(() => new Promise<void>((resolve) => listener.close(() => resolve())));
   }
 
-  const ran = await runHouse(home, argv, conversation ? join(home, 'bridge.sock') : undefined);
+  const ran = await runHouse(home, argv, agentSession ? join(home, 'bridge.sock') : undefined);
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: `house: unexpected argument ${unexpected}; ${usage}\n` });
   expect(opened).toEqual([]);

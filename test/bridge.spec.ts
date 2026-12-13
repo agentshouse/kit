@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -24,36 +24,36 @@ const OPERATION = 'agents.house/agent-operation';
 
 const called = (received: Received) => received.body as McpCall;
 
-it("reaches House under the Kit credential naming each process's own conversation, and never shows the credential to the harness", async () => {
+it("reaches House under the Kit credential naming each process's own Session, and never shows the credential to the harness", async () => {
   const hosted = await hostKit([{}, { kind: 'claude-agent-acp' }]);
   await opened(hosted);
-  await opened(hosted, 'conversation-2', 'agent-2');
+  await opened(hosted, 'agent-session-2', 'agent-2');
 
   directed(hosted, '@house search {"query":"one"}');
-  directed(hosted, '@house search {"query":"two"}', 'conversation-2', 'agent-2');
+  directed(hosted, '@house search {"query":"two"}', 'agent-session-2', 'agent-2');
 
   expect((await runs(hosted, 2)).map((ran) => ran.status)).toEqual([0, 0]);
   const presented = Object.fromEntries(
     hosted.mcp.map((received) => [
       called(received).params.arguments!.query,
-      [received.headers.authorization, called(received).params._meta[CONVERSATION_META_KEY]],
+      [received.headers.authorization, called(received).params._meta[SESSION_META_KEY]],
     ]),
   );
   expect(presented).toEqual({
-    one: ['Bearer ahk_held', 'conversation-1'],
-    two: ['Bearer ahk_held', 'conversation-2'],
+    one: ['Bearer ahk_held', 'agent-session-1'],
+    two: ['Bearer ahk_held', 'agent-session-2'],
   });
   expect(hosted.house.requests.filter((received) => received.path.startsWith('/kit/agent_update.credentials'))).toEqual([]);
   const seen = JSON.stringify([await hosted.adapterLog(), hosted.connection.oneWayCalls]);
   expect(seen).not.toContain('ahk_held');
 });
 
-it.each([60, 120])("opens a conversation and answers its house calls under a Kit home %i characters deeper than a temporary directory", async (deeper) => {
+it.each([60, 120])("opens a Session and answers its house calls under a Kit home %i characters deeper than a temporary directory", async (deeper) => {
   const home = join(await temporaryDirectory(), 'k'.repeat(deeper), '.agents', 'house');
   await mkdir(home, { recursive: true });
   const hosted = await hostKit([{}], { home, skills: [] });
 
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1' });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1' });
 
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   directed(hosted, '@house search {"query":"one"}');
@@ -73,7 +73,7 @@ it("serves House's listed tools as the house verbs with House's help", async () 
     'info: Show details',
     'update: Change documents',
     'guide: Read the Guide',
-    'agent_update: Change Agents and conversations',
+    'agent_update: Change Agents and Sessions',
   ]);
   expect(toolHelp!.stdout).toBe(
     [
@@ -95,7 +95,7 @@ it("serves House's listed tools as the house verbs with House's help", async () 
   expect(called(hosted.mcp[2]!).params.arguments).toEqual({ query: 'notes' });
 });
 
-it("names the Kit's wire in a header on every call a conversation's bridge relays to House's MCP door", async () => {
+it("names the Kit's wire in a header on every call a Session's bridge relays to House's MCP door", async () => {
   const hosted = await hostKit();
   await opened(hosted);
 
@@ -169,7 +169,7 @@ it("uploads the local file named by file to its path in the Room, filling its si
   const [declared] = hosted.mcp;
   expect(hosted.mcp).toHaveLength(3);
   expect(declared!.headers.authorization).toBe('Bearer ahk_held');
-  expect(called(declared!).params._meta[CONVERSATION_META_KEY]).toBe('conversation-1');
+  expect(called(declared!).params._meta[SESSION_META_KEY]).toBe('agent-session-1');
   expect(called(declared!).params.name).toBe('upload');
   expect(called(declared!).params.arguments).toEqual({
     path: 'rooms/porting/evidence/messenger-next-light.jpg',
@@ -249,18 +249,18 @@ it("prints House's own line for a refused query, whose code holds a hyphen", asy
   ]);
 });
 
-it("says the conversation no longer has House access when House refuses its label as no longer live", async () => {
+it("says the Session no longer has House access when House refuses its label as no longer live", async () => {
   const hosted = await hostKit();
   hosted.tools.search = () => ({
     isError: true,
-    content: [{ type: 'text', text: 'conversation_not_live: this conversation no longer acts on this Environment\n' }],
+    content: [{ type: 'text', text: 'session_not_live: this Session no longer acts on this Environment\n' }],
   });
   await opened(hosted);
 
   directed(hosted, '@house search {"query":"one"}');
 
   expect((await runs(hosted, 1)).map((ran) => [ran.status, ran.stderr])).toEqual([
-    [1, 'house: this conversation no longer has House access; nothing to do from here\n'],
+    [1, 'house: this Session no longer has House access; nothing to do from here\n'],
   ]);
 });
 
@@ -336,7 +336,7 @@ it('gives every call it sends its own request id', async () => {
   expect(new Set(ids).size).toBe(ids.length);
 });
 
-it('carries the Kit credential and names the conversation on a Git call to a House App source remote', async () => {
+it('carries the Kit credential and names the Session on a Git call to a House App source remote', async () => {
   const hosted = await hostKit();
   const commit = 'a'.repeat(40);
   const credentials = appRemote(hosted.house, commit);
@@ -346,7 +346,7 @@ it('carries the Kit credential and names the conversation on a Git call to a Hou
 
   const [ran] = await runs(hosted, 1);
   expect(ran).toMatchObject({ status: 0, stdout: `${commit}\tHEAD\n${commit}\trefs/heads/main\n` });
-  expect(credentials).toEqual([{ credential: 'ahk_held', conversation: 'conversation-1' }]);
+  expect(credentials).toEqual([{ credential: 'ahk_held', agentSession: 'agent-session-1' }]);
 });
 
 it('holds no other call after a refusal House writes to a Git call, though it names a Retry-After', async () => {

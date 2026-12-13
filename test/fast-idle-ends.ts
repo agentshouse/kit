@@ -1,5 +1,5 @@
 import { CONNECTION_SILENCE_MS } from '../src/connection.ts';
-import { IDLE_SETTLED_MS } from '../src/conversations.ts';
+import { IDLE_SETTLED_MS } from '../src/agent-sessions.ts';
 import { SAVE_QUIET_MS } from '../src/saves.ts';
 
 const later = globalThis.setTimeout;

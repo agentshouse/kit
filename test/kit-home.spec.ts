@@ -70,7 +70,7 @@ it('places no skill when the configuration an earlier Kit wrote declines the Ski
   expect(JSON.parse(await readFile(join(unwritten, 'skill-set.json'), 'utf8'))).toMatchObject({ version: KIT_RELEASE });
 });
 
-it('calls House outside a conversation under the Kit credential an earlier Kit wrote', async () => {
+it('calls House outside a Session under the Kit credential an earlier Kit wrote', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
   await writeFile(join(home, 'credential.json'), `{"house":"${house.origin}","environment":"environment-one","credential":"ahk_earlier"}\n`);
@@ -91,7 +91,7 @@ it('returns the Result of a call an earlier Kit kept, without carrying the call 
   hosted.call({
     input_id: 'call-kept',
     kind: 'run_function',
-    conversation_id: null,
+    session_id: null,
     agent_id: null,
     script: 'echo carried out again',
     input: null,
@@ -146,18 +146,18 @@ it("catches a Local copy up from the position its record keeps, reading the Room
 });
 
 it("reports the Runs of a wait record by their Run documents' Room paths at its start, leaving out each Run an earlier Kit's record names by id, and a wait it leaves with none, and removes both records", async () => {
-  const [conversation, earlier, run] = ['019a0000-0000-7000-8000-0000000000c1', '019a0000-0000-7000-8000-0000000000c2', '019a0000-0000-7000-8000-000000000001'];
+  const [agentSession, earlier, run] = ['019a0000-0000-7000-8000-0000000000c1', '019a0000-0000-7000-8000-0000000000c2', '019a0000-0000-7000-8000-000000000001'];
   const document = 'rooms/garden-club/house/agent-runs/review/2026-12-03-100000.md';
   const records = ['019a0000-0000-7000-8000-0000000000d1.json', '019a0000-0000-7000-8000-0000000000d2.json'];
   const hosted = await hostKit([], {
     prepare: async (home) => {
       await mkdir(join(home, 'run-waits'), { recursive: true });
-      await writeFile(join(home, 'run-waits', records[0]!), `{"conversation_id":"${conversation}","runs":["${run}","${document}"]}\n`);
+      await writeFile(join(home, 'run-waits', records[0]!), `{"conversation_id":"${agentSession}","runs":["${run}","${document}"]}\n`);
       await writeFile(join(home, 'run-waits', records[1]!), `{"conversation_id":"${earlier}","runs":["${run}"]}\n`);
     },
   });
 
   const report = await until(() => hosted.house.requests.find((request) => request.path === '/kit/kits/report-restart'));
-  expect(report.body).toEqual({ waits: [{ conversation_id: conversation, runs: [document] }] });
+  expect(report.body).toEqual({ waits: [{ session_id: agentSession, runs: [document] }] });
   for (const record of records) await until(() => access(join(hosted.home, 'run-waits', record)).then(() => false, () => true));
 });

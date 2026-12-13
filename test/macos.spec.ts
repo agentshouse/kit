@@ -32,7 +32,7 @@ it('kills the process and every process still descending from it on a Mac, and l
   expect(left.map(alive)).toEqual([true, true]);
 });
 
-it("opens a Claude Code session whose sandbox lets through its conversation's bridge socket alone on a Mac", async () => {
+it("opens a Claude Code session whose sandbox lets through its Session's bridge socket alone on a Mac", async () => {
   const hosted = await hostMac([{ kind: 'claude-agent-acp', model: 'default', effort: 'high' }]);
 
   hosted.call({ kind: 'open' });

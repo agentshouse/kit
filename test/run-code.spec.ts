@@ -11,7 +11,7 @@ import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const LIST = 'rooms/notebook/settings/repositories.md';
 const CLAUDE: RouteOverrides = { kind: 'claude-agent-acp' };
-const NO_COPY = "the Agent's computer could not copy this conversation's Room; try again";
+const NO_COPY = "the Agent's computer could not copy this chat's Room; try again";
 
 type Code = { kind: 'main' } | { kind: 'new_worktree'; branch?: string } | { kind: 'existing'; path: string; branch: string };
 
@@ -100,7 +100,7 @@ async function opened(
   name: string,
   repository: { url: string; code: Code } | null,
 ): Promise<{ harness_session_id?: string; refused?: string }> {
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, repository }, mode: null });
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, repository }, mode: null });
   return (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
 }
 
@@ -151,13 +151,13 @@ function ended(hosted: Hosted): number {
 
 async function turn(hosted: Hosted, index: number, text: string, fields: Record<string, unknown> = {}): Promise<void> {
   const before = ended(hosted);
-  hosted.call({ kind: 'message', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, text, first: false, ...fields });
+  hosted.call({ kind: 'message', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, text, first: false, ...fields });
   await until(() => ended(hosted) > before);
   await settle();
 }
 
 async function killed(hosted: Hosted, index: number, deleted?: true): Promise<unknown> {
-  hosted.call({ kind: 'kill', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, ...(deleted === undefined ? {} : { deleted }) });
+  hosted.call({ kind: 'kill', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, ...(deleted === undefined ? {} : { deleted }) });
   return hosted.result(lastCall());
 }
 
@@ -349,7 +349,7 @@ it("starts each harness in the Run's copy, told the code folder only as a path, 
   expect(await codeOf(hosted, 'session/new', 3)).toBeUndefined();
 });
 
-it("removes no worktree and no branch where a Run's conversation is deleted or its copy goes once the Run is idle and its process has ended, and refuses to move the workspace while its repositories folder holds anything", async () => {
+it("removes no worktree and no branch where a Run's Session is deleted or its copy goes once the Run is idle and its process has ended, and refuses to move the workspace while its repositories folder holds anything", async () => {
   const { hosted, notes } = await staged([{}, {}]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
@@ -371,7 +371,7 @@ it("removes no worktree and no branch where a Run's conversation is deleted or i
   expect(worktrees(clone)).toHaveLength(3);
 
   const workspace = join(await temporaryDirectory(), 'workspace');
-  hosted.call({ input_id: 'settings-refused', conversation_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
+  hosted.call({ input_id: 'settings-refused', session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
   expect(await hosted.result('settings-refused')).toEqual({
     refused: `${repositories(hosted)} is not empty, and Kit moves no clone or worktree; move them yourself, then change the workspace`,
   });

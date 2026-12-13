@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
-import { CONVERSATION_GIT_HEADER, CONVERSATION_META_KEY, FUNCTION_RUN_META_KEY } from '@agentshouse/kit-wire';
+import { FUNCTION_RUN_META_KEY, SESSION_GIT_HEADER, SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import type { Staged } from './binaries.ts';
@@ -31,7 +31,7 @@ export interface Bridge {
 
 interface Holder {
   key: string;
-  conversation: string | null;
+  agentSession: string | null;
   named: Record<string, string>;
   git: Record<string, string>;
   path: string | null;
@@ -96,27 +96,27 @@ function resendAfter(forwarded: Forwarded | null, attempt: number, pushing: bool
   return seconds === null ? null : seconds * 1000;
 }
 
-function conversationHolder(conversationId: string, path: string | null): Holder {
+function agentSessionHolder(agentSessionId: string, path: string | null): Holder {
   return {
-    key: `conversation:${conversationId}`,
-    conversation: conversationId,
-    named: { [CONVERSATION_META_KEY]: conversationId },
-    git: { [CONVERSATION_GIT_HEADER]: conversationId },
+    key: `agent-session:${agentSessionId}`,
+    agentSession: agentSessionId,
+    named: { [SESSION_META_KEY]: agentSessionId },
+    git: { [SESSION_GIT_HEADER]: agentSessionId },
     path,
   };
 }
 
-export async function openBridge(copies: LocalCopies, waits: RunWaits, conversationId: string, connected: () => boolean): Promise<Bridge> {
-  return bridgeFor(copies, waits, conversationHolder(conversationId, [dirname(process.execPath), await loginPath()].join(delimiter)), connected);
+export async function openBridge(copies: LocalCopies, waits: RunWaits, agentSessionId: string, connected: () => boolean): Promise<Bridge> {
+  return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, [dirname(process.execPath), await loginPath()].join(delimiter)), connected);
 }
 
 export function openRunBridge(copies: LocalCopies, waits: RunWaits, run: string): Promise<Bridge> {
-  return bridgeFor(copies, waits, { key: `function-run:${run}`, conversation: null, named: { [FUNCTION_RUN_META_KEY]: run }, git: {}, path: null }, null);
+  return bridgeFor(copies, waits, { key: `function-run:${run}`, agentSession: null, named: { [FUNCTION_RUN_META_KEY]: run }, git: {}, path: null }, null);
 }
 
-export async function conversationCaller(conversationId: string): Promise<Caller> {
+export async function agentSessionCaller(agentSessionId: string): Promise<Caller> {
   const { house: origin, credential } = (await readEnrolment())!;
-  return labelled(conversationHolder(conversationId, null), origin, credential, null).caller;
+  return labelled(agentSessionHolder(agentSessionId, null), origin, credential, null).caller;
 }
 
 interface Labelled {
@@ -230,7 +230,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
     if (path === UPDATE_PATH) {
       const { message, cwd } = JSON.parse(text) as Updating;
       const forwarded = await forward(JSON.stringify(message));
-      return copies.updated(holder.conversation, cwd, updateChanges(message), forwarded);
+      return copies.updated(holder.agentSession, cwd, updateChanges(message), forwarded);
     }
     if (path !== '/') return { status: 404, text: '' };
     return forward(text);
@@ -245,13 +245,13 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
         return;
       }
       if (path === WAIT_PATH) {
-        await waits.serve(holder.conversation, request, response);
+        await waits.serve(holder.agentSession, request, response);
         return;
       }
       if (path === SESSION_CALL_PATH) {
         const call = JSON.parse(await received(request)) as SessionCall;
-        const { conversation } = holder;
-        const answer = conversation === null || connected === null ? {} : await routed(copies, { ...call, conversation }, { connected, listening: () => !response.destroyed });
+        const { agentSession } = holder;
+        const answer = agentSession === null || connected === null ? {} : await routed(copies, { ...call, agentSession }, { connected, listening: () => !response.destroyed });
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
         return;
       }

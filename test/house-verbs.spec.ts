@@ -6,7 +6,7 @@ import { hostKit, opened } from './environment.ts';
 import { accountOf, filesUnder, runKit, temporaryHome } from './kit.ts';
 
 const VERBS = ['login', 'logout', 'connect', 'resident', 'settings'];
-const INSIDE = 'does not run inside an Agent conversation or a function run; run it in your own terminal';
+const INSIDE = 'does not run inside a Session or a function run; run it in your own terminal';
 
 async function enrolled(house: House): Promise<string> {
   const home = await temporaryHome();
@@ -56,7 +56,7 @@ it.each([[['logout', '--force']], [['resident', 'now']], [['git-credential', 'ge
   },
 );
 
-it('refuses house login, logout, connect, resident and settings in one line each inside an Agent conversation, ending no connection', async () => {
+it('refuses house login, logout, connect, resident and settings in one line each inside a Session, ending no connection', async () => {
   const hosted = await hostKit();
   hosted.house.route('POST', '/kit/kits/log-out', () => ({ body: {} }));
   await opened(hosted);

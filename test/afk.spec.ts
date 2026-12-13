@@ -18,7 +18,7 @@ const KIT_FEATURE = { features: { shell_zsh_fork: true } };
 
 const NO_QUESTION_TOOL = { tools: { experimental_request_user_input: { enabled: false } } };
 
-const NO_PLAN = 'an AFK conversation cannot enter Plan mode, since it cannot ask';
+const NO_PLAN = 'an AFK chat cannot enter Plan mode, since it cannot ask';
 
 const ASKS_ANYWAY: Hosting = { prepare: (home) => writeFile(join(home, 'asks-anyway'), '') };
 
@@ -42,7 +42,7 @@ async function asked(kind: string, fixture: string, afk = true, hosting: Hosting
 }
 
 function reachedHouse(hosted: Hosted): string[] {
-  return hosted.house.requests.flatMap((request) => (/\/kit\/conversations\/interaction\/ask$|\/kit\/secret-inputs\/await$/.test(request.path) ? [request.path] : []));
+  return hosted.house.requests.flatMap((request) => (/\/kit\/agent_update\.session_ask$|\/kit\/secret-inputs\/await$/.test(request.path) ? [request.path] : []));
 }
 
 function launch(
@@ -119,11 +119,11 @@ it.each([
   ['Grok Build', GROK, 'codex-permission', 'session/request_permission'],
   ['Grok Build', GROK, 'codex-mcp-form', 'elicitation/create'],
   ['Grok Build', GROK, 'grok-mcp-form', '_x.ai/mcp/elicit'],
-])('fails what still reaches an AFK %s session from %s as a Fault naming the conversation, the harness and %s, and tells House nothing', async (name, kind, fixture, method) => {
+])('fails what still reaches an AFK %s session from %s as a Fault naming the Session, the harness and %s, and tells House nothing', async (name, kind, fixture, method) => {
   const { hosted, answer } = await asked(kind, fixture, true, ASKS_ANYWAY);
 
   expect(answer).toEqual({ code: -32603 });
-  expect(hosted.kit.stderr()).toContain(`kit: conversation conversation-1: ${name} sent ${method} from an AFK session, which starts unable to ask\n`);
+  expect(hosted.kit.stderr()).toContain(`kit: session agent-session-1: ${name} sent ${method} from an AFK session, which starts unable to ask\n`);
   expect(reachedHouse(hosted)).toEqual([]);
   expect(hosted.interactions).toEqual([]);
 });
@@ -240,7 +240,7 @@ it.each([
   ['an AFK', 'agent', 'never', true, 'auto_review', { type: 'workspaceWrite', networkAccess: false }],
   ['an AFK', 'agent-full-access', 'never', true, 'user', { type: 'dangerFullAccess' }],
   ['a', 'read-only', 'on-request', false, 'user', { type: 'readOnly', networkAccess: false }],
-])('runs %s Codex conversation’s turn in %s under approvals %s, in the sandbox and with the reviewer its mode names', async (_, mode, approvalPolicy, afk, approvalsReviewer, sandboxPolicy) => {
+])('runs %s Codex Session’s turn in %s under approvals %s, in the sandbox and with the reviewer its mode names', async (_, mode, approvalPolicy, afk, approvalsReviewer, sandboxPolicy) => {
   const hosted = await opened(CODEX, afk, {}, { mode });
 
   hosted.call({ kind: 'message', text: '@say went on', first: true, ...(afk ? { afk: true } : {}) });
@@ -259,7 +259,7 @@ async function planned(afk: boolean): Promise<{ hosted: Hosted; turn: { body: un
   return { hosted, turn: await until(() => ended(hosted)[1]) };
 }
 
-it('refuses an AFK Codex conversation’s switch into Plan mode, so /plan fails as a refused setting and nothing reaches Codex', async () => {
+it('refuses an AFK Codex Session’s switch into Plan mode, so /plan fails as a refused setting and nothing reaches Codex', async () => {
   const { hosted, turn } = await planned(true);
 
   expect(outcome(turn.body)).toEqual({ failed: 'error' });
@@ -267,7 +267,7 @@ it('refuses an AFK Codex conversation’s switch into Plan mode, so /plan fails 
   expect(turnSettings(await hosted.adapterLog()).filter((settings) => 'collaborationMode' in settings)).toEqual([]);
 });
 
-it('passes a Codex conversation’s switch into Plan mode while it is not AFK', async () => {
+it('passes a Codex Session’s switch into Plan mode while it is not AFK', async () => {
   const { hosted, turn } = await planned(false);
 
   expect(outcome(turn.body)).toEqual({ text: '' });
@@ -285,7 +285,7 @@ it('starts an AFK Codex thread under approvals never, so a prompt Codex would ra
   expect(reachedHouse(hosted)).toEqual([]);
 });
 
-it.each(['claude-agent-acp', 'codex-acp', 'grok-build'])('asks and waits on %s while no call marks the conversation', async (kind) => {
+it.each(['claude-agent-acp', 'codex-acp', 'grok-build'])('asks and waits on %s while no call marks the Session', async (kind) => {
   const hosted = await opened(kind, false);
   hosted.call({ kind: 'message', text: '@ask', first: true });
 
@@ -316,7 +316,7 @@ it.each([
     { outcome: 'accepted', answers: { 'Which colour?': 'Red', 'Which size?': 'S, L' } },
   ],
   ['a decline', { action: 'decline' }, { outcome: 'cancelled' }],
-])("asks a Grok question in a form with the harness's own options while no call marks the conversation, and gives Grok %s in its own words", async (_, response, told) => {
+])("asks a Grok question in a form with the harness's own options while no call marks the Session, and gives Grok %s in its own words", async (_, response, told) => {
   const { question, answer } = await answeredByOwner('grok-question', response);
 
   expect(question).toMatchObject({
@@ -358,7 +358,7 @@ it.each([
   ['approved', { action: 'accept', content: { plan: 'approved' } }, 'approved'],
   ['abandoned', { action: 'accept', content: { plan: 'abandoned' } }, 'abandoned'],
   ['declined', { action: 'decline' }, 'abandoned'],
-])('asks for a Grok plan in a form naming the plan while no call marks the conversation, and gives Grok a plan %s in its own words', async (_, response, told) => {
+])('asks for a Grok plan in a form naming the plan while no call marks the Session, and gives Grok a plan %s in its own words', async (_, response, told) => {
   const { question, answer } = await answeredByOwner('grok-plan-exit', response);
 
   expect(question).toMatchObject({

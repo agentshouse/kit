@@ -473,7 +473,7 @@ async function directive(
       sessionId,
       update: {
         sessionUpdate: 'available_commands_update',
-        availableCommands: [{ name: 'compact', description: 'Compact the conversation', input: null }],
+        availableCommands: [{ name: 'compact', description: 'Compact the session', input: null }],
       },
     });
   }

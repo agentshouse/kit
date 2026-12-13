@@ -7,7 +7,7 @@ const SYNC = 'house-kit/sync';
 const NEVER_ASKS = new Set<unknown>(['thread/start', 'thread/resume', 'thread/fork', 'turn/start']);
 const SETTINGS = 'thread/settings/update';
 const INVALID_REQUEST = -32600;
-const NO_PLAN = 'an AFK conversation cannot enter Plan mode, since it cannot ask';
+const NO_PLAN = 'an AFK chat cannot enter Plan mode, since it cannot ask';
 
 function lines(each: (line: string) => void): (chunk: string) => void {
   let buffer = '';

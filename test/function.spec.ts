@@ -30,7 +30,7 @@ type FunctionCall = Omit<KitCallOf<'run_function'>, 'type' | 'input_id' | 'harne
 function call(script: string, fields: Partial<FunctionCall> = {}): FunctionCall {
   return {
     kind: 'run_function',
-    conversation_id: null,
+    session_id: null,
     agent_id: null,
     script,
     input: null,
@@ -314,7 +314,7 @@ it('refuses house login, logout, connect, resident and settings in one line each
   expect(await ended(hosted, id)).toEqual({
     exit_code: 0,
     output: ['login', 'logout', 'connect', 'resident', 'settings']
-      .map((verb) => `house: house ${verb} does not run inside an Agent conversation or a function run; run it in your own terminal\nexit 1\n`)
+      .map((verb) => `house: house ${verb} does not run inside a Session or a function run; run it in your own terminal\nexit 1\n`)
       .join(''),
     cut: false,
   });

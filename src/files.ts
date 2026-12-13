@@ -281,7 +281,7 @@ async function finishing<T extends object>(uploading: Uploading<T>, upload: stri
       if (!(error instanceof Unsettled) || unsettled === STALLED_ROUNDS) throw error;
       settling = error;
     }
-    // A finishing call House did not settle, unreached or refused short of final, is sent again after the wait House names, else on the jittered curve as a conversation resends it, so a dropped connection or a House restart resumes the upload instead of ending it.
+    // A finishing call House did not settle, unreached or refused short of final, is sent again after the wait House names, else on the jittered curve as a Session resends it, so a dropped connection or a House restart resumes the upload instead of ending it.
     await paused(settling.after ?? resendDelay(null, unsettled - 1));
   }
 }

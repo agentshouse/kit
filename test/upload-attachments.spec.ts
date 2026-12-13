@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -69,7 +69,7 @@ async function ran(hosted: Hosted, line: string): Promise<Shelled> {
 }
 
 async function openedIn(hosted: Hosted, room: Room, name: string): Promise<string> {
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: room.ref, name });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: room.ref, name });
   await hosted.result(lastCall());
   return join(hosted.workspace, 'copies', name, room.handle);
 }
@@ -117,7 +117,7 @@ it('uploads documents and attachments once as the owner, each attachment staged 
   expect(fileCalls(hosted)).toEqual([]);
 });
 
-it("uploads a document and an attachment under the Kit credential naming the conversation, finishing each staged upload through upload by its path, and a download there brings the attachment's new revision through info naming the conversation and the revision by its Room-scoped reference, rooms/<handle>/<reference>", async () => {
+it("uploads a document and an attachment under the Kit credential naming the Session, finishing each staged upload through upload by its path, and a download there brings the attachment's new revision through info naming the Session and the revision by its Room-scoped reference, rooms/<handle>/<reference>", async () => {
   const { hosted, room } = await copied();
   const copy = await openedIn(hosted, room, 'Plan');
   const staged = await temporaryDirectory();
@@ -130,9 +130,9 @@ it("uploads a document and an attachment under the Kit credential naming the con
   expect(uploaded).toMatchObject({ status: 0, stdout: 'House accepted 2 files of rooms/notebook.\n' });
   expect(downloaded).toMatchObject({ status: 0, stdout: 'rooms/notebook: 1 file updated from House\nrooms/notebook: attachment brought at its new revision: photo.jpg\n' });
   const credential = 'Bearer ahk_held';
-  const labelOf = (received: Received) => (received.body as McpCall).params._meta[CONVERSATION_META_KEY];
+  const labelOf = (received: Received) => (received.body as McpCall).params._meta[SESSION_META_KEY];
   const finishing = { upload: expect.any(String), path: 'rooms/notebook/photo.jpg', part_sha256: [JPEG.subarray(0, 8), JPEG.subarray(8)].map(digest), long: true };
-  expect(fileCalls(hosted).map(labelOf)).toEqual(Array(5).fill('conversation-1'));
+  expect(fileCalls(hosted).map(labelOf)).toEqual(Array(5).fill('agent-session-1'));
   expect(fileCalls(hosted).map((received) => [received.headers.authorization, called(received).name, called(received).arguments])).toEqual([
     [credential, 'update', { changes: expect.any(Array), long: true }],
     [credential, 'upload', finishing],
@@ -144,11 +144,11 @@ it("uploads a document and an attachment under the Kit credential naming the con
   expect(
     hosted.mcp
       .filter((received) => called(received).name === 'info' && called(received).arguments?.path === room.root)
-      .map((received) => [received.headers.authorization, (received.body as McpCall).params._meta[CONVERSATION_META_KEY]]),
+      .map((received) => [received.headers.authorization, (received.body as McpCall).params._meta[SESSION_META_KEY]]),
   ).toEqual([
     [credential, undefined],
-    [credential, 'conversation-1'],
-    [credential, 'conversation-1'],
+    [credential, 'agent-session-1'],
+    [credential, 'agent-session-1'],
   ]);
   expect(await readFile(join(copy, 'photo.jpg'))).toEqual(REDRAWN);
   expect((await manifestAt(hosted.home, copy)).files['photo.jpg']).toEqual({
@@ -158,7 +158,7 @@ it("uploads a document and an attachment under the Kit credential naming the con
   });
 });
 
-it("uploads nothing, no delete and no bytes, from a conversation's copy holding one attachment as its manifest entry alone and one linked from the Room's folder, holds a file written at an entry's path with exactly its bytes, sending nothing, and uploads one with other bytes as a change on the entry's revision", async () => {
+it("uploads nothing, no delete and no bytes, from a Session's copy holding one attachment as its manifest entry alone and one linked from the Room's folder, holds a file written at an entry's path with exactly its bytes, sending nothing, and uploads one with other bytes as a change on the entry's revision", async () => {
   const { hosted, room } = await copied((held) => held.upload('linked.jpg', JPEG));
   expect((await house(hosted, '/', 'download', '--with-attachments')).status).toBe(0);
   room.upload('entry.pdf', PDF);
@@ -260,7 +260,7 @@ it('stops an upload the Write limit refuses, naming each attachment it has not s
   for (const [path, bytes] of [['a.jpg', JPEG], ['b.pdf', PDF], ['c.bin', RECORDING]] as const) expect(digest(room.binaries.get(path)!.bytes)).toBe(digest(bytes));
 });
 
-it("stops a conversation's upload the open-uploads cap refuses without sending it again, and the next upload lands it under the same operation", async () => {
+it("stops a Session's upload the open-uploads cap refuses without sending it again, and the next upload lands it under the same operation", async () => {
   const { hosted, rooms, room } = await copied();
   await openedIn(hosted, room, 'Plan');
   rooms.openUploads = 0;
@@ -450,7 +450,7 @@ it("needs nothing more uploaded once the advised house download brings House's a
   expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n' });
 });
 
-it("reads the copy's Room's instructions again in a conversation's download once House answers that read busy, so the copy's AGENTS.md takes the new text", async () => {
+it("reads the copy's Room's instructions again in a Session's download once House answers that read busy, so the copy's AGENTS.md takes the new text", async () => {
   const { hosted, room } = await copied((held) => {
     held.instructions = 'Write dates as YYYY-MM-DD.\n';
   });
@@ -459,8 +459,8 @@ it("reads the copy's Room's instructions again in a conversation's download once
   const info = hosted.tools.info!;
   const refused: unknown[] = [];
   hosted.tools.info = (args, request) => {
-    const label = (request.body as McpCall).params._meta?.[CONVERSATION_META_KEY];
-    if (args.path !== room.root || label !== 'conversation-1' || refused.length > 0) return info(args, request);
+    const label = (request.body as McpCall).params._meta?.[SESSION_META_KEY];
+    if (args.path !== room.root || label !== 'agent-session-1' || refused.length > 0) return info(args, request);
     refused.push(label);
     return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 1 s\n' }] };
   };
@@ -468,6 +468,6 @@ it("reads the copy's Room's instructions again in a conversation's download once
   const downloaded = await ran(hosted, '@sh house download');
 
   expect(downloaded).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-  expect(refused).toEqual(['conversation-1']);
+  expect(refused).toEqual(['agent-session-1']);
   expect(await readFile(join(copy, 'AGENTS.md'), 'utf8')).toBe('Write dates as YYYY-MM-DD.\nPut new tasks on the map.\n');
 });

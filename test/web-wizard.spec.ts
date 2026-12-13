@@ -13,7 +13,7 @@ function send(hosted: Hosted, frame: HouseOneWayCall | KitCall): void {
 }
 
 function called(hosted: Hosted, script: string): string {
-  hosted.call({ kind: 'run_wizard', conversation_id: null, agent_id: null, script });
+  hosted.call({ kind: 'run_wizard', session_id: null, agent_id: null, script });
   return lastCall();
 }
 

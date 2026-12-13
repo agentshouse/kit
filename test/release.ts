@@ -117,7 +117,7 @@ export function callUpdate(hosted: Hosted, id: string, release: string): void {
     type: 'input',
     input_id: id,
     kind: 'update',
-    conversation_id: null,
+    session_id: null,
     agent_id: null,
     harness_session_id: null,
     release,

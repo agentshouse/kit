@@ -6,7 +6,7 @@ import { text as textOf } from 'node:stream/consumers';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or conversation name>"]}' to wait again; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 
@@ -128,7 +128,7 @@ function given(parsed: unknown): Given {
   if (!Array.isArray(listed) || listed.length === 0) throw new Error(`"${keys[0]}" lists one or more entries; ${AGENT_RUN_USAGE}`);
   if (listed.length > KIT_WAITED_RUNS_MAX) throw new Error(`house agent run waits on at most ${KIT_WAITED_RUNS_MAX} Runs at once`);
   if (keys[0] === 'runs') return { runs: listed.map(entryOf) };
-  if (!listed.every((ref) => typeof ref === 'string' && ref !== '')) throw new Error(`each of "refs" is a Run document or a conversation's name; ${AGENT_RUN_USAGE}`);
+  if (!listed.every((ref) => typeof ref === 'string' && ref !== '')) throw new Error(`each of "refs" is a Run document or a Session's name; ${AGENT_RUN_USAGE}`);
   return { refs: listed as string[] };
 }
 

@@ -20,11 +20,11 @@ function leftOut(folder: string): string {
 
 function batches(hosted: Hosted): Record<string, unknown>[][] {
   const door = hosted.house.requests.filter((request) => request.path === '/kit/door/update').map((request) => (request.body as { changes: Record<string, unknown>[] }).changes);
-  const conversations = hosted.mcp
+  const agentSessions = hosted.mcp
     .map((received) => (received.body as { params: { name?: string; arguments?: { op?: unknown; changes?: Record<string, unknown>[] } } }).params)
     .filter((params) => params.name === 'update' && params.arguments?.op !== 'stage')
     .map((params) => params.arguments!.changes!);
-  return [...door, ...conversations];
+  return [...door, ...agentSessions];
 }
 
 async function tree(folder: string): Promise<Record<string, string>> {
@@ -101,15 +101,15 @@ async function leavesBoth(hosted: Hosted, notes: Room, folder: string): Promise<
   expect(batches(hosted)).toHaveLength(1);
 }
 
-it("uploads a conversation's copy holding a clone with a .git folder and its worktree with a .git file without either, naming each, records nothing of them, leaves them as they were at a download and keeps the copy at the conversation's deletion", async () => {
+it("uploads a Session's copy holding a clone with a .git folder and its worktree with a .git file without either, naming each, records nothing of them, leaves them as they were at a download and keeps the copy at the Session's deletion", async () => {
   const { hosted, notes } = await staged();
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
   expect(await hosted.result(lastCall())).toMatchObject({ harness_session_id: expect.any(String) });
   const copy = join(hosted.workspace, 'copies', 'Plan', 'notebook');
 
   await leavesBoth(hosted, notes, copy);
 
-  hosted.call({ kind: 'kill', conversation_id: 'conversation-1', agent_id: 'agent-1', deleted: true });
+  hosted.call({ kind: 'kill', session_id: 'agent-session-1', agent_id: 'agent-1', deleted: true });
   expect(await hosted.result(lastCall())).toEqual({ kept: [{ room_ref: notes.ref, path: copy }] });
   expect(await readFile(join(copy, 'app', 'README.md'), 'utf8')).toBe('the app\n');
 });

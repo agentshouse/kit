@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY, type KitRunState } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY, type KitRunState } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -15,7 +15,7 @@ const ROOM = 'garden-club';
 const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
 const REVIEW = { room: ROOM, agent_function: 'review', payload: 'the diff' };
 const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', model: 'route-model', effort: 'high', repository: 'https://example.com/garden.git', code: 'new_worktree', branch: 'plan-1', read_only: true };
-const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or conversation name>"]}' to wait again; - reads them from stdin`;
+const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
 const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
 interface Command {
@@ -135,7 +135,7 @@ function written(held: Held, count: number): Promise<string[]> {
   return until(() => (held.writes.length >= count ? held.writes.map(({ path }) => path) : undefined));
 }
 
-it("writes each Run's document through update, prints each document and then its conversation's name, starts nothing through request_send, and ends once both are idle with exit 0", async () => {
+it("writes each Run's document through update, prints each document and then its Session's name, starts nothing through request_send, and ends once both are idle with exit 0", async () => {
   const hosted = await hostKit();
   const held = holding(hosted);
   const starts = startingNothing(hosted);
@@ -150,7 +150,7 @@ it("writes each Run's document through update, prints each document and then its
     '---\n---\nthe diff',
     '---\n---\n- **Model**: route-model\n- **Effort**: high\n- **Repository**: https://example.com/garden.git\n- **Code**: new_worktree\n- **Branch**: plan-1\n- [x] Read-only\n\n---\nthe plan',
   ]);
-  expect(held.updates.map((request) => (request.body as McpCall).params._meta[CONVERSATION_META_KEY])).toEqual(['conversation-1', 'conversation-1']);
+  expect(held.updates.map((request) => (request.body as McpCall).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1', 'agent-session-1']);
   const { wait } = await named(hosted, [run(1), run(2)]);
   expect(held.finds).toEqual([[review, plan]]);
   await until(() => command.stdout() === `${review}\n${plan}\n`);
@@ -187,7 +187,7 @@ it('writes a Run whose document path another holds at the next free one, -2, -3'
   expect(await command.ended).toEqual({ status: 0, stdout: `${document}\nrev-1 ${document}\nrev-1 ${document} idle\n`, stderr: '' });
 });
 
-it("holds the wait in the foreground of a conversation's turn, which ends once the command does", async () => {
+it("holds the wait in the foreground of a Session's turn, which ends once the command does", async () => {
   const hosted = await hostKit();
   const held = holding(hosted);
   await opened(hosted);
@@ -242,7 +242,7 @@ it('prints a refused write and writes and waits on the others, ending with exit 
   });
 });
 
-it("waits again on refs, Run documents and conversations' names House finds, writing nothing; reads a document House holds no Run for as deleted; and refuses a name House finds no single Run for, asking for the Run document by the Room path the command printed when it wrote it", async () => {
+it("waits again on refs, Run documents and Sessions' names House finds, writing nothing; reads a document House holds no Run for as deleted; and refuses a name House finds no single Run for, asking for the Run document by the Room path the command printed when it wrote it", async () => {
   const hosted = await hostKit();
   const [review, plan, gone] = [1, 2, 3].map((at) => `rooms/${ROOM}/house/agent-runs/review/2026-12-03-10000${at}.md`);
   const held = holding(hosted, { [review!]: run(1), [plan!]: run(2) });
@@ -324,14 +324,14 @@ async function restarted(hosted: Hosted, signal: NodeJS.Signals): Promise<void> 
 it.each([
   ['a crash', 'SIGKILL' as const, {}],
   ['a planned restart', 'SIGTERM' as const, { planned: true }],
-])("records a conversation's waiting Runs in Kit home by their documents, removes the record when the command ends, and reports a record %s left at the next start by its Runs' documents", async (_case, signal, planned) => {
+])("records a Session's waiting Runs in Kit home by their documents, removes the record when the command ends, and reports a record %s left at the next start by its Runs' documents", async (_case, signal, planned) => {
   const hosted = await hostKit();
   const held = holding(hosted, { [WAITED_RUN]: run(9) });
   const bridge = await bridgeOf(hosted);
   const ending = agentRun(hosted, { runs: [REVIEW] }, bridge);
   await named(hosted, [run(2)]);
   const [first] = await written(held, 1);
-  expect(await records(hosted)).toEqual([{ conversation_id: 'conversation-1', runs: [first] }]);
+  expect(await records(hosted)).toEqual([{ conversation_id: 'agent-session-1', runs: [first] }]);
   told(hosted, run(2), 'idle', { name: 'rev-1' });
   expect((await ending.ended).status).toBe(0);
   await until(async () => (await records(hosted)).length === 0);
@@ -349,10 +349,10 @@ it.each([
   await restarted(hosted, signal);
 
   const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(reports);
-  const { waits, ...rest } = report!.body as { waits: { conversation_id: string; runs: string[] }[] };
+  const { waits, ...rest } = report!.body as { waits: { session_id: string; runs: string[] }[] };
   expect(rest).toEqual(planned);
-  expect(waits.map(({ conversation_id, runs }) => ({ conversation_id, runs: [...runs].sort() }))).toEqual([
-    { conversation_id: 'conversation-1', runs: [second!, WAITED_RUN].sort() },
+  expect(waits.map(({ session_id, runs }) => ({ session_id, runs: [...runs].sort() }))).toEqual([
+    { session_id: 'agent-session-1', runs: [second!, WAITED_RUN].sort() },
   ]);
   expect(await cut.ended).toEqual({
     status: 1,
@@ -362,7 +362,7 @@ it.each([
   await until(async () => (await records(hosted)).length === 0);
 });
 
-it("keeps the wait of a command your own agent holds outside any conversation through a Kit restart, recording nothing, and reads its Runs' states again once the Kit is back", async () => {
+it("keeps the wait of a command your own agent holds outside any Session through a Kit restart, recording nothing, and reads its Runs' states again once the Kit is back", async () => {
   const hosted = await hostKit();
   const held = holding(hosted);
 
@@ -370,7 +370,7 @@ it("keeps the wait of a command your own agent holds outside any conversation th
 
   await named(hosted, [run(1)]);
   const [document] = await written(held, 1);
-  expect((held.updates[0]!.body as McpCall).params._meta[CONVERSATION_META_KEY]).toBeUndefined();
+  expect((held.updates[0]!.body as McpCall).params._meta[SESSION_META_KEY]).toBeUndefined();
   expect(await records(hosted)).toEqual([]);
   told(hosted, run(1), 'working', { name: 'rev-1' });
   await hosted.restart();
@@ -435,7 +435,7 @@ it.each([
   [['{"runs":["review"]}'], `each of "runs" is an object; ${USAGE}`],
   ...['copy', 'copy_path', 'dedup_key', 'agent'].map((field) => [[JSON.stringify({ runs: [REVIEW, { ...REVIEW, [field]: 'new' }] })], `runs[1] takes no "${field}"; ${USAGE}`]),
   [[JSON.stringify({ runs: [{ room: ROOM, payload: 'the diff' }] })], `runs[0] names its "room" and "agent_function", and its "payload" is text; ${USAGE}`],
-  [['{"refs":[""]}'], `each of "refs" is a Run document or a conversation's name; ${USAGE}`],
+  [['{"refs":[""]}'], `each of "refs" is a Run document or a Session's name; ${USAGE}`],
   [[JSON.stringify({ refs: Array.from({ length: 1001 }, () => WAITED_RUN) })], 'house agent run waits on at most 1000 Runs at once'],
   [['{"refs":["rev-1"]}', '--wait'], USAGE],
 ])('refuses house agent run %j, calling nothing', async (argv, refusal) => {

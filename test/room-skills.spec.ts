@@ -115,7 +115,7 @@ function record(names: readonly string[], listed: readonly string[], approved: n
 
 async function opened(hosted: Hosted, index: number, room: Room, name: string, run = false): Promise<void> {
   const ran = run ? { run: { name, repository: null } } : {};
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, ...ran });
   const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
   if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
 }
@@ -191,7 +191,7 @@ it("writes none for a member at no version, asking House nothing of the Room's s
   expect(await written(copyOf(hosted, 'notebook', 'Fresh'), OWNED)).toEqual(OWNED_FILES);
 });
 
-it("writes the skills of an approved version whose text compiles to nothing beside no AGENTS.md, in a Room's folder and a conversation's copy, keeps them once the folder's text goes, and deletes them once the Environment no longer reaches the Room", async () => {
+it("writes the skills of an approved version whose text compiles to nothing beside no AGENTS.md, in a Room's folder and a Session's copy, keeps them once the folder's text goes, and deletes them once the Environment no longer reaches the Room", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
   const plans = rooms.room('plans');
   plans.put('p.md', 'p\n');
@@ -227,7 +227,7 @@ it("writes the skills of an approved version whose text compiles to nothing besi
   expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
 });
 
-it("rewrites a conversation's copy's skills and its Room's folder's at the notice naming the Room once the member follows a new version, and asks House nothing of them while the approved version stays", async () => {
+it("rewrites a Session's copy's skills and its Room's folder's at the notice naming the Room once the member follows a new version, and asks House nothing of them while the approved version stays", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
   await rooms.download([notes]);
   await opened(hosted, 1, notes, 'Chat');
@@ -339,7 +339,7 @@ it("asks House nothing of a Room's skills at a connection's opening or a notice 
   expect(await written(chat, SECOND)).toEqual(await packaged(SECOND));
 });
 
-it("uploads nothing .agents/skills or .claude/skills hold in a Room's folder or a conversation's copy, a hand-written skill and a file House holds there included, and deletes only what it wrote, with its manifest record, once the Environment no longer reaches the Room", async () => {
+it("uploads nothing .agents/skills or .claude/skills hold in a Room's folder or a Session's copy, a hand-written skill and a file House holds there included, and deletes only what it wrote, with its manifest record, once the Environment no longer reaches the Room", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
   notes.put('.agents/skills/served/SKILL.md', 'House holds this\n');
   await rooms.download([notes]);

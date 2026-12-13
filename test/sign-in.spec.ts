@@ -34,7 +34,7 @@ async function signingIn(
     await new Promise((resolve) => setTimeout(resolve, 100));
     return { status, body: answer(holds.length) };
   });
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: kind, ends_in: 600 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: kind, ends_in: 600 });
   return { hosted, holds, call: lastCall() };
 }
 
@@ -186,7 +186,7 @@ it('holds the page again after House answers its hold with a refusal it marks re
   ];
   let holds = 0;
   hosted.house.route('POST', '/kit/secret-inputs/await', () => answers[holds++] ?? { body: HELD });
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'grok-build', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: 'grok-build', ends_in: 600 });
 
   expect(await hosted.result(lastCall())).toEqual({});
 
@@ -240,7 +240,7 @@ it('starts no second login for a sign-in call sent again while it runs, and retu
   hosted.connection.close(1001, 'shutting_down');
   await until(() => hosted.house.connections[1]);
 
-  hosted.call({ input_id: call, kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
+  hosted.call({ input_id: call, kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 600 });
   await settle();
   await finish(hosted, 'codex-acp');
 
@@ -262,7 +262,7 @@ it('starts no second login for a sign-in its reopened Kit connection sends after
   await hosted.result(call);
   await until(() => hosted.idles[1]);
 
-  hosted.call({ input_id: call, kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
+  hosted.call({ input_id: call, kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 600 });
 
   await until(() => hosted.results[1]);
   await settle();
@@ -291,7 +291,7 @@ it('ends a login that never prints its link when the time House gave the sign-in
   await writeFile(join(home, 'device-login-silent'), '');
   const hosted = await hostKit([{ kind: 'codex-acp' }], { home });
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 5 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 5 });
   const [login] = await until(async () => {
     const started = await logins(hosted).catch(() => []);
     return started.length > 0 && started;
@@ -319,7 +319,7 @@ it('reports a harness its sign-in installs as installing until the install ends,
     return { body: HELD };
   });
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 600 });
 
   await until(() => holds[0]);
   const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access: 'agent-full-access' };
@@ -334,10 +334,10 @@ it('keeps reporting a harness installing when a sign-in queued behind its instal
   await rm(join(userBin(hosted.home), 'codex'));
   await writeFile(join(hosted.home, 'install-stall-codex-acp'), '');
   const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access: 'agent-full-access' };
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 600 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 600 });
   await until(() => JSON.stringify(codex(hosted.reports.at(-1)!)) === JSON.stringify(installing));
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'codex-acp', ends_in: 1 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 1 });
 
   expect(await hosted.result(lastCall())).toEqual({});
   await until(() => hosted.kit.stderr().includes('the codex-acp sign-in reached the end House set for it'));
@@ -352,7 +352,7 @@ it('ends the install a sign-in started when the time House gave the sign-in runs
   onTestFinished(() => rm(hold, { force: true }));
   await rm(join(userBin(hosted.home), 'claude'));
 
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: 'claude-agent-acp', ends_in: 2 });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: 'claude-agent-acp', ends_in: 2 });
 
   expect(await hosted.result(lastCall())).toEqual({});
   await until(() => hosted.kit.stderr().includes('the claude-agent-acp sign-in reached the end House set for it'));
@@ -389,7 +389,7 @@ async function signingInByKey(kind: string, endpoint: string, prepare: (account:
     holds.push({ subject: idOf(request, 'subject'), body: without(request, 'subject') });
     return { body: { outcome: 'collected', content: { key: STAND_IN_KEY, endpoint } } };
   });
-  hosted.call({ kind: 'sign_in', conversation_id: null, harness: kind, ends_in: 600, api_key: true });
+  hosted.call({ kind: 'sign_in', session_id: null, harness: kind, ends_in: 600, api_key: true });
   return { hosted, holds, call: lastCall() };
 }
 
@@ -530,7 +530,7 @@ async function grokEnvironment(hosted: Hosted, cwd: string): Promise<Record<stri
 }
 
 async function grokAgentEnvironment(hosted: Hosted): Promise<Record<string, string | undefined>> {
-  hosted.call({ kind: 'open', conversation_id: 'conversation-1', agent_id: 'agent-1' });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1' });
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   return grokEnvironment(hosted, hosted.workingDirectory);
 }

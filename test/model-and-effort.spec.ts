@@ -114,7 +114,7 @@ it.each(KINDS)('runs a session $kind opens for an Agent that holds no effort wit
   expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(['session/new', `model=${case_.agent.model}`]);
 });
 
-it.each(KINDS)("runs a session $kind opens for an Agent that holds no effort with the effort the conversation names, in the Agent's place", async (case_) => {
+it.each(KINDS)("runs a session $kind opens for an Agent that holds no effort with the effort the Session names, in the Agent's place", async (case_) => {
   const hosted = await hostKit([{ kind: case_.kind, model: case_.agent.model, effort: null }]);
 
   hosted.call({ kind: 'open', effort: case_.chosen.effort });
@@ -155,7 +155,7 @@ it.each(KINDS)("runs the new session $kind opens after it refused a resume with 
   await hosted.restart();
   await writeFile(join(hosted.home, 'refuse-resume'), '');
   hosted.call({ kind: 'message', text: '@say lost', first: false, harness_session_id: session, ...case_.chosen });
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this conversation", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
   await rm(join(hosted.home, 'refuse-resume'));
 
   hosted.call({ kind: 'open', harness_session_id: session, ...case_.chosen });
@@ -280,7 +280,7 @@ it('sets an `option` sent behind a message that starts a process on the process 
   expect(new Set(entries.filter((entry) => SESSION.has(entry.method as string)).map((entry) => entry.pid)).size).toBe(1);
 });
 
-it('changes nothing for an `option` that reaches a conversation with no process, and starts none', async () => {
+it('changes nothing for an `option` that reaches a Session with no process, and starts none', async () => {
   const [case_] = KINDS;
   const hosted = await host(case_!);
 

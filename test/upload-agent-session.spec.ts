@@ -1,4 +1,4 @@
-import { CONVERSATION_META_KEY } from '@agentshouse/kit-wire';
+import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -15,9 +15,9 @@ interface Shelled {
   stderr: string;
 }
 
-async function shell(hosted: Hosted, command: string, conversation = 'conversation-1', agent = 'agent-1'): Promise<Shelled> {
+async function shell(hosted: Hosted, command: string, agentSession = 'agent-session-1', agent = 'agent-1'): Promise<Shelled> {
   const before = (await hosted.adapterLog()).filter((entry) => 'sh' in entry).length;
-  hosted.call({ kind: 'message', conversation_id: conversation, agent_id: agent, text: `@sh ${command}`, first: false });
+  hosted.call({ kind: 'message', session_id: agentSession, agent_id: agent, text: `@sh ${command}`, first: false });
   return until(async () => (await hosted.adapterLog()).filter((entry) => 'sh' in entry)[before] as unknown as Shelled | undefined);
 }
 
@@ -36,11 +36,11 @@ interface Copied {
   rooms: Rooms;
   room: Room;
   copy: string;
-  deny: (conversation: string) => void;
+  deny: (agentSession: string) => void;
 }
 
 async function opened(hosted: Hosted, room: Room, index: number): Promise<string> {
-  hosted.call({ kind: 'open', conversation_id: `conversation-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name: `Plan ${index}` });
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name: `Plan ${index}` });
   await hosted.result(lastCall());
   return join(hosted.workspace, 'copies', `Plan ${index}`, room.handle);
 }
@@ -56,7 +56,7 @@ async function copied(routes = [{}], opening = true): Promise<Copied> {
   await rooms.download([room]);
   let copy = '';
   for (let index = routes.length; opening && index >= 1; index--) copy = await opened(hosted, room, index);
-  return { hosted, rooms, room, copy, deny: (conversation) => rooms.denied.add(conversation) };
+  return { hosted, rooms, room, copy, deny: (agentSession) => rooms.denied.add(agentSession) };
 }
 
 const BIG = 680_000;
@@ -65,29 +65,29 @@ function bigFile(name: string, bytes: number): string {
   return `head -c ${bytes} /dev/zero | tr '\\000' '\\001' > ${name}`;
 }
 
-it("uploads a Room's folder from a Conversation process and a conversation's copy under the Kit credential naming the conversation that runs it, never as the Environment's own upload, and takes no --owner there", async () => {
+it("uploads a Room's folder from a Session process and a Session's copy under the Kit credential naming the Session that runs it, never as the Environment's own upload, and takes no --owner there", async () => {
   const { hosted, rooms, room, deny } = await copied([{}, { kind: 'claude-agent-acp' }]);
-  deny('conversation-2');
+  deny('agent-session-2');
 
   const first = await shell(hosted, `cd ${room.repository} && echo two >> plan.md && house upload`);
-  const second = await shell(hosted, 'cd ./. && echo three >> plan.md && house upload', 'conversation-2', 'agent-2');
-  const owner = await shell(hosted, 'house upload --owner', 'conversation-2', 'agent-2');
+  const second = await shell(hosted, 'cd ./. && echo three >> plan.md && house upload', 'agent-session-2', 'agent-2');
+  const owner = await shell(hosted, 'house upload --owner', 'agent-session-2', 'agent-2');
 
   expect(first).toMatchObject({ status: 0, stdout: 'House accepted 1 file of rooms/notebook.\n' });
   expect(second.status).toBe(1);
   expect(second.stderr).toContain('operation_denied');
   expect(owner).toMatchObject({ status: 1, stderr: expect.stringMatching(/^house: unexpected argument --owner; usage: house upload, /) });
   expect(
-    rooms.edits().map((received) => [received.headers.authorization, (received.body as { params: { _meta: Record<string, string> } }).params._meta[CONVERSATION_META_KEY]]),
+    rooms.edits().map((received) => [received.headers.authorization, (received.body as { params: { _meta: Record<string, string> } }).params._meta[SESSION_META_KEY]]),
   ).toEqual([
-    ['Bearer ahk_held', 'conversation-1'],
-    ['Bearer ahk_held', 'conversation-2'],
+    ['Bearer ahk_held', 'agent-session-1'],
+    ['Bearer ahk_held', 'agent-session-2'],
   ]);
   expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
   expect(room.files.get('plan.md')!.content).toBe('one\ntwo\n');
 });
 
-it('uploads a move from a conversation and writes the links House rewrote, which it answers without their text, into the working files', async () => {
+it('uploads a move from a Session and writes the links House rewrote, which it answers without their text, into the working files', async () => {
   const { hosted, rooms, room, copy } = await copied();
   const alpha = room.revision('a.md');
 
@@ -99,7 +99,7 @@ it('uploads a move from a conversation and writes the links House rewrote, which
   expect((await manifestAt(hosted.home, copy)).files['index.md'].revision).toBe(room.revision('index.md'));
 });
 
-it("sends a conversation's upload a handle rename met between building and sending once more under the handle its refusal's current_path names, and it lands once", async () => {
+it("sends a Session's upload a handle rename met between building and sending once more under the handle its refusal's current_path names, and it lands once", async () => {
   const { hosted, rooms, room, copy } = await copied();
   rooms.beforeEdit = () => {
     rooms.beforeEdit = null;
@@ -113,7 +113,7 @@ it("sends a conversation's upload a handle rename met between building and sendi
   expect(room.files.get('plan.md')!.content).toBe('one\ntwo\n');
 });
 
-it("downloads House's changes into the copy from a Conversation process", async () => {
+it("downloads House's changes into the copy from a Session process", async () => {
   const { hosted, room } = await copied([{}], false);
   room.put('plan.md', 'one, from House\n');
 
@@ -123,7 +123,7 @@ it("downloads House's changes into the copy from a Conversation process", async 
   expect(await readFile(join(room.repository, 'plan.md'), 'utf8')).toBe('one, from House\n');
 });
 
-it("prompts a conversation's first message while a house download still waits for House's selection of Local copies", async () => {
+it("prompts a Session's first message while a house download still waits for House's selection of Local copies", async () => {
   const { hosted, room } = await copied([{}], false);
   let release!: () => void;
   const released = new Promise<void>((resolve) => {
@@ -241,7 +241,7 @@ it("answers the harness House's own words for an upload refusal it does not mark
   expect(room.files.get('plan.md')!.content).toBe('one\ntwo\n');
 });
 
-it("writes the Room's current instructions back into a conversation's upload House keeps as a proposal, and prints the proposal that waits in its person's Asks you", async () => {
+it("writes the Room's current instructions back into a Session's upload House keeps as a proposal, and prints the proposal that waits in its person's Asks you", async () => {
   const { hosted, rooms, room, copy } = await copied();
   room.put('settings/instructions.md', 'Keep notes short.\n');
   room.proposing = { base_version: 1, waits_on: 'Ada' };

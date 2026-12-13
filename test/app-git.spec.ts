@@ -62,7 +62,7 @@ async function holding(home: string, secret: string): Promise<string[]> {
   return holders;
 }
 
-it("lets git reach House's App sources under the Kit credential outside a conversation, naming no conversation, and no other helper keeps the credential", async () => {
+it("lets git reach House's App sources under the Kit credential outside a Session, naming no Session, and no other helper keeps the credential", async () => {
   const { house, home, credentials } = await loggedIn();
 
   const listed = await gitOf(home, 'ls-remote', `${house.origin}/app/a_app.git`);
@@ -145,7 +145,7 @@ it("answers git for no other House than its Kit credential's, and never from the
   expect(here.stderr()).toBe('');
 });
 
-it("names the conversation on a conversation's Git under the Kit credential, while git outside it presents the credential naming none", async () => {
+it("names the Session on a Session's Git under the Kit credential, while git outside it presents the credential naming none", async () => {
   const hosted = await hostKit();
   await placeKit(join(accountOf(hosted.home), 'kit-bin'));
   serveLogin(hosted.house, 'environment-one', 'ahk_held');
@@ -157,7 +157,7 @@ it("names the conversation on a conversation's Git under the Kit credential, whi
 
   const [ran] = await runs(hosted, 1);
   expect(ran).toMatchObject({ status: 0 });
-  expect(credentials).toEqual([{ credential: 'ahk_held', conversation: 'conversation-1' }]);
+  expect(credentials).toEqual([{ credential: 'ahk_held', agentSession: 'agent-session-1' }]);
   expect((await gitOf(hosted.home, 'ls-remote', `${hosted.house.origin}/app/a_app.git`)).status).toBe(0);
   expect(credentials.slice(1)).toEqual(presented('', 'ahk_held'));
 });

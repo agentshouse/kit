@@ -18,9 +18,9 @@ const PROCESS_READS = fileURLToPath(new URL('./process-reads.ts', import.meta.ur
 
 const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
 
-function activities(connection: KitConnection, conversation = 'conversation-1'): Reported[] {
+function activities(connection: KitConnection, agentSession = 'agent-session-1'): Reported[] {
   return connection.oneWayCalls
-    .filter((oneWayCall) => oneWayCall.type === 'activity' && oneWayCall.conversation_id === conversation)
+    .filter((oneWayCall) => oneWayCall.type === 'activity' && oneWayCall.session_id === agentSession)
     .map(({ turn, secret, background }) => ({ turn, secret, background }) as Reported);
 }
 
@@ -66,7 +66,7 @@ it("reports each change of a process's turn and background work once, both parts
 
   expect(activities(hosted.connection).slice(from)).toEqual([RUNNING, { turn: 'asking', secret: false, background: false }, RUNNING, IDLE]);
   for (const oneWayCall of hosted.connection.oneWayCalls.filter(({ type }) => type === 'activity')) {
-    expect(Object.keys(oneWayCall).sort()).toEqual(['background', 'conversation_id', 'secret', 'turn', 'type']);
+    expect(Object.keys(oneWayCall).sort()).toEqual(['background', 'secret', 'session_id', 'turn', 'type']);
   }
 });
 

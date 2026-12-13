@@ -80,18 +80,18 @@ const UPLOAD =
   "upload: in a Room's Local copy, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
 const DOWNLOAD_FORM = `house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}'`;
 const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or ${DOWNLOAD_FORM}, with "path" "rooms/<handle>/<reference>" for a revision`;
-const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once, or, run in a conversation's copy, into that copy alone, leaving each file changed here for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a conversation's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
+const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once, or, run in a Session's copy, into that copy alone, leaving each file changed here for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a Session's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
 const AGENT_RUN =
-  'agent run: writes each of "runs" as a Run document through update, prints the document and then its conversation\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
+  'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
 const MAX_SIZE = `--max-size takes a number of megabytes; ${DOWNLOAD_USAGE}`;
 const MEGABYTES = /^\d+(?:\.\d+)?$/;
 const ARGUMENTS = 'the arguments are one JSON object, in single quotes or on stdin after -';
 const CLOSED = 'this House connection is closed; nothing to do from here';
 const SANDBOXED = "your harness's sandbox kept house from House; run house directly, not through another program";
-const REVOKED = 'this conversation no longer has House access; nothing to do from here';
-const NOT_LIVE = 'conversation_not_live';
+const REVOKED = 'this Session no longer has House access; nothing to do from here';
+const NOT_LIVE = 'session_not_live';
 const socketPath = process.env.HOUSE_BRIDGE;
-const INSIDE = 'does not run inside an Agent conversation or a function run; run it in your own terminal';
+const INSIDE = 'does not run inside a Session or a function run; run it in your own terminal';
 const WAY: Way = {
   ...(socketPath === undefined ? {} : { socketPath }),
   unreached: (error) =>

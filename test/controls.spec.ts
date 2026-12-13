@@ -48,7 +48,7 @@ it('cancels the running turn on interrupt and keeps the process and session', as
     session,
   ]);
   expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'process')).toEqual([
-    { type: 'process', conversation_id: 'conversation-1', running: true },
+    { type: 'process', session_id: 'agent-session-1', running: true },
   ]);
 });
 
@@ -82,7 +82,7 @@ it('kills a process still opening its session and refuses the open, and the next
   hosted.call({ kind: 'kill' });
 
   expect(await hosted.result(lastCall())).toEqual({});
-  expect(await hosted.result(open)).toEqual({ refused: 'the conversation was killed' });
+  expect(await hosted.result(open)).toEqual({ refused: 'the chat was killed' });
   expect(alive(held.pid as number)).toBe(false);
   await until(() => !alive(held.held as number));
   await rm(join(hosted.home, 'hold-open'));
@@ -106,7 +106,7 @@ it('kills a running process the moment the kill arrives while House holds the tr
 
   hosted.call({ kind: 'kill' });
 
-  expect(await hosted.result(message)).toEqual({ refused: 'the conversation was killed' });
+  expect(await hosted.result(message)).toEqual({ refused: 'the chat was killed' });
   expect(await hosted.result(lastCall())).toEqual({});
   expect(alive(adapter)).toBe(false);
 });
@@ -120,18 +120,18 @@ it('refuses an open and returns the result of the kill at once while the Kit sti
   hosted.call({ kind: 'kill', agent_id: 'agent-2' });
 
   expect(await hosted.result(lastCall())).toEqual({});
-  expect(await hosted.result(open)).toEqual({ refused: 'the conversation was killed' });
+  expect(await hosted.result(open)).toEqual({ refused: 'the chat was killed' });
 });
 
 it.each(['SIGTERM', 'SIGINT'] as const)(
-  'kills every process still descending from a running conversation and from one still opening, and leaves running what has left them, when %s stops it',
+  'kills every process still descending from a running Session and from one still opening, and leaves running what has left them, when %s stops it',
   async (signal) => {
     const hosted = await hostKit();
     await opened(hosted);
     hosted.call({ kind: 'message', text: '@server\n@background\n@spawn\n@wait', first: true });
     const [descending, left] = await descendingAndLeft(hosted);
     await writeFile(join(hosted.home, 'hold-open'), '');
-    hosted.call({ kind: 'open', conversation_id: 'conversation-2' });
+    hosted.call({ kind: 'open', session_id: 'agent-session-2' });
     const held = await until(async () => (await hosted.adapterLog()).find((entry) => entry.held));
 
     process.kill(hosted.kit.pid, signal);
@@ -182,8 +182,8 @@ it('sets an option on the running process and relays the commands and options th
   expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'commands')).toEqual([
     {
       type: 'commands',
-      conversation_id: 'conversation-1',
-      commands: [{ name: 'compact', description: 'Compact the conversation', input: null }],
+      session_id: 'agent-session-1',
+      commands: [{ name: 'compact', description: 'Compact the session', input: null }],
     },
   ]);
 });
@@ -223,8 +223,8 @@ it('reports a question with the harness request unchanged and passes the answer 
 
   const question = await until(() => hosted.interactions[0]);
   const turn = idOf(started(hosted)[0]!, 'turn');
-  expect({ conversation: idOf(question, 'conversation'), turn: idOf(question, 'turn') }).toEqual({ conversation: 'conversation-1', turn });
-  expect(without(question, 'conversation', 'turn')).toEqual({
+  expect({ session: idOf(question, 'session'), turn: idOf(question, 'turn') }).toEqual({ session: 'agent-session-1', turn });
+  expect(without(question, 'session', 'turn')).toEqual({
     interaction_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     request: {
       method: 'session/request_permission',
@@ -284,7 +284,7 @@ it.each([0, 2500])(
   'drops a question the harness stops waiting on, its report %i ms on its way, so the turn no longer counts as waiting and its answer goes to the harness as a new message',
   async (delay) => {
     const hosted = await hostKit();
-    hosted.house.route('POST', '/kit/agent_update.conversation_ask', async (request) => {
+    hosted.house.route('POST', '/kit/agent_update.session_ask', async (request) => {
       // House takes the report as late as the case names.
       await new Promise((resolve) => setTimeout(resolve, delay));
       hosted.interactions.push(request);

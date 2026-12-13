@@ -307,8 +307,8 @@ export async function routed(copies: LocalCopies, call: SessionCall, reaching: R
   const shell = call.tool === SHELLS[call.harness];
   const patch = call.harness === 'codex' && call.tool === PATCH;
   if (!shell && !patch && !Object.hasOwn(PATHS[call.harness], call.tool)) return {};
-  if (call.conversation !== undefined && copies.sessionFolder(call) === undefined) return {};
-  const own = call.conversation === undefined ? null : copies.ownCopy(call.conversation);
+  if (call.agentSession !== undefined && copies.sessionFolder(call) === undefined) return {};
+  const own = call.agentSession === undefined ? null : copies.ownCopy(call.agentSession);
   const rooms = await copies.keptRooms();
   const routing = new Routing(copies, call, rooms, reaching.connected(), own);
   const answer = rooms.length === 0 ? {} : await (shell ? shellCall(routing, call) : patch ? patchCall(routing, call) : fileCall(routing, call));

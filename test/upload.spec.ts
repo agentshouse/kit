@@ -496,7 +496,7 @@ it("carries any file name through the copy, reads a decomposed form of a held na
   expect(existsSync(join(room.repository, 'Readme.md'))).toBe(true);
 });
 
-it("uploads outside a conversation as the Environment's own upload with house upload alone, only inside a Local copy, takes no --owner, and explains itself", async () => {
+it("uploads outside a Session as the Environment's own upload with house upload alone, only inside a Local copy, takes no --owner, and explains itself", async () => {
   const { hosted, room } = await copied();
   await writeFile(join(room.repository, 'plan.md'), 'changed\n');
 

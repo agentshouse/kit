@@ -14,9 +14,9 @@ const VOICE = `${ATTACHMENTS}/voice.ogg?key=k_3`;
 const NOTE_SAID = 'ten dollars and fifty cents';
 const VOICE_SAID = 'чудная ночь';
 const TOO_LONG = 'an audio file this message links is longer than 60 minutes, so it has no text';
-const INTERRUPTED = 'the conversation was interrupted';
-const KILLED = 'the conversation was killed';
-const GONE = 'House no longer holds this conversation; start a new one';
+const INTERRUPTED = 'the chat was interrupted';
+const KILLED = 'the chat was killed';
+const GONE = 'House no longer holds this chat; start a new one';
 
 const started = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/start');
 const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
@@ -91,7 +91,7 @@ it("asks House for each file a message links, one at a time in link order, then 
 
   expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
   expect(await prompted(hosted, 0)).toEqual([block(text), transcribed(NOTE, NOTE_SAID), transcribed(VOICE, VOICE_SAID)]);
-  expect(asked(hosted)).toEqual([NOTE, PLAN, VOICE].map((path) => ['conversation-1', lastMessage(), path]));
+  expect(asked(hosted)).toEqual([NOTE, PLAN, VOICE].map((path) => ['agent-session-1', lastMessage(), path]));
   expect(infoReads(hosted)).toEqual([]);
   expect(hosted.store.requests).toEqual([]);
   expect(await readdir(hosted.workingDirectory)).toEqual([]);
@@ -105,19 +105,19 @@ it('asks House once for a file the message links twice', async () => {
   hosted.call({ kind: 'message', text, first: false });
 
   expect(await prompted(hosted, 0)).toEqual([block(text), transcribed(NOTE, NOTE_SAID)]);
-  expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), NOTE]]);
+  expect(asked(hosted)).toEqual([['agent-session-1', lastMessage(), NOTE]]);
 });
 
 it("writes a first message as House's instructions, then the primer it carries, then its text and its audio's transcripts, asking nothing for a link of the primer", async () => {
   const hosted = await hostKit();
   hosted.transcribed = heard({ [NOTE]: NOTE_SAID, [VOICE]: VOICE_SAID });
-  const recent = `Earlier in this conversation, the owner sent ${link(VOICE)}`;
+  const recent = `Earlier in this Session, the owner sent ${link(VOICE)}`;
   const text = `listen ${link(NOTE)}`;
 
   hosted.call({ kind: 'message', text, recent, first: true });
 
   expect(await prompted(hosted, 0)).toEqual([block(agentInstructions().join('\n')), block(recent), block(text), transcribed(NOTE, NOTE_SAID)]);
-  expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), NOTE]]);
+  expect(asked(hosted)).toEqual([['agent-session-1', lastMessage(), NOTE]]);
 });
 
 it('asks House again at once each time it releases an ask, and writes the transcript it then answers', async () => {
@@ -128,7 +128,7 @@ it('asks House again at once each time it releases an ask, and writes the transc
   hosted.call({ kind: 'message', text, first: false });
 
   expect(await prompted(hosted, 0)).toEqual([block(text), transcribed(NOTE, NOTE_SAID)]);
-  expect(asked(hosted)).toEqual([NOTE, NOTE, NOTE].map((path) => ['conversation-1', lastMessage(), path]));
+  expect(asked(hosted)).toEqual([NOTE, NOTE, NOTE].map((path) => ['agent-session-1', lastMessage(), path]));
 });
 
 it('asks House again for a file whose ask did not reach House, and writes the transcript it then answers', async () => {
@@ -139,7 +139,7 @@ it('asks House again for a file whose ask did not reach House, and writes the tr
   hosted.call({ kind: 'message', text, first: false });
 
   expect(await prompted(hosted, 0)).toEqual([block(text), transcribed(NOTE, NOTE_SAID)]);
-  expect(asked(hosted)).toEqual([NOTE, NOTE].map((path) => ['conversation-1', lastMessage(), path]));
+  expect(asked(hosted)).toEqual([NOTE, NOTE].map((path) => ['agent-session-1', lastMessage(), path]));
 });
 
 it("refuses a message as not started with House's cause, keeping no transcript it answered before and asking nothing after it", async () => {
@@ -150,12 +150,12 @@ it("refuses a message as not started with House's cause, keeping no transcript i
   hosted.call({ kind: 'message', text: `listen ${link(NOTE)}, ${link(PLAN)} and ${link(VOICE)}`, first: false });
 
   await refusedUnprompted(hosted, lastCall(), TOO_LONG);
-  expect(asked(hosted)).toEqual([NOTE, PLAN].map((path) => ['conversation-1', lastMessage(), path]));
+  expect(asked(hosted)).toEqual([NOTE, PLAN].map((path) => ['agent-session-1', lastMessage(), path]));
 });
 
-it('refuses a message whose ask House refuses as no longer holding the conversation', async () => {
+it('refuses a message whose ask House refuses as no longer holding the Session', async () => {
   const hosted = await hostKit();
-  hosted.transcribed = () => ({ status: 404, body: { error: { code: 'conversation_not_found', retryable: false } } });
+  hosted.transcribed = () => ({ status: 404, body: { error: { code: 'session_not_found', retryable: false } } });
 
   hosted.call({ kind: 'message', text: `listen ${link(NOTE)}`, first: false });
 
@@ -240,7 +240,7 @@ it("asks House for a message's links after an interrupt whose cancel could not r
   await writeFile(join(hosted.home, 'exit'), '');
 
   expect(await hosted.result(lastCall())).not.toHaveProperty('refused');
-  expect(asked(hosted)).toEqual([['conversation-1', lastMessage(), NOTE]]);
+  expect(asked(hosted)).toEqual([['agent-session-1', lastMessage(), NOTE]]);
   expect(await prompted(hosted, 1)).toEqual([block(text), transcribed(NOTE, NOTE_SAID)]);
 });
 
