@@ -10,7 +10,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
-import { emit, hostKit, installHeld, lastCall, lastMessage, outcome, userBin, type Hosted } from './environment.ts';
+import { emit, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit, temporaryHome } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
@@ -872,6 +872,10 @@ function written(turn: unknown, operation: Operation): Record<string, unknown> {
   return { type: 'turn', session_id: 'agent-session-1', turn_id: turn, operation };
 }
 
+function partWritten(call: Record<string, unknown>): Part {
+  return (call.operation as Extract<Operation, { op: 'start' }>).part;
+}
+
 function gated(hosted: Hosted, gate: string): () => Promise<void> {
   return () => writeFile(join(hosted.home, gate), '');
 }
@@ -946,7 +950,7 @@ it.each([
 
   expect(partsOf(endedTurns(hosted)[0]!)).toEqual([
     { type: 'counts', commands: 0, edited: 0, other, added: 0, removed: 0, failed: 0 },
-    { type: 'text', text: 'found' },
+    textPart('found'),
   ]);
 });
 
@@ -970,9 +974,9 @@ it.each([
   await ends(hosted, 1);
 
   expect(partsOf(endedTurns(hosted)[0]!)).toEqual([
-    { type: 'text', text: 'Reading the plan' },
+    textPart('Reading the plan'),
     { type: 'counts', commands: 0, edited: 0, other, added: 0, removed: 0, failed: 0 },
-    { type: 'text', text: 'The plan is read.' },
+    textPart('The plan is read.'),
     { type: 'notice', kind: 'error', text: expect.stringContaining('The model is overloaded') },
   ]);
 });
@@ -1417,11 +1421,11 @@ it.each([
     expect(ended[0]!.parts.filter((part) => part.type === 'counts')).toEqual([expect.objectContaining({ other: 1 })]);
     expect(ended[0]!.state.running).toEqual([{ kind: 'subagent', count: 1 }]);
     for (const [later, text] of [[ended[1]!, 'next'], [ended[2]!, 'compacted']] as const) {
-      expect(later.parts).toEqual([{ type: 'text', text }]);
+      expect(later.parts).toEqual([textPart(text)]);
       expect(later.state.running).toEqual([{ kind: 'subagent', count: 1 }]);
     }
     expect(hosted.images).toEqual([]);
-    expect(ended[3]!.parts).toEqual([{ type: 'text', text: 'done' }]);
+    expect(ended[3]!.parts).toEqual([textPart('done')]);
     expect(ended[3]!.state.running).toEqual([]);
   },
 );
@@ -1441,7 +1445,7 @@ it('ends a Claude Code turn whose sub-agent runs on refused at its result, and a
   await release();
 
   expect(await ends(hosted, 2)).toEqual([{ failed: 'refused' }, { failed: 'refused' }]);
-  expect(partsOf(endedTurns(hosted)[1]!)).toContainEqual({ type: 'text', text: 'I cannot help with that' });
+  expect(partsOf(endedTurns(hosted)[1]!)).toContainEqual(textPart('I cannot help with that'));
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start')).toHaveLength(2);
 });
 
@@ -1642,7 +1646,7 @@ it('reports a turn start, naming the message its prompt carries, and end once ea
   expect(idOf(ended, 'turn')).toBe(idOf(started[0]!, 'turn'));
   expect(Object.keys(without(ended, 'session', 'turn') as object)).toEqual(['content']);
   expect(isTurn((ended.body as { content: unknown }).content)).toBe(true);
-  expect(saved(ended)).toEqual({ parts: [{ type: 'text', text: 'Hello' }] });
+  expect(saved(ended)).toEqual({ parts: [textPart('Hello')] });
 });
 
 it("names its Session to House in the session names of the Kit wire it pins, House refusing each act in the earlier wire's names", async () => {
@@ -1668,7 +1672,7 @@ it('ends a turn failed as exited when its process exits during it, with the part
   hosted.call({ kind: 'message', text: '@say partial\n@exit 3', first: true });
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
-  expect(saved(ended)).toEqual({ parts: [{ type: 'text', text: 'partial' }], failed: 'exited' });
+  expect(saved(ended)).toEqual({ parts: [textPart('partial')], failed: 'exited' });
   expect(hosted.kit.stderr()).toMatch(/^kit: Session agent-session-1 turn \S+ failed: the harness exited with 3/m);
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 });
@@ -1770,7 +1774,7 @@ it.each(KINDS)('ends a turn failed when %s refuses its prompt, with the explanat
   await ends(hosted, 2);
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end').map(saved)).toEqual([
     { parts: [], failed: 'refused' },
-    { parts: [{ type: 'text', text: 'I cannot help with that.' }], failed: 'refused' },
+    { parts: [textPart('I cannot help with that.')], failed: 'refused' },
   ]);
 });
 
@@ -1782,7 +1786,7 @@ it.each(KINDS)("ends a turn failed as signed out when %s answers its prompt that
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(saved(ended)).toEqual({
     parts: [
-      { type: 'text', text: 'partial' },
+      textPart('partial'),
       { type: 'notice', kind: 'error', text: 'Authentication required' },
     ],
     failed: 'signed_out',
@@ -1861,15 +1865,15 @@ it('writes no part operation while nobody watches, and still reports the turn st
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(partsOf(ended)).toEqual([
-    { type: 'text', text: 'Hello' },
+    textPart('Hello'),
     { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 },
-    { type: 'text', text: expect.stringContaining('selected') },
+    textPart(/selected/),
   ]);
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start')).toHaveLength(1);
   expect(operations(hosted)).toEqual([]);
 });
 
-it('writes the operations so far once when the owner becomes watched mid-turn, then each new one, and none once watching stops', async () => {
+it('writes the operations so far once when the owner becomes watched mid-turn, then each new one, and none once watching stops, each text with the time the turn ends with', async () => {
   const hosted = await opened();
   const release = gated(hosted, 'second');
   const stopAgain = gated(hosted, 'third');
@@ -1888,18 +1892,58 @@ it('writes the operations so far once when the owner becomes watched mid-turn, t
 
   expect(await ends(hosted, 1)).toEqual([{ text: 'onetwothree' }]);
   expect(operations(hosted)).toEqual([
-    written(turn, { op: 'start', index: 0, part: { type: 'text', text: 'one' } }),
+    written(turn, { op: 'start', index: 0, part: textPart('one') }),
     written(turn, { op: 'start', index: 1, part: { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 } }),
-    written(turn, { op: 'start', index: 2, part: { type: 'text', text: 'two' } }),
+    written(turn, { op: 'start', index: 2, part: textPart('two') }),
   ]);
+  const [one, counts, two] = operations(hosted).map(partWritten);
+  expect(partsOf(endedTurns(hosted)[0]!)).toEqual([one, counts, { ...two, text: 'twothree' }]);
 });
 
-it("writes the running turn's operations so far once on a Kit connection that reopens watched, and none on one that reopens unwatched", async () => {
+it.each(KINDS)("posts each text of a %s turn with the time its first words arrived, the note's before the answer's, whatever it appends to it later, and the command between them with none", async (kind) => {
+  const hosted = await opened(kind);
+  hosted.watch(true);
+  const release = gated(hosted, 'answer');
+  const releaseRest = gated(hosted, 'rest');
+  const call = { toolCallId: 'call-list', kind: 'execute', _meta: { claudeCode: { toolName: 'Bash' } } };
+  const script = [
+    '@note Reading the plan',
+    emit('session/update', { update: { sessionUpdate: 'tool_call', title: 'ls', status: 'pending', ...call } }),
+    emit('session/update', { update: { sessionUpdate: 'tool_call_update', status: 'completed', ...call } }),
+    '@gate answer',
+    '@say The plan',
+    '@gate rest',
+    '@say  is read.',
+  ];
+
+  const asked = Date.now();
+  hosted.call({ kind: 'message', text: script.join('\n'), first: false });
+  await until(() => operations(hosted).length === 4);
+  const called = Date.now();
+  await release();
+  await until(() => operations(hosted).length === 5);
+  const answered = Date.now();
+  await releaseRest();
+  await ends(hosted, 1);
+
+  const parts = partsOf(endedTurns(hosted)[0]!);
+  expect(parts).toEqual([
+    textPart('Reading the plan'),
+    { type: 'counts', commands: 1, edited: 0, other: 0, added: 0, removed: 0, failed: 0 },
+    textPart('The plan is read.'),
+  ]);
+  const [note, answer] = parts.flatMap((part) => (part.type === 'text' ? [Date.parse(part.at!)] : []));
+  const order = [asked, note!, called, answer!, answered];
+  expect(order).toEqual(order.toSorted((one, other) => one - other));
+});
+
+it("writes the running turn's operations so far once on a Kit connection that reopens watched, its text with the time it had before, and none on one that reopens unwatched", async () => {
   const hosted = await opened();
   hosted.watch(true);
   const release = gated(hosted, 'later');
   hosted.call({ kind: 'message', text: '@say one\n@gate later\n@say  two', first: true });
-  const turn = (await until(() => operations(hosted)[0])).turn_id;
+  const first = await until(() => operations(hosted)[0]);
+  const turn = first.turn_id;
 
   hosted.house.connections.at(-1)!.close(1001, 'shutting_down');
   const unwatched = await until(() => hosted.house.connections[1]);
@@ -1913,9 +1957,11 @@ it("writes the running turn's operations so far once on a Kit connection that re
 
   expect(await ends(hosted, 1)).toEqual([{ text: 'one two' }]);
   expect(operations(hosted, watched)).toEqual([
-    written(turn, { op: 'start', index: 0, part: { type: 'text', text: 'one' } }),
+    written(turn, { op: 'start', index: 0, part: textPart('one') }),
     written(turn, { op: 'append', index: 0, text: ' two' }),
   ]);
+  expect(operations(hosted, watched)[0]).toEqual(first);
+  expect(partsOf(endedTurns(hosted)[0]!)).toEqual([{ ...partWritten(first), text: 'one two' }]);
 });
 
 it("writes each operation of a turn as it happens, before House answers the turn's start report, so a turn that ends at once streams its text", async () => {
@@ -1940,9 +1986,9 @@ it("writes each operation of a turn as it happens, before House answers the turn
   expect(await ends(hosted, 1)).toEqual([{ text: 'one two' }]);
   const turn = idOf(hosted.turns[0]!, 'turn');
   expect(operations(hosted)).toEqual([
-    written(turn, { op: 'start', index: 0, part: { type: 'text', text: 'one' } }),
+    written(turn, { op: 'start', index: 0, part: textPart('one') }),
     written(turn, { op: 'start', index: 1, part: { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 } }),
-    written(turn, { op: 'start', index: 2, part: { type: 'text', text: ' two' } }),
+    written(turn, { op: 'start', index: 2, part: textPart(' two') }),
   ]);
 });
 

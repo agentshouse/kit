@@ -67,7 +67,7 @@ export class Content {
       return;
     }
     this.stretch = null;
-    this.writing = { id, index: this.started({ type: 'text', text }) };
+    this.writing = { id, index: this.started({ type: 'text', text, at: new Date().toISOString() }) };
   }
 
   add(part: PartOf<'notice'>): void {

@@ -1,9 +1,10 @@
 import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitSkills } from '@agentshouse/kit-wire';
+import type { PartOf } from '@agentshouse/session-content';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { onTestFinished } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import { HARNESSES } from '../src/harnesses.ts';
 import { BINS, placeUserHarness } from './harness.ts';
 import { type Answer, certificate, idOf, startHouse, until, without, type House, type KitConnection, type Received } from './double.ts';
@@ -386,6 +387,14 @@ export function outcome(body: unknown): { text: string } | { failed: string } {
   const ended = body as { content: { parts: { type: string; text?: string }[] }; failed?: string };
   if (ended.failed !== undefined) return { failed: ended.failed };
   return { text: ended.content.parts.flatMap((part) => (part.type === 'text' ? [part.text!] : [])).join('') };
+}
+
+export function textPart(text: string | RegExp): PartOf<'text'> {
+  return {
+    type: 'text',
+    text: typeof text === 'string' ? text : expect.stringMatching(text),
+    at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/),
+  };
 }
 
 export function emit(method: string, params: Record<string, unknown>, session = '$SESSION'): string {

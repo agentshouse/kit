@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Received } from './double.ts';
-import { emit, hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
+import { emit, hostKit, lastCall, textPart as text, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
 
 const KINDS: Record<string, string> = { claude: 'claude-agent-acp', codex: 'codex-acp', grok: 'grok-build' };
 const LATE_STREAM = fileURLToPath(new URL('./late-stream.ts', import.meta.url));
@@ -96,10 +96,6 @@ function types(parts: readonly Part[]): string[] {
 
 function counts(counted: Partial<Omit<PartOf<'counts'>, 'type'>>): PartOf<'counts'> {
   return { type: 'counts', commands: 0, edited: 0, other: 0, added: 0, removed: 0, failed: 0, ...counted };
-}
-
-function text(said: string | RegExp): Part {
-  return { type: 'text', text: typeof said === 'string' ? said : expect.stringMatching(said) };
 }
 
 function states(hosted: Hosted): SessionState[] {
