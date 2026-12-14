@@ -68,6 +68,7 @@ export interface House {
   connections: KitConnection[];
   route(method: string, path: string, handler: Route): void;
   holdConnections(): () => void;
+  leave(): Promise<() => Promise<void>>;
 }
 
 function matched(pattern: string, path: string): Record<string, string> | null {
@@ -322,6 +323,13 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
       });
       onTestFinished(release);
       return release;
+    },
+    leave: async () => {
+      for (const connection of connections) connection.transport.terminate();
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      server.closeAllConnections();
+      await closed;
+      return () => new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
     },
   };
 }

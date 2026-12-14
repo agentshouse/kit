@@ -33,9 +33,11 @@ const MCP_PROTOCOL_VERSION = '2026-07-28';
 export const HELP_META_KEY = 'agents.house/help';
 
 export const UNREACHABLE = 'House is unreachable; call again in a minute';
-const UNCONNECTED = 'this computer has no House connection; run house login';
+export const UNCONNECTED = 'this computer has no House connection; run house login';
 export const DISCONNECTED = 'House no longer accepts this computer; run house login';
 const UNCONFIRMED = 'with no result; a write may or may not have taken effect, so read before you repeat it';
+export const UNSENT = 'House is unreachable, so this call was not sent and nothing was written; send it again once House answers';
+export const UNANSWERED = `the call to House ended ${UNCONFIRMED}`;
 
 const BUSY = new Set(['house_overloaded', 'reading_paused']);
 

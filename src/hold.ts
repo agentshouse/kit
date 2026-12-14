@@ -36,8 +36,28 @@ export function resendable(error: unknown): error is Unreached {
   return error instanceof Unreached && error.code !== null && CONNECTION_FAILURES.has(error.code);
 }
 
+const UNSENT_CODES = new Set<unknown>(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_ABORTED']);
+const CONNECTING = new Set<unknown>(['connect', 'getaddrinfo']);
+
+interface Failure {
+  code?: unknown;
+  syscall?: unknown;
+  errors?: Failure[];
+  cause?: Failure;
+}
+
+function whileConnecting(failure: Failure | undefined): boolean {
+  if (failure === undefined) return false;
+  if (failure.errors !== undefined) return failure.errors.every(whileConnecting);
+  return UNSENT_CODES.has(failure.code) || CONNECTING.has(failure.syscall) || whileConnecting(failure.cause);
+}
+
+export function unsent(error: unknown): boolean {
+  return error instanceof Unreached && whileConnecting(error.cause as Failure | undefined);
+}
+
 // A request whose connection failed before any answer is sent again after half a second, one second and two seconds, so a connection dropped or refused on the way is outlasted before the step that sent it fails.
-const UNANSWERED_WAITS_MS = [500, 1_000, 2_000];
+export const UNANSWERED_WAITS_MS = [500, 1_000, 2_000];
 
 export async function resent<T>(unanswered: string, send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {

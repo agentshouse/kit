@@ -1,5 +1,5 @@
 import { lstat, mkdir, stat } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { mayRule, type Named } from './claude-rules.ts';
 import type { KeptRoom, LocalCopies, OwnCopy, SessionOf } from './copies.ts';
 import { houseInstructions } from './instructions.ts';
@@ -243,6 +243,11 @@ async function meant(routing: Routing, source: string, word: Word, named: string
   return { was, now: path || climbed ? was : now };
 }
 
+function writtenRoomPath(words: readonly Word[], at: number): boolean {
+  const [command, verb, path] = words.slice(Math.max(0, at - 2), at + 1);
+  return path?.role === 'operand' && verb?.role === 'operand' && verb.value === 'write' && command?.role === 'command' && basename(command.value) === 'house';
+}
+
 async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<SessionAnswer, 'told'>> {
   const { input, cwd, home } = call;
   if (typeof input.command !== 'string') return {};
@@ -256,8 +261,8 @@ async function shellCall(routing: Routing, call: SessionCall): Promise<Omit<Sess
   const edits: { word: Word; text: string }[] = [];
   const start: Place = { was: cwd, now: from?.path ?? cwd };
   const places = new Map<Word, Place>();
-  for (const word of read.complete ? read.words : []) {
-    if (word.role === 'command' && !word.value.includes('/')) continue;
+  for (const [at, word] of read.complete ? read.words.entries() : []) {
+    if ((word.role === 'command' && !word.value.includes('/')) || writtenRoomPath(read.words, at)) continue;
     const named = word.whole ? word.value : word.value.slice(0, word.folder?.value ?? 0);
     const place = word.after === 'start' ? start : word.after === 'unknown' ? null : (places.get(word.after) ?? null);
     if (named === '' || (place === null && !named.startsWith('/'))) continue;

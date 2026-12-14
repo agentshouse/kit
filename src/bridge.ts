@@ -10,11 +10,11 @@ import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import type { Staged } from './binaries.ts';
 import { loginPath } from './harnesses.ts';
-import { changedPaths, DEFAULT_MAX_SIZE, updateAnswer, updateChanges, UPDATE_PATH, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
+import { changedPaths, DEFAULT_MAX_SIZE, mergedLines, updateAnswer, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath, type Finished } from './files.ts';
-import { answered, carried, held, judgement, type Answer, type Pass } from './hold.ts';
+import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
-import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNREACHABLE, type Forwarded, type Message, type ToolResult } from './mcp.ts';
+import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, stopsPush, type Refusal } from './refusals.ts';
 import { relayed } from './relay.ts';
@@ -38,6 +38,8 @@ interface Holder {
 }
 
 const MCP_REQUEST_BYTES = 4_000_000;
+
+const ENVIRONMENT: Holder = { key: 'owner', agentSession: null, named: {}, git: {}, path: null };
 
 export async function received(request: IncomingMessage): Promise<string> {
   let text = '';
@@ -119,10 +121,26 @@ export async function agentSessionCaller(agentSessionId: string): Promise<Caller
   return labelled(agentSessionHolder(agentSessionId, null), origin, credential, null).caller;
 }
 
+export async function environmentWrite(copies: LocalCopies | null, updating: Updating): Promise<Forwarded> {
+  const enrolment = await readEnrolment();
+  if (enrolment === null) throw new Error(UNCONNECTED);
+  return written(labelled(ENVIRONMENT, enrolment.house, enrolment.credential, null), copies, null, updating);
+}
+
+async function written({ write }: Labelled, copies: LocalCopies | null, agentSession: string | null, { message, cwd }: Updating): Promise<Forwarded> {
+  const based = copies === null ? message : await copies.based(agentSession, cwd, message);
+  const forwarded = await write(based);
+  const answer = copies === null ? forwarded : await copies.updated(agentSession, cwd, based, forwarded);
+  return withLines(answer, mergedLines(based, forwarded));
+}
+
 interface Labelled {
   caller: Caller;
   forward(text: string): Promise<Forwarded>;
+  write(message: Message): Promise<Forwarded>;
 }
+
+type Sends = (message: Message, operation: string) => Promise<Forwarded>;
 
 function labelled(holder: Holder, origin: string, credential: string, closed: AbortSignal | null): Labelled {
   const { named } = holder;
@@ -143,11 +161,46 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     }
   };
 
-  const staged = async (operation: string, changes: Change[]): Promise<Upload | { refused: Refusal }> => {
+  const write = async (message: Message): Promise<Forwarded> => {
+    const operation = operationId();
+    const { changes, ...rest } = message.params.arguments as { changes?: Change[]; mount?: unknown };
+    const inline = holder.agentSession === null || !Array.isArray(changes) || rest.mount !== undefined;
+    if (inline || Buffer.byteLength(mcpBody(message, { operation, named })) <= MCP_REQUEST_BYTES) return writing(message, operation);
+    const upload = await staged(operation, changes, writing).catch((error: unknown) => {
+      throw closed?.aborted === true ? error : new Error(UNSENT);
+    });
+    if ('refused' in upload) {
+      const result: ToolResult = { isError: true, content: [{ type: 'text', text: upload.refused.text }] };
+      return { status: 200, text: JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) };
+    }
+    return writing({ ...message, params: { ...message.params, arguments: { ...rest, paths: changedPaths(changes), upload } } }, operation);
+  };
+
+  const writing: Sends = async (message, operation) => {
+    let uncertain = false;
+    for (let attempt = 0; ; attempt++) {
+      const forwarded = await sent(message, operation).catch((error: unknown) => {
+        if (closed?.aborted === true) throw error;
+        if (!uncertain && unsent(error)) throw new Error(UNSENT);
+        return null;
+      });
+      const unanswered = forwarded === null || (forwarded.status >= 500 && refusalOf(forwarded.text) === null);
+      uncertain ||= unanswered;
+      const after = closed === null ? (unanswered ? UNANSWERED_WAITS_MS[attempt] : undefined) : resendAfter(forwarded, attempt, false);
+      if (after === undefined || after === null) {
+        if (forwarded === null) throw new Error(UNANSWERED);
+        return forwarded;
+      }
+      // A write whose answer was lost is sent again as the same operation: in a Session as every Tool call is, on the jittered curve until House answers, and outside one three times within four seconds, since nobody but the command holds it.
+      await delay(after, undefined, closed === null ? undefined : { signal: closed });
+    }
+  };
+
+  const staged = async (operation: string, changes: Change[], sends: Sends = send): Promise<Upload | { refused: Refusal }> => {
     const bytes = Buffer.from(JSON.stringify({ changes }));
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const prepared = toolAnswer(
-      await send(
+      await sends(
         ownCall('update', { op: 'stage', paths: changedPaths(changes), bytes: bytes.length, sha256 }),
         operation,
       ),
@@ -208,7 +261,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     located: (handle, revision) => versionPath(info, handle, revision),
     instructions: (root) => roomInstructions(info, root),
   };
-  return { caller, forward };
+  return { caller, forward, write };
 }
 
 async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, connected: (() => boolean) | null): Promise<Bridge> {
@@ -216,7 +269,8 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
   const { house: origin, credential } = (await readEnrolment())!;
 
   const closed = new AbortController();
-  const { caller, forward } = labelled(holder, origin, credential, closed.signal);
+  const label = labelled(holder, origin, credential, closed.signal);
+  const { caller, forward } = label;
 
   const local = async (path: string, text: string): Promise<Forwarded> => {
     if (path === '/copy/upload') {
@@ -227,11 +281,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
       const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, cwd } = JSON.parse(text) as { attachments?: boolean; max_size?: number; cwd: string };
       return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize }, cwd)) };
     }
-    if (path === UPDATE_PATH) {
-      const { message, cwd } = JSON.parse(text) as Updating;
-      const forwarded = await forward(JSON.stringify(message));
-      return copies.updated(holder.agentSession, cwd, updateChanges(message), forwarded);
-    }
+    if (path === UPDATE_PATH) return written(label, copies, holder.agentSession, JSON.parse(text) as Updating);
     if (path !== '/') return { status: 404, text: '' };
     return forward(text);
   };
@@ -262,7 +312,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
         response.writeHead(error.status, { 'content-type': 'application/json' }).end(error.text);
         return;
       }
-      const verb = request.url === '/copy/upload' || request.url === '/copy/download';
+      const verb = request.url === '/copy/upload' || request.url === '/copy/download' || request.url === UPDATE_PATH;
       response.writeHead(502).end(verb && error instanceof Error ? error.message : UNREACHABLE);
     }
   });

@@ -172,33 +172,64 @@ export interface Opening {
   run?: KitRun;
 }
 
-export interface Sent {
+interface Sent {
   op: string;
   path: string;
+  to?: unknown;
   content?: unknown;
+  base?: unknown;
+  ref?: unknown;
 }
 
 export const UPDATE_PATH = '/copy/update';
 
-export async function recordedCopyHolds(cwd: string): Promise<boolean> {
-  const physical = await realpath(cwd).catch(() => cwd);
-  for (const records of RECORDS) {
-    const folder = join(kitHome(), 'local-copies', records);
-    for (const name of (await readdir(folder).catch(() => [])).filter((held) => held.endsWith('.json'))) {
-      const copy = JSON.parse(await readFile(join(folder, name), 'utf8').catch(() => 'null')) as { repository?: string } | null;
-      if (copy?.repository !== undefined && within(physical, await realpath(copy.repository).catch(() => copy.repository!))) return true;
-    }
-  }
-  return false;
-}
+const FILLED = new Set(['write', 'delete']);
 
 export interface Updating {
   message: Message;
   cwd: string;
 }
 
-export function updateChanges(message: Message): Sent[] {
-  return (message.params.arguments as { changes?: Sent[] }).changes ?? [];
+function updateChanges({ params }: Message): Sent[] {
+  const { changes } = params.arguments as { changes?: unknown };
+  if (params.name !== 'update' || !Array.isArray(changes)) return [];
+  return changes.filter((change: Partial<Sent> | null) => typeof change?.op === 'string' && typeof change.path === 'string') as Sent[];
+}
+
+function roomOf(path: unknown): string[] {
+  const named = typeof path === 'string' ? parseRoomPath(path) : null;
+  return named === null ? [] : [named.handle];
+}
+
+function restoredRoom(message: Message): string | null {
+  const { op, room, ref } = message.params.arguments as { op?: unknown; room?: unknown; ref?: unknown };
+  if (message.params.name === 'room_update') return op === 'restore' && ref !== undefined && typeof room === 'string' ? room : null;
+  const brought = updateChanges(message).find((change) => change.op === 'restore' && change.ref !== undefined);
+  return brought === undefined ? null : (roomOf(brought.path)[0] ?? null);
+}
+
+export async function keptCopyNamed({ message, cwd }: Updating): Promise<boolean> {
+  const restored = restoredRoom(message);
+  const rooms = new Set([...(restored === null ? [] : [restored]), ...updateChanges(message).flatMap(({ path, to }) => [...roomOf(path), ...roomOf(to)])]);
+  if (rooms.size === 0) return false;
+  const physical = await realpath(cwd).catch(() => cwd);
+  for (const records of RECORDS) {
+    const folder = join(kitHome(), 'local-copies', records);
+    for (const name of (await readdir(folder).catch(() => [])).filter((held) => held.endsWith('.json'))) {
+      const copy = JSON.parse(await readFile(join(folder, name), 'utf8').catch(() => 'null')) as Copied | null;
+      if (copy === null || copy.unfollowed !== undefined) continue;
+      if (rooms.has(copy.room_handle) || rooms.has(copy.room_ref) || within(physical, await realpath(copy.repository).catch(() => copy.repository))) return true;
+    }
+  }
+  return false;
+}
+
+export function mergedLines(message: Message, forwarded: Forwarded): string[] {
+  const answer = message.params.name === 'update' ? updateAnswer(forwarded) : { accepted: [] };
+  if ('refused' in answer) return [];
+  return answer.accepted.flatMap(({ path, content, proposal }) =>
+    typeof content === 'string' && proposal === undefined ? [`${path}: House merged this with a newer change, so the stored text differs from what you sent`] : [],
+  );
 }
 
 export const DEFAULT_MAX_SIZE = 10;
@@ -634,8 +665,12 @@ function sessionId({ harness, session }: SessionOf): string {
   return `${harness}.${encodeURIComponent(session)}`;
 }
 
+function startedCopyKey(agentSession: string, room: string): string {
+  return `${SESSIONS}${HOUSE_STARTED}.${agentSession}.${room}`;
+}
+
 function sessionCopyKey(of: SessionOf, room: string): string {
-  return `${SESSIONS}${of.agentSession === undefined ? sessionId(of) : `${HOUSE_STARTED}.${of.agentSession}`}.${room}`;
+  return of.agentSession === undefined ? `${SESSIONS}${sessionId(of)}.${room}` : startedCopyKey(of.agentSession, room);
 }
 
 function followsApart(key: string): boolean {
@@ -730,7 +765,7 @@ async function exists(path: string): Promise<boolean> {
   );
 }
 
-function withLines(forwarded: Forwarded, lines: readonly string[]): Forwarded {
+export function withLines(forwarded: Forwarded, lines: readonly string[]): Forwarded {
   if (lines.length === 0) return forwarded;
   const answer = JSON.parse(forwarded.text) as { result: ToolResult };
   return { ...forwarded, text: JSON.stringify({ ...answer, result: { ...answer.result, content: [...answer.result.content, { type: 'text', text: lines.join('\n') }] } }) };
@@ -1758,24 +1793,91 @@ export class LocalCopies {
     return [...new Set([...added, ...changed, ...gone])].filter((path) => !marked.includes(path));
   }
 
-  async updated(agentSession: string | null, cwd: string, changes: readonly Sent[], forwarded: Forwarded): Promise<Forwarded> {
-    const answer = updateAnswer(forwarded);
-    if ('refused' in answer) return forwarded;
-    const session = agentSession === null ? undefined : this.places.get(agentSession)?.session;
-    const key = (session === undefined ? undefined : await this.keyAt(session)) ?? (await this.keyAt(cwd));
-    if (key === undefined) return forwarded;
-    const lines = await this.exclusive(key, async () =>
-      this.wroteBack(await this.currentlyNamed(await this.converted(this.copies.get(key)!), answer.accepted), changes, answer.accepted),
-    ).catch((error: unknown) => [
-      `${this.copies.get(key)!.repository}: House accepted the update, but Kit could not write it here (${houseCause(error)}), so local integration is pending; ${this.follows(key) ? "the next notice brings House's text" : "house download here brings House's text"}`,
-    ]);
+  async based(agentSession: string | null, cwd: string, message: Message): Promise<Message> {
+    const given = message.params.arguments as { changes?: Sent[]; mount?: unknown };
+    const unbased = new Set(given.mount === undefined ? updateChanges(message).filter(({ op, base }) => FILLED.has(op) && base === undefined) : []);
+    if (unbased.size === 0) return message;
+    const copyOf = await this.workedCopies(agentSession, cwd);
+    const recorded = new Map<string, Manifest['files']>();
+    for (const handle of new Set([...unbased].flatMap(({ path }) => roomOf(path)))) {
+      const room = this.recordedRoom(handle);
+      const key = room === null ? null : copyOf(room);
+      const manifest = key === null ? null : await readManifest(manifestOf(key)).catch(() => null);
+      if (manifest !== null) recorded.set(handle, manifest.files);
+    }
+    const filled = (change: Sent): Sent => {
+      const named = unbased.has(change) ? parseRoomPath(change.path) : null;
+      const revision = named === null ? undefined : recorded.get(named.handle)?.[named.path]?.revision;
+      return revision === undefined ? change : { ...change, base: revision };
+    };
+    return { ...message, params: { ...message.params, arguments: { ...given, changes: given.changes!.map(filled) } } };
+  }
+
+  async updated(agentSession: string | null, cwd: string, message: Message, forwarded: Forwarded): Promise<Forwarded> {
+    if (this.copies.size === 0 || 'refused' in toolAnswer(forwarded)) return forwarded;
+    const restored = restoredRoom(message);
+    const answer = message.params.name === 'update' ? updateAnswer(forwarded) : { accepted: [] };
+    const accepted = 'refused' in answer ? [] : answer.accepted;
+    const handles = new Set(restored === null ? accepted.flatMap(({ path }) => roomOf(path)) : [restored]);
+    if (handles.size === 0) return forwarded;
+    const copyOf = await this.workedCopies(agentSession, cwd);
+    const lines: string[] = [];
+    for (const handle of handles) {
+      let where = rootOf(handle);
+      let next = "the next notice brings House's text";
+      try {
+        const room = this.recordedRoom(handle) ?? (await this.selectedRoom(handle));
+        const copy = room === null ? undefined : this.copies.get(copyOf(room) ?? '');
+        if (copy === undefined) continue;
+        where = copy.repository;
+        if (!this.follows(copy.key)) next = "house download here brings House's text";
+        lines.push(...(await this.exclusive(copy.key, () => this.wroteInto(copy.key, handle, message, restored === null ? accepted : null))));
+      } catch (error) {
+        lines.push(`${where}: House accepted the update, but Kit could not write it here (${houseCause(error)}), so local integration is pending; ${next}`);
+      }
+    }
     return withLines(forwarded, lines);
   }
 
-  private async currentlyNamed(copy: Copy, accepted: readonly Written[]): Promise<Copy> {
-    if (accepted.every((written) => parseRoomPath(written.path)?.handle === copy.room_handle)) return copy;
-    const reached = await this.reachedRoom(copy.room_ref);
-    return reached === null || reached.room_handle === copy.room_handle ? copy : this.save({ ...copy, room_handle: reached.room_handle });
+  private recordedRoom(named: string): string | null {
+    const recordedIn = (copies: readonly Held[]) => copies.find((copy) => copy.room_handle === named || copy.room_ref === named)?.room_ref;
+    const unkept = [...this.folders].find(([ref, folder]) => folder.lost !== true && (folder.name === named || ref === named))?.[0];
+    return recordedIn(this.roomCopies()) ?? unkept ?? recordedIn([...this.copies.values()]) ?? null;
+  }
+
+  private async selectedRoom(handle: string): Promise<string | null> {
+    return (await this.selection()).find((room) => room.room_handle === handle)?.room_ref ?? null;
+  }
+
+  private async wroteInto(key: string, handle: string, message: Message, accepted: readonly Written[] | null): Promise<string[]> {
+    const held = await this.converted(this.copies.get(key)!);
+    if (accepted === null) return this.broughtBack(held);
+    return this.wroteBack(held.room_handle === handle ? held : await this.save({ ...held, room_handle: handle }), updateChanges(message), accepted);
+  }
+
+  private async workedCopies(agentSession: string | null, cwd: string): Promise<(room: string) => string | null> {
+    const session = agentSession === null ? undefined : this.places.get(agentSession)?.session;
+    const working = [session, cwd].filter((folder) => folder !== undefined);
+    const held = (await Promise.all(working.map((folder) => this.keyAt(folder)))).filter((key) => key !== undefined);
+    return (room) => {
+      const at = held.filter((key) => this.copies.get(key)?.room_ref === room);
+      const own =
+        agentSession === null
+          ? [...at, ...held.flatMap((key) => this.sessionsHolding(key)).map(([, session]) => sessionCopyKey(session, room))]
+          : [copyKey(agentSession, room), startedCopyKey(agentSession, room), ...at];
+      return [...own, `${ROOMS}${room}`].find((key) => this.keeps(key)) ?? null;
+    };
+  }
+
+  private keeps(key: string): boolean {
+    const copy = this.copies.get(key);
+    return copy !== undefined && copy.unfollowed === undefined && (this.kept === null || this.kept.has(copy.room_ref));
+  }
+
+  private async broughtBack(copy: Copy): Promise<string[]> {
+    const report = blankReport();
+    const [current] = await this.caughtUp([copy], true, this.owner, HELD, new Map([[copy.key, report]]));
+    return this.reported(current!, { ...report, touched: new Map() });
   }
 
   private async wroteBack(copy: Copy, changes: readonly Sent[], accepted: readonly Written[]): Promise<string[]> {

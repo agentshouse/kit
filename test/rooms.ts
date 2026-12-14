@@ -144,6 +144,7 @@ export interface EditChange {
   to?: string;
   base?: unknown;
   content?: string;
+  ref?: string;
   bytes?: number;
   sha256?: string;
   media_type?: string;
@@ -254,6 +255,7 @@ export class Room {
   readonly unadmitted = new Set<string>();
   readonly binaryHistory = new Map<string, Binary & { path: string }>();
   readonly folders = new Set<string>();
+  readonly archived = new Map<string, { path: string; text?: Stored; binary?: Binary }>();
   readonly log: { position: number; paths: string[] }[] = [];
   readonly batches: EditChange[][] = [];
   models: Record<string, unknown>[] = [];
@@ -327,6 +329,23 @@ export class Room {
     this.files.delete(path);
     this.binaries.delete(path);
     this.advance([path]);
+  }
+
+  archive(path: string): string {
+    const [text, binary] = [this.files.get(path), this.binaries.get(path)];
+    const ref = (text ?? binary)!.revision.replace(REVISION, text === undefined ? 'at_$1.x' : 'd_$1.x');
+    this.archived.set(ref, { path, ...(text === undefined ? {} : { text }), ...(binary === undefined ? {} : { binary }) });
+    this.remove(path);
+    return ref;
+  }
+
+  restore(ref: string): string {
+    const { path, text, binary } = this.archived.get(ref)!;
+    if (text !== undefined) this.files.set(path, text);
+    if (binary !== undefined) this.binaries.set(path, binary);
+    this.archived.delete(ref);
+    this.advance([path]);
+    return path;
   }
 
   move(from: string, to: string): void {
@@ -675,12 +694,12 @@ function doorContents(writes: Write[]): Record<string, unknown>[] {
   ]);
 }
 
-function toolResults(room: Room, writes: Write[]): Record<string, unknown>[] {
+function toolResults(roomOf: (path: string) => Room, writes: Write[]): Record<string, unknown>[] {
   return writes.map((write) => ({
     path: write.path,
     ...(write.revision === null ? {} : { revision: write.revision }),
     ...(write.from === undefined ? {} : { from: write.from }),
-    ...(write.merged === true || (write.proposal !== undefined && write.content !== null) ? room.merged(write.content!) : {}),
+    ...(write.merged === true || (write.proposal !== undefined && write.content !== null) ? roomOf(write.path).merged(write.content!) : {}),
     ...(write.proposal === undefined ? {} : { proposal: write.proposal }),
   }));
 }
@@ -786,20 +805,22 @@ export function serveRooms(hosted: Hosted): Rooms {
     if (receipt !== undefined) return receipt;
     state.beforeEdit?.(changes);
     const room = roomOf(changes[0]!.path);
-    const outcome = room.edit(changes, (sha256) => stagedBytes(operation, sha256), admitted);
-    if ('missing' in outcome) return { stopped: unstaged(operation, outcome.missing) };
-    if ('limited' in outcome) return { stopped: limited() };
-    if ('refusal' in outcome) return outcome;
-    const kept: Receipt = {
-      authority: room.ref,
-      position: String(room.position),
-      log_epoch: room.logEpoch,
-      writes: outcome.writes.map((write) => ({
-        ...write,
-        path: `${room.root}/${write.path}`,
-        ...(write.from === undefined ? {} : { from: `${room.root}/${write.from}` }),
-      })),
-    };
+    const batches = [...Map.groupBy(changes, (change) => roomOf(change.path))];
+    for (const [named, batch] of batches.length === 1 ? [] : batches) {
+      const tried = named.edit(batch, () => undefined, () => false);
+      if ('refusal' in tried) return tried;
+    }
+    const writes: Write[] = [];
+    for (const [named, batch] of batches) {
+      const outcome = named.edit(batch, (sha256) => stagedBytes(operation, sha256), admitted);
+      if ('missing' in outcome) return { stopped: unstaged(operation, outcome.missing) };
+      if ('limited' in outcome) return { stopped: limited() };
+      if ('refusal' in outcome) return outcome;
+      for (const write of outcome.writes) {
+        writes.push({ ...write, path: `${named.root}/${write.path}`, ...(write.from === undefined ? {} : { from: `${named.root}/${write.from}` }) });
+      }
+    }
+    const kept: Receipt = { authority: room.ref, position: String(room.position), log_epoch: room.logEpoch, writes };
     receipts.set(operation, kept);
     return kept;
   };
@@ -978,6 +999,10 @@ export function serveRooms(hosted: Hosted): Rooms {
     staged.set(url, bytes);
     return { body: { transfer: { method: 'POST', url, operation: randomUUID() } } };
   });
+  const restored = (room: Room, ref: string): ToolResult => ({
+    content: [{ type: 'text', text: stringify({ results: [{ path: `${room.root}/${room.restore(ref)}`, room_ref: room.ref }] }) }],
+  });
+  hosted.tools.room_update = (args) => restored(rooms.find((room) => room.handle === args.room || room.ref === args.room)!, String(args.ref));
   hosted.tools.update = (args, request) => {
     if (args.op === 'stage') return stage(args);
     const meta = (request.body as { params: { _meta: Record<string, string> } }).params._meta;
@@ -988,6 +1013,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     const changes = (
       upload === undefined ? args.changes : (JSON.parse(staged.get(upload.url)!.toString('utf8')) as { changes: unknown }).changes
     ) as EditChange[];
+    if (changes[0]!.op === 'restore') return restored(roomOf(changes[0]!.path), String(changes[0]!.ref));
     const operation = meta['agents.house/agent-operation']!;
     const outcome = edited(changes, operation);
     if ('stopped' in outcome) throw toolStopped(outcome.stopped);
@@ -996,7 +1022,7 @@ export function serveRooms(hosted: Hosted): Rooms {
       state.dropsEdits--;
       return null;
     }
-    return { content: [{ type: 'text', text: stringify({ results: toolResults(roomOf(changes[0]!.path), outcome.writes) }) }] };
+    return { content: [{ type: 'text', text: stringify({ results: toolResults(roomOf, outcome.writes) }) }] };
   };
   return state;
 }
@@ -1008,9 +1034,14 @@ export interface HouseRun {
 }
 
 export function house(hosted: Hosted, cwd: string, ...args: string[]): Promise<HouseRun> {
+  return houseThrough(hosted, undefined, cwd, ...args);
+}
+
+export function houseThrough(hosted: Hosted, bridge: string | undefined, cwd: string, ...args: string[]): Promise<HouseRun> {
   return new Promise((resolve) => {
     const environment: NodeJS.ProcessEnv = { ...process.env, HOME: accountOf(hosted.home) };
     delete environment.HOUSE_BRIDGE;
+    if (bridge !== undefined) environment.HOUSE_BRIDGE = bridge;
     const child = spawn(process.execPath, [HOUSE, ...args], { cwd, env: environment });
     let stdout = '';
     let stderr = '';

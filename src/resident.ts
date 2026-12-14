@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Agents } from './agents.ts';
 import { house } from './api.ts';
-import { agentSessionCaller, received } from './bridge.ts';
+import { agentSessionCaller, environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
-import { DEFAULT_MAX_SIZE, LocalCopies, updateChanges, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
+import { DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
 import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordPlannedRestart, roomsFolder, takePlannedRestart } from './home.ts';
 import { Calls } from './calls.ts';
@@ -28,7 +28,6 @@ import { SignIns } from './sign-in.ts';
 import { placeSkills } from './skills.ts';
 import { boundLog, keepSupervisor } from './supervisor.ts';
 import { holdConnection, type Connection } from './connection.ts';
-import { environmentCall } from './mcp.ts';
 import { KitUpdate } from './update.ts';
 import { takeUnservedRelease } from './wire.ts';
 import { codexLauncher } from './work.ts';
@@ -64,10 +63,8 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, cwd } = JSON.parse(text) as { attachments?: boolean; max_size?: number; cwd: string };
         answered = await copies.download(copies.owner, { attachments, maxSize }, cwd);
       } else if (request.url === UPDATE_PATH) {
-        const { message, cwd } = JSON.parse(text) as Updating;
-        const forwarded = { status: 200, text: await environmentCall(message) };
-        const written = await copies.updated(null, cwd, updateChanges(message), forwarded);
-        response.writeHead(200, { 'content-type': 'application/json' }).end(written.text);
+        const written = await environmentWrite(copies, JSON.parse(text) as Updating);
+        response.writeHead(written.status, { 'content-type': 'application/json' }).end(written.text);
         return;
       } else if (request.url === '/copy/upload') {
         const { cwd } = JSON.parse(text) as { cwd: string };

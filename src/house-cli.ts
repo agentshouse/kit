@@ -1,3 +1,5 @@
+import { isUtf8 } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { resolve } from 'node:path';
 import { text as textOf } from 'node:stream/consumers';
@@ -14,10 +16,10 @@ import {
   type UploadParts,
   type Way,
 } from './files.ts';
-import { DEFAULT_MAX_SIZE, recordedCopyHolds, UPDATE_PATH } from './copies.ts';
+import { DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Updating } from './copies.ts';
 import { ownerSocket } from './home.ts';
 import { fileDigest } from './manifest.ts';
-import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
+import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, UNANSWERED, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 import { proxyUnlessRelayed } from './relay.ts';
 import { parse } from 'yaml';
@@ -75,6 +77,9 @@ interface KitVerb {
 
 const USAGE =
   "usage: house <tool> ['<arguments as JSON>'], or house <tool> - to read them from stdin; house help <tool>: its arguments or its ops; house help <tool> <op>: an op's arguments";
+const WRITE_USAGE = 'usage: house write <path> <file>, <path> a Room path, rooms/<handle>/<path>, and <file> a local file of UTF-8 text';
+const WRITE =
+  'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
 const UPLOAD_USAGE = `usage: house upload, house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const UPLOAD =
   "upload: in a Room's Local copy, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
@@ -87,6 +92,7 @@ const MAX_SIZE = `--max-size takes a number of megabytes; ${DOWNLOAD_USAGE}`;
 const MEGABYTES = /^\d+(?:\.\d+)?$/;
 const ARGUMENTS = 'the arguments are one JSON object, in single quotes or on stdin after -';
 const CLOSED = 'this House connection is closed; nothing to do from here';
+const KIT_STOPPED = 'Kit, which keeps this Room\'s files here, is not running on this computer, so nothing was sent; house connect starts it';
 const SANDBOXED = "your harness's sandbox kept house from House; run house directly, not through another program";
 const REVOKED = 'this Session no longer has House access; nothing to do from here';
 const NOT_LIVE = 'session_not_live';
@@ -111,6 +117,12 @@ function refused(path: string, status: number, text: string, local: boolean): st
   return path === '/' || path === UPDATE_PATH ? unconfirmed(status) : `${path} answered ${status}`;
 }
 
+function dropped(path: string, to: string | undefined, code: string | undefined): string {
+  if (code === 'EPERM' || code === 'EACCES') return SANDBOXED;
+  if (path !== UPDATE_PATH || to === socketPath) return CLOSED;
+  return code === 'ENOENT' || code === 'ECONNREFUSED' ? KIT_STOPPED : UNANSWERED;
+}
+
 function bridged(path: string, body: unknown, to = socketPath): Promise<string> {
   return new Promise((resolve, reject) => {
     const sent = request({ socketPath: to, path, method: 'POST', headers: { 'content-type': 'application/json' } }, (answer) => {
@@ -122,9 +134,7 @@ function bridged(path: string, body: unknown, to = socketPath): Promise<string> 
         else reject(new Error(refused(path, answer.statusCode!, text, answer.headers['content-type'] === undefined)));
       });
     });
-    sent.on('error', (error: NodeJS.ErrnoException) =>
-      reject(new Error(error.code === 'EPERM' || error.code === 'EACCES' ? SANDBOXED : CLOSED)),
-    );
+    sent.on('error', (error: NodeJS.ErrnoException) => reject(new Error(dropped(path, to, error.code))));
     sent.end(JSON.stringify(body));
   });
 }
@@ -260,6 +270,37 @@ async function uploadVerb(args: string[]): Promise<string> {
   return copyVerb('/copy/upload', { cwd: process.cwd() });
 }
 
+async function draftText(file: string): Promise<string> {
+  const bytes = await readFile(resolve(file)).catch((error: NodeJS.ErrnoException) => {
+    throw new Error(error.code === 'EISDIR' ? `${file} is a folder, not a text file; nothing was sent` : `${file} is not a readable file; nothing was sent`);
+  });
+  if (!isUtf8(bytes)) throw new Error(`${file} holds bytes that are no UTF-8 text; nothing was sent, and house upload sends an attachment`);
+  return bytes.toString('utf8');
+}
+
+async function drafted(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (!Array.isArray(args.changes)) return args;
+  const changes: unknown[] = [];
+  for (const [index, change] of (args.changes as (Record<string, unknown> | null)[]).entries()) {
+    if (change?.op !== 'write' || change.file === undefined) {
+      changes.push(change);
+      continue;
+    }
+    const { file, ...rest } = change;
+    if (typeof file !== 'string' || file === '') throw new Error(`changes[${index}]: "file" names a local file; nothing was sent`);
+    if (rest.content !== undefined) throw new Error(`changes[${index}] names both "file", ${file}, and "content"; send one of them; nothing was sent`);
+    changes.push({ ...rest, content: await draftText(file) });
+  }
+  return { ...args, changes };
+}
+
+async function writeVerb(args: string[]): Promise<string> {
+  const { flags, positionals: [path, file] } = accepted(args, ['--help'], 2, WRITE_USAGE);
+  if (flags.has('--help')) return `${WRITE_USAGE}\n${WRITE}`;
+  if (path === undefined || file === undefined) throw new Error(WRITE_USAGE);
+  return changed('update', { changes: [{ op: 'write', path, content: await draftText(file) }] });
+}
+
 async function argumentsOf(argument: string | undefined, like: () => Promise<string>): Promise<Record<string, unknown>> {
   if (argument === undefined) return {};
   const given = argument === '-' ? await textOf(process.stdin) : argument;
@@ -371,7 +412,7 @@ function opLine(op: string, schema: Schema): string {
 
 async function houseHelp(): Promise<string> {
   const tools = (await listing()).filter((tool) => !LOCAL.has(tool.name)).map((tool) => `${tool.name}: ${tool.title}`);
-  return [USAGE, ...tools, ...[...KIT_VERBS].map(([name, { about }]) => `${name}: ${about}`), UPLOAD, DOWNLOAD, AGENT_RUN].join('\n');
+  return [USAGE, ...tools, ...[...KIT_VERBS].map(([name, { about }]) => `${name}: ${about}`), WRITE, UPLOAD, DOWNLOAD, AGENT_RUN].join('\n');
 }
 
 async function toolHelp(name: string): Promise<string> {
@@ -399,7 +440,8 @@ async function house(args: string[]): Promise<string | undefined> {
   if (verb === undefined || verb === 'help') return houseHelp();
   if (flags.has('--help')) return toolHelp(verb);
   const given = await argumentsOf(argument, () => exampleOf(verb));
-  return verb === 'update' ? update(given) : called(verb, given);
+  if (verb === 'update') return changed(verb, await drafted(given));
+  return verb === 'room_update' ? changed(verb, given) : called(verb, given);
 }
 
 async function called(name: string, args: Record<string, unknown>, operation?: string): Promise<string> {
@@ -412,11 +454,18 @@ function toolText(result: ToolResult): string {
   return text;
 }
 
-async function update(args: Record<string, unknown>): Promise<string> {
-  const cwd = process.cwd();
-  const through = socketPath ?? ((await recordedCopyHolds(cwd)) ? ownerSocket() : undefined);
-  if (through === undefined) return called('update', args);
-  const answer = JSON.parse(await bridged(UPDATE_PATH, { message: rpc('tools/call', { name: 'update', arguments: args }), cwd }, through)) as {
+async function sentDirectly(updating: Updating): Promise<string> {
+  proxyUnlessRelayed();
+  const { environmentWrite } = await import('./bridge.ts');
+  const { status, text } = await environmentWrite(null, updating);
+  if (status !== 200) throw new Error(refused(UPDATE_PATH, status, text, false));
+  return text;
+}
+
+async function changed(name: 'update' | 'room_update', args: Record<string, unknown>): Promise<string> {
+  const updating = { message: rpc('tools/call', { name, arguments: args }), cwd: process.cwd() };
+  const through = socketPath ?? ((await keptCopyNamed(updating)) ? ownerSocket() : undefined);
+  const answer = JSON.parse(through === undefined ? await sentDirectly(updating) : await bridged(UPDATE_PATH, updating, through)) as {
     result?: ToolResult;
     error?: { message: string };
   };
@@ -493,7 +542,7 @@ const KIT_VERBS = new Map<string, KitVerb>([
   ],
 ]);
 
-const LOCAL: ReadonlySet<string> = new Set([...KIT_VERBS.keys(), 'upload', 'download', 'help']);
+const LOCAL: ReadonlySet<string> = new Set([...KIT_VERBS.keys(), 'write', 'upload', 'download', 'help']);
 
 async function kitVerb(name: string, verb: KitVerb, args: string[]): Promise<undefined> {
   if (verb.connection && socketPath !== undefined && !args.includes('--help')) throw new Error(`house ${name} ${INSIDE}`);
@@ -515,6 +564,7 @@ function run(argv: string[]): Promise<string | undefined> {
   if (verb !== undefined) return kitVerb(argv[named]!, verb, rest);
   if (argv[named] === 'help' && argv[named + 1] === 'agent' && argv[named + 2] === 'run' && argv.length === 3) return agentRunVerb(['--help']);
   if (argv[named] === 'agent' && argv[named + 1] === 'run') return agentRunVerb(argv.filter((_arg, index) => index !== named && index !== named + 1));
+  if (argv[named] === 'write') return writeVerb(rest);
   if (argv[named] === 'upload') return uploadVerb(rest);
   if (argv[named] === 'download') return download(rest);
   return house(argv);

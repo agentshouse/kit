@@ -279,7 +279,7 @@ it("resumes each Run recorded before this release in the folder its record holds
   expect(await held(notes.repository)).toEqual(MADE);
 });
 
-it("writes each document a house update changed and each attachment write of a file the copy holds, as House accepted it, into the file of the copy the Session works in, or else of the copy holding the working directory, advancing its manifest entry, and keeps the bytes of a file changed since its entry, saying its local integration is pending", async () => {
+it("writes each document a house update changed and each attachment write of a file the copy holds, as House accepted it, into the file of the copy the Session works in, or else of the Room's folder, wherever the command runs, advancing its manifest entry, and keeps the bytes of a file changed since its entry, saying its local integration is pending", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}], { node: HELD_SAVES });
   notes.upload('table.csv', Buffer.from('a,b\n'));
   await rooms.download([notes], '--with-attachments');
@@ -329,7 +329,7 @@ it("writes each document a house update changed and each attachment write of a f
   expect((await manifestOf(notes)).files['plan.md']).toEqual(plan);
   expect(outside).toMatchObject({ status: 0, stderr: '' });
   expect(notes.files.get('a.md')!.content).toBe('one, outside\n');
-  expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('one\n');
+  expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('one, outside\n');
 });
 
 it("says House accepted a house update whose write into a Run's copy failed and that its local integration is pending, keeping the entries of what it wrote, so a house download there brings House's text", async () => {

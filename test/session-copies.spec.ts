@@ -11,7 +11,7 @@ import { catalogue } from './catalogue.ts';
 import { settle, until, type Received } from './double.ts';
 import { clocked, hostKit, lastCall, type Hosted, type Hosting, type McpCall } from './environment.ts';
 import { accountOf, runKit } from './kit.ts';
-import { house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { house, houseThrough, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const PROTECTED = 'protected_path: rooms/notebook/capture/x.md is not writable';
 const MARKDOWN = 'it is Markdown, which holds text only: UTF-8 without NUL, at most 1000000 bytes';
@@ -384,6 +384,7 @@ it("points into the copy every word of a Bash command that names the Room's fold
     `sed -i 's#${room}/plan.md#shed#' /tmp/note.md`,
     `grep -c x <<< ${room}/plan.md`,
     `echo done # ${room}/plan.md`,
+    'cd ~/house && house write rooms/notebook/plan.md /tmp/plan.md',
     `echo ${room}s/plan.md ${account}/house/rooms/none/plan.md`,
     'ls /tmp',
   ]) {
@@ -1103,7 +1104,8 @@ it("reads back a Kit home and a workspace as the Kit before Session wrote them, 
 
   expect(await read()).toEqual(earlier);
   expect(await untouched()).toEqual(before);
-  expect(await named()).toEqual(['cli-sessions', 'conversations', 'places', 'sessions', ...Object.keys(earlier)].sort());
+  const kept = ['cli-sessions', 'conversations', 'places', 'sessions', ...Object.keys(earlier)].sort();
+  expect(await named()).toEqual(kept);
 
   hosted.call({ kind: 'message', session_id: 'agent-session-1', agent_id: 'agent-1', harness_session_id: 'session-stored', text: '@say ok', first: false });
   const resumed = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/resume'));
@@ -1125,7 +1127,8 @@ it("reads back a Kit home and a workspace as the Kit before Session wrote them, 
   expect(rewritten).toEqual({ ...sessionRecord, rooms: { [design.ref]: { path: beside, written: expect.any(Number), told: { copy: true } } } });
   expect(await readdir(join(hosted.workspace, 'conversations', 'notebook'))).toEqual(['Gone']);
   expect((await readdir(join(hosted.workspace, 'copies'))).sort()).toEqual(['Plan']);
-  expect(await named()).toEqual(['cli-sessions', 'conversations', 'places', 'sessions', ...Object.keys(earlier)].sort());
+  await until(async () => (await named()).length === kept.length);
+  expect(await named()).toEqual(kept);
 });
 
 it("asks House for a session's name in the harness names of the Kit wire it pins, House refusing a take in the earlier wire's names", async () => {
@@ -1238,6 +1241,39 @@ it("tells the session at its next call each file a save of one of its copies lef
   await refusedIn(hosted, 'rooms/notebook/capture/x.md', MARKDOWN);
   expect(await hooked(stage, 'Bash', { command: 'ls /' })).toEqual({ hookEventName: 'PreToolUse', additionalContext: notSaved([join(copy, 'capture', 'x.md'), MARKDOWN]) });
   expect(await hooked(stage, 'Bash', { command: 'ls /' })).toBeNull();
+});
+
+it("writes a house update over two Rooms into the copies of both the session works in, a person's own session's where the command runs in one of them and a House-started session's wherever it runs, leaving the Rooms' folders to the stream", async () => {
+  const stage = await staged();
+  const { hosted, rooms, notes, design } = stage;
+  for (const room of [notes, design]) await hooked(stage, 'Read', { file_path: join(room.repository, room === notes ? 'plan.md' : 'brief.md') });
+  const { bridge, copy, event } = await opened(stage, notes, 'Plan');
+  await hooked(stage, 'Read', { file_path: join(design.repository, 'brief.md') }, { ...event, session: randomUUID() });
+  const update = (said: string) =>
+    JSON.stringify({
+      changes: [
+        { op: 'write', path: 'rooms/notebook/plan.md', content: `plan, ${said}\n` },
+        { op: 'write', path: 'rooms/design/brief.md', content: `brief, ${said}\n` },
+      ],
+    });
+  const texts = (plan: string, brief: string) => Promise.all([readFile(join(plan, 'plan.md'), 'utf8'), readFile(join(brief, 'brief.md'), 'utf8')]);
+  const bases = (call: number) => ((rooms.edits()[call]!.body as McpCall).params.arguments!.changes as { base?: string }[]).map((change) => change.base);
+  const before = [notes.revision('plan.md'), design.revision('brief.md')];
+
+  expect(await house(hosted, copyOf(stage, design), 'update', update('by a person'))).toMatchObject({ status: 0, stderr: '' });
+
+  expect(bases(0)).toEqual(before);
+  expect(await texts(copyOf(stage, notes), copyOf(stage, design))).toEqual(['plan, by a person\n', 'brief, by a person\n']);
+  expect(await texts(notes.repository, design.repository)).toEqual(['Plant beans\n', 'Brief\n']);
+
+  const beside = join(hosted.workspace, 'copies', 'Plan', 'design');
+  for (const folder of [copy, beside]) await houseThrough(hosted, bridge, folder, 'download');
+  const between = [notes.revision('plan.md'), design.revision('brief.md')];
+  expect(await houseThrough(hosted, bridge, hosted.workingDirectory, 'update', update('in a Session'))).toMatchObject({ status: 0, stderr: '' });
+
+  expect(bases(1)).toEqual(between);
+  expect(await texts(copy, beside)).toEqual(['plan, in a Session\n', 'brief, in a Session\n']);
+  expect(await texts(notes.repository, design.repository)).toEqual(['Plant beans\n', 'Brief\n']);
 });
 
 it("sends a House-started session's call into its own Room's folder to its Session's copy and into another Room's folder, or a relative link to one from its copy, to a session copy beside that copy, kept in the session's record and saved under the Session's label", async () => {
