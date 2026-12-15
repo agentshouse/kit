@@ -111,7 +111,7 @@ it('attaches a fresh operation id to every Tool call, a read included, and never
   await opened(hosted);
   const record = '{"room_ref":"r_room","source_ref":"s_source","body":"hello"}';
 
-  const changes = '{"changes":[{"op":"mkdir","path":"rooms","name":"Notes"}]}';
+  const changes = '{"changes":[{"op":"mkdir","path":"rooms/notes/drafts"}]}';
 
   directed(
     hosted,
