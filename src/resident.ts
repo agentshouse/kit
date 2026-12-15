@@ -33,6 +33,8 @@ import { takeUnservedRelease } from './wire.ts';
 import { codexLauncher } from './work.ts';
 import { WAIT_PATH } from './agent-run.ts';
 
+const RESIDENT_TITLE = 'house-resident';
+
 function report(error: unknown): void {
   process.stderr.write(`kit: ${error instanceof Error ? error.message : String(error)}\n`);
 }
@@ -118,6 +120,7 @@ async function started(): Promise<void> {
 }
 
 export async function resident(): Promise<void> {
+  process.title = RESIDENT_TITLE;
   await moveEarlier();
   await mkdir(kitHome(), { recursive: true, mode: 0o700 });
   const lock = await holdOwner();

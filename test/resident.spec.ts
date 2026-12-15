@@ -65,6 +65,17 @@ it('holds the Kit connection with its credential and opens a new connection afte
   await until(() => house.connections[3]);
 });
 
+it.runIf(process.platform === 'linux')('names its process house-resident, so a low-memory daemon can tell it from every other Node.js process', async () => {
+  const house = await startHouse();
+  const home = await temporaryHome();
+  await enrol(house, home, 'ahk_held');
+  const kit = runKit(['resident'], { HOME: accountOf(home) });
+
+  await until(() => house.connections[0]);
+
+  expect(await readFile(`/proc/${kit.pid}/comm`, 'utf8')).toBe('house-resident\n');
+});
+
 it('drops a silent Kit connection after two House beats and reconnects it', async () => {
   const house = await startHouse();
   const home = await temporaryHome();

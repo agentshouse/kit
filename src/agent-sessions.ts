@@ -1234,7 +1234,7 @@ export class AgentSessions {
   }
 
   private end(agentSession: AgentSession, turn: Turn, failed: Failed | null, notice: string | null = null): void {
-    if (turn.ended) return;
+    if (turn.ended || this.stopping) return;
     if (failed !== null) logged(new Error(`Session ${agentSession.id} turn ${turn.id} failed: ${failed.cause}`));
     if (agentSession.turn === turn) agentSession.reader?.closeTurn();
     if (notice !== null) turn.content.add({ type: 'notice', kind: 'error', text: notice });

@@ -611,6 +611,22 @@ it.each([
   ]);
 });
 
+it.each(['SIGTERM', 'SIGINT'] as const)(
+  'reports no end of a turn its own stop by %s ended while House has not answered its close, so House resumes that turn at the restart it records',
+  async (signal) => {
+    const hosted = await hostKit();
+    hosted.call({ kind: 'message', text: '@wait', first: true });
+    await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+    hosted.connection.transport.pause();
+
+    process.kill(hosted.kit.pid, signal);
+
+    expect(await hosted.kit.exited).toBe(null);
+    expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toEqual([]);
+    expect(hosted.kit.stderr()).not.toContain('failed: the harness exited');
+  },
+);
+
 it('starts no harness once it stops while House has not answered its close, neither for the message that waited behind the turn it killed, which stays with House for the next Kit process, nor for a Session whose start was under way', async () => {
   const hosted = await hostKit();
   hosted.call({ kind: 'message', text: '@wait', first: true });
@@ -627,10 +643,12 @@ it('starts no harness once it stops while House has not answered its close, neit
   });
   hosted.call({ kind: 'open', session_id: 'agent-session-2', agent_id: 'agent-2' });
   await until(() => listing() > listed);
+  const [killed] = await hosted.adapterLog();
   hosted.connection.transport.pause();
 
   process.kill(hosted.kit.pid, 'SIGTERM');
-  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+  await until(() => !alive(killed!.pid as number));
+  await settle();
   answer();
 
   expect(await hosted.kit.exited).toBe(null);
