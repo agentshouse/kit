@@ -350,6 +350,8 @@ abstract class Reader {
   }
 
   private info(update: Fields): Event[] {
+    const failure = sessionFailure(update);
+    if (failure !== undefined) return failure.severity === 'warning' ? [{ kind: 'notice', notice: 'retry', text: failure.title }] : [];
     const suggestion = update._meta?.promptSuggestions?.suggestions?.[0]?.text;
     return typeof suggestion === 'string' ? [{ kind: 'state', state: { suggestion } }] : [];
   }
@@ -517,9 +519,6 @@ class ClaudeReader extends Reader {
       const stop = this.stop;
       this.stop = null;
       return [...super.update(update, parent), { kind: 'ended', stop }];
-    }
-    if (update.sessionUpdate === 'session_info_update' && update._meta?.jetbrains?.air?.sessionFailure !== undefined) {
-      return [{ kind: 'notice', notice: 'retry', text: update._meta.jetbrains.air.sessionFailure.title }];
     }
     return super.update(update, parent);
   }
@@ -705,7 +704,6 @@ class CodexReader extends Reader {
         const codex = update._meta?.codex as Fields | undefined;
         if (codex?.threadStatus?.type === 'active') return [{ kind: 'started' }];
         if (codex?.threadStatus?.type === 'idle') return [{ kind: 'ended', stop: null }];
-        if (codex?.error !== undefined) return [{ kind: 'notice', notice: 'retry', text: codex.error.message ?? '' }];
         return super.update(update, parent);
       }
       case 'subagent_spawned': {
@@ -901,8 +899,12 @@ export interface AnsweredFailure {
   limit: boolean;
 }
 
+function sessionFailure(carrier: Fields): Fields | undefined {
+  return carrier._meta?.jetbrains?.air?.sessionFailure;
+}
+
 export function answeredFailure(answer: Fields): AnsweredFailure | null {
-  const failure = answer._meta?.jetbrains?.air?.sessionFailure;
+  const failure = sessionFailure(answer);
   return typeof failure?.title === 'string' ? { title: failure.title, limit: failure.category === 'limit' } : null;
 }
 

@@ -312,6 +312,19 @@ async function turnEnded(client: AgentContext, sessionId: string) {
   }
 }
 
+const FAILURE_CATEGORIES: Record<string, string> = { overloaded: 'service', quota_exhausted: 'limit' };
+let failuresAsked = false;
+
+async function failed(client: AgentContext, sessionId: string, failure: string, title: string): Promise<PromptResponse | undefined> {
+  if (failuresAsked || kind !== 'codex-acp') {
+    const sessionFailure = { id: `${sessionId}:error`, revision: 1, category: FAILURE_CATEGORIES[failure]!, severity: 'error', title, actions: [] };
+    return { stopReason: 'end_turn', _meta: { jetbrains: { air: { version: 1, sessionFailure } } } };
+  }
+  await say(client, sessionId, `${title}\n\n`);
+  if (failure === 'quota_exhausted') throw new RequestError(-32603, 'Internal error', { message: title, codexErrorInfo: 'usageLimitExceeded' });
+  return undefined;
+}
+
 async function directive(
   client: AgentContext,
   sessionId: string,
@@ -338,8 +351,8 @@ async function directive(
   if (name === 'fail') throw new RequestError(-32603, argument);
   if (name === 'signedout') throw RequestError.authRequired();
   if (name === 'sessionfailure') {
-    const sessionFailure = { id: `${sessionId}:error`, revision: 1, category: 'limit', severity: 'error', title: argument, actions: [] };
-    return { stopReason: 'end_turn', _meta: { jetbrains: { air: { version: 1, sessionFailure } } } };
+    const [failure, ...title] = rest;
+    return failed(client, sessionId, failure!, title.join(' '));
   }
   if (name === 'refusal') return { stopReason: 'refusal' };
   if (name === 'spent') Object.assign(spent, JSON.parse(argument));
@@ -612,6 +625,7 @@ const app = agent({ name: 'adapter-double' })
   .onRequest('initialize', ({ params }) => {
     log({ method: 'initialize', params, env: process.env, argv: process.argv, harness });
     forms = params.clientCapabilities?.elicitation?.form !== undefined;
+    failuresAsked = ((params.clientCapabilities?._meta?.jetbrains as { air?: { capabilities?: string[] } } | undefined)?.air?.capabilities ?? []).includes('sessionFailure');
     if (existsSync(join(home, 'refuse-initialize'))) throw new RequestError(-32603, 'the harness did not initialize');
     return {
       protocolVersion: params.protocolVersion,

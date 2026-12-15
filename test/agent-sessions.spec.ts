@@ -14,6 +14,7 @@ import { emit, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, u
 import { accountOf, alive, placeHostKey, runKit, temporaryHome } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
+const UNASKED_FAILURES = fileURLToPath(new URL('./unasked-failures.ts', import.meta.url));
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -127,7 +128,7 @@ it("opens a Run's Claude Code session in bypass permissions with `house` allowed
 });
 
 it.each([
-  ['codex-acp', ['asyncTasks', 'nativeSubagentSessions']],
+  ['codex-acp', ['asyncTasks', 'nativeSubagentSessions', 'sessionFailure']],
   ['claude-agent-acp', ['asyncTasks', 'sessionFailure']],
   ['grok-build', ['asyncTasks']],
 ])('starts %s as a JetBrains AIR client that runs none of its commands and asks for no terminal output', async (kind, air) => {
@@ -1499,7 +1500,7 @@ it('ends a Claude Code turn whose sub-agent runs on at the result of a cycle the
 
 it.each([
   ['the answer that follows its result when no sub-agent runs on', claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn' }), '@say late', { text: 'late' }],
-  ['the failure the adapter answers when its result failed', claudeResult({ subtype: 'error_during_execution', is_error: true, stop_reason: null }), '@sessionfailure Usage limit reached', { failed: 'limit' }],
+  ['the failure the adapter answers when its result failed', claudeResult({ subtype: 'error_during_execution', is_error: true, stop_reason: null }), '@sessionfailure quota_exhausted Usage limit reached', { failed: 'limit' }],
 ])('ends a Claude Code turn at %s', async (_how, result, after, expected) => {
   const hosted = await opened('claude-agent-acp');
 
@@ -1773,7 +1774,7 @@ it("ends a turn failed as a limit when Claude answers its prompt with an exhaust
   const hosted = await opened('claude-agent-acp');
   const limit = "You've hit your weekly limit · resets 11am (UTC)";
 
-  hosted.call({ kind: 'message', text: `@sessionfailure ${limit}`, first: true });
+  hosted.call({ kind: 'message', text: `@sessionfailure quota_exhausted ${limit}`, first: true });
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(saved(ended)).toEqual({ parts: [{ type: 'notice', kind: 'error', text: limit }], failed: 'limit' });
@@ -1781,6 +1782,32 @@ it("ends a turn failed as a limit when Claude answers its prompt with an exhaust
   expect(await ends(hosted, 2)).toEqual([{ failed: 'limit' }, { text: 'back' }]);
   const log = await hosted.adapterLog();
   expect(new Set(log.filter((entry) => entry.method === 'session/prompt').map((entry) => entry.pid)).size).toBe(1);
+});
+
+async function codexFailing(asks: boolean, failure: string): Promise<Received> {
+  const hosted = await hostKit([{ kind: 'codex-acp' }], asks ? {} : { node: ['--import', UNASKED_FAILURES] });
+  hosted.call({ kind: 'open' });
+  await hosted.result(lastCall());
+  hosted.call({ kind: 'message', text: `@sessionfailure ${failure}`, first: true });
+  return until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+}
+
+it("ends a Codex turn failed as an error when its harness fails with an overload, the failure's title its error notice and none of it the Agent's text, where a Kit that does not ask ends it with no failure and the error as its text", async () => {
+  const overload = 'Our servers are currently overloaded. Please try again later.';
+
+  const [asked, unasked] = await Promise.all([codexFailing(true, `overloaded ${overload}`), codexFailing(false, `overloaded ${overload}`)]);
+
+  expect(saved(asked)).toEqual({ parts: [{ type: 'notice', kind: 'error', text: overload }], failed: 'error' });
+  expect(saved(unasked)).toEqual({ parts: [textPart(`${overload}\n\n`)] });
+});
+
+it('ends a Codex turn at a usage limit failed as a limit, where a Kit that does not ask ends it as an error', async () => {
+  const limit = "You've hit your usage limit. Try again at 11:00 AM.";
+
+  const [asked, unasked] = await Promise.all([codexFailing(true, `quota_exhausted ${limit}`), codexFailing(false, `quota_exhausted ${limit}`)]);
+
+  expect(saved(asked)).toEqual({ parts: [{ type: 'notice', kind: 'error', text: limit }], failed: 'limit' });
+  expect(outcome(unasked.body)).toEqual({ failed: 'error' });
 });
 
 it.each(KINDS)('ends a turn failed when %s refuses its prompt, with the explanation it gave or none', async (kind) => {

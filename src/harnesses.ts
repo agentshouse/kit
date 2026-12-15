@@ -157,7 +157,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { command: ['login', 'status'] },
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: CODEX_KEY,
-    air: ['asyncTasks', 'nativeSubagentSessions'],
+    air: ['asyncTasks', 'nativeSubagentSessions', 'sessionFailure'],
   },
   'claude-agent-acp': {
     name: 'Claude Code',

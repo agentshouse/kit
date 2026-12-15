@@ -610,15 +610,24 @@ it('marks a recorded Claude Code retry and the model switch it made itself', asy
   expect(switched.turns[0]!.content.parts).toEqual([{ type: 'notice', kind: 'model', text: 'sonnet' }, text(/Sonnet/)]);
 });
 
-it("keeps a recorded Codex retry and each of its notices with its severity, its reroute and its warning included", async () => {
-  const { turns } = await replayed('codex-markers');
+it.each([
+  ['codex-retry', ['Reconnecting... 1/5', 'Reconnecting... 2/5'], 'ok'],
+  ['claude-retry', ['Retrying Claude, attempt 1 of 10.'], 'done'],
+])('adds one retry notice to the running turn for each retry warning recorded in %s with the failures extension asked', async (fixture, warnings, answer) => {
+  const { turns } = await replayed(fixture);
 
-  expect(turns[0]!.content.parts).toEqual([
-    { type: 'notice', kind: 'retry', text: 'Reconnecting... 1/5' },
-    { type: 'notice', kind: 'info', text: 'Model rerouted\nSwitched from gpt-5.6-sol to gpt-5.5-mini (highRiskCyberActivity).' },
-    { type: 'notice', kind: 'warning', text: expect.stringMatching(/^Your account was flagged for potentially high-risk cyber activity/) },
-    text('ok'),
-  ]);
+  const parts = turns[0]!.content.parts;
+  expect(parts.filter((part) => part.type === 'notice')).toEqual(warnings.map((title) => ({ type: 'notice', kind: 'retry', text: title })));
+  expect(parts.at(-1)).toEqual(text(answer));
+});
+
+it.each(['codex-retry', 'claude-retry'])('adds no retry notice for a failure reported in the form of a retry warning of %s but marked as an error', async (fixture) => {
+  const warning = linesOf(fixture).find((line) => line.params?.update?._meta?.jetbrains?.air?.sessionFailure !== undefined)!;
+  const failure = renamed(warning, [['"severity":"warning"', '"severity":"error"']]);
+
+  const { ended } = await composed(KINDS[fixture.split('-')[0]!]!, async () => [emitted(fixture, [failure]), '@say ok']);
+
+  expect(ended.content.parts).toEqual([text('ok')]);
 });
 
 it("marks Grok Build's model switch, reads the context window of the model it switched to, counts a call left without status at the turn's end as a command that did not fail, and drops other sessions' updates", async () => {
