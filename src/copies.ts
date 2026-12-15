@@ -178,7 +178,6 @@ interface Sent {
   to?: unknown;
   content?: unknown;
   base?: unknown;
-  ref?: unknown;
 }
 
 export const UPDATE_PATH = '/copy/update';
@@ -203,9 +202,7 @@ function roomOf(path: unknown): string[] {
 
 function restoredRoom(message: Message): string | null {
   const { op, room, ref } = message.params.arguments as { op?: unknown; room?: unknown; ref?: unknown };
-  if (message.params.name === 'room_update') return op === 'restore' && ref !== undefined && typeof room === 'string' ? room : null;
-  const brought = updateChanges(message).find((change) => change.op === 'restore' && change.ref !== undefined);
-  return brought === undefined ? null : (roomOf(brought.path)[0] ?? null);
+  return message.params.name === 'room_update' && op === 'restore' && ref !== undefined && typeof room === 'string' ? room : null;
 }
 
 export async function keptCopyNamed({ message, cwd }: Updating): Promise<boolean> {

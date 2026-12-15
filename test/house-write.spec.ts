@@ -306,7 +306,7 @@ it("fills in no revision in a Room held at the Read level, prints House's refusa
   expect(await text(notes.repository, 'plan.md')).toBe('one\ntwo\nthree\n');
 });
 
-it("holds a document in the Room's folder when the update or the room_update whose restore brings it back returns", async () => {
+it("holds a document in the Room's folder when the room_update whose restore brings it back returns", async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;
   const { bridge, copy } = await sessionIn(stage, notes);
@@ -314,7 +314,7 @@ it("holds a document in the Room's folder when the update or the room_update who
   await rooms.download([notes]);
   expect(await readdir(notes.repository)).not.toContain('old.md');
 
-  expect(await house(hosted, '/', 'update', updating([{ op: 'restore', path: 'rooms/notebook', ref: old }]))).toMatchObject({ status: 0, stderr: '' });
+  expect(await house(hosted, '/', 'room_update', JSON.stringify({ op: 'restore', room: 'notebook', ref: old }))).toMatchObject({ status: 0, stderr: '' });
   expect(await text(notes.repository, 'old.md')).toBe('old\n');
   expect(await house(hosted, '/', 'room_update', JSON.stringify({ op: 'restore', room: 'notebook', ref: plan }))).toMatchObject({ status: 0, stderr: '' });
   expect(await text(notes.repository, 'plan.md')).toBe('one\ntwo\nthree\n');

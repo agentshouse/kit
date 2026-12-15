@@ -1013,7 +1013,6 @@ export function serveRooms(hosted: Hosted): Rooms {
     const changes = (
       upload === undefined ? args.changes : (JSON.parse(staged.get(upload.url)!.toString('utf8')) as { changes: unknown }).changes
     ) as EditChange[];
-    if (changes[0]!.op === 'restore') return restored(roomOf(changes[0]!.path), String(changes[0]!.ref));
     const operation = meta['agents.house/agent-operation']!;
     const outcome = edited(changes, operation);
     if ('stopped' in outcome) throw toolStopped(outcome.stopped);
