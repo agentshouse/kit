@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 import { KIT_RELEASE } from './harnesses.ts';
 import { fetched } from './files.ts';
 import { frontmatter } from './frontmatter.ts';
-import { kitHome, readConfiguration, readEnrolment, readHome, writeHome } from './home.ts';
+import { kitHome, readConfiguration, readEnrolment, readHome, SKILLS_RECORD, writeHome } from './home.ts';
 import { answerDocument, environmentTool } from './mcp.ts';
 
 interface Installed {
@@ -89,7 +89,6 @@ export interface RoomSkillsReading {
   sources(names: Iterable<string>): Promise<SkillSources>;
 }
 
-const RECORD = 'skill-set.json';
 const ENTRY = 'SKILL.md';
 const ORIGIN = '<origin>';
 const CUT = 'cut';
@@ -365,7 +364,7 @@ async function install(origin: string, skills: readonly Skill[], digest: string)
     }
   }
   const names = placed.map((skill) => skill.name);
-  await writeHome(RECORD, { names } satisfies Installed);
+  await writeHome(SKILLS_RECORD, { names } satisfies Installed);
   await mkdir(skillsDirectory(), { recursive: true });
   await mkdir(claudeDirectory(), { recursive: true });
   const shared = await realpath(skillsDirectory());
@@ -374,7 +373,7 @@ async function install(origin: string, skills: readonly Skill[], digest: string)
     await place(join(skillsDirectory(), name));
     if (claude !== shared) await symlink(relative(claude, join(shared, name)), join(claudeDirectory(), name));
   }
-  await writeHome(RECORD, { version: KIT_RELEASE, origin, digest, names } satisfies Installed);
+  await writeHome(SKILLS_RECORD, { version: KIT_RELEASE, origin, digest, names } satisfies Installed);
 }
 
 async function replaced(): Promise<void> {
@@ -382,14 +381,14 @@ async function replaced(): Promise<void> {
   if (enrolment === null) return;
   const skills = await wanted((await readConfiguration()).skills, enrolment.house);
   const digest = digestOf(enrolment.house, skills);
-  const installed = await readHome<Installed>(RECORD);
+  const installed = await readHome<Installed>(SKILLS_RECORD);
   if (installed?.version === KIT_RELEASE && installed.digest === digest) return;
   for (const name of installed?.names ?? []) {
     await rm(join(claudeDirectory(), name), { recursive: true, force: true });
     await rm(join(skillsDirectory(), name), { recursive: true, force: true });
   }
   if (skills.length > 0) await install(enrolment.house, skills, digest);
-  else await rm(join(kitHome(), RECORD), { force: true });
+  else await rm(join(kitHome(), SKILLS_RECORD), { force: true });
 }
 
 async function reported(): Promise<void> {

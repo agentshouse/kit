@@ -79,7 +79,8 @@ export async function connect(argv: string[]): Promise<void> {
   const workspace = held.workspace ?? (await houseRoot());
   if (workspace === null) throw new Error(HOUSE_NOT_KITS);
   const stored = await readEnrolment();
-  const other = stored === null && (await readDisconnected()) === null ? otherAccountKit() : null;
+  const first = stored === null && (await readDisconnected()) === null;
+  const other = first ? otherAccountKit() : null;
   if (other !== null) throw new Error(`this computer's Kit runs as ${other}; run this command as ${other} to update it`);
   const house = values.house ?? stored?.house ?? DEFAULT_HOUSE;
   if (stored !== null && stored.house !== house) {
@@ -95,8 +96,8 @@ export async function connect(argv: string[]): Promise<void> {
   const install = process.env.HOUSE_KIT_INSTALL_COMMAND;
   if (install !== undefined && install !== '') await writeFile(join(kitHome(), 'install-command'), `${install}\n`, { mode: 0o600 });
   const settings = await storedConfiguration();
-  if (settings.skills === undefined || settings.workspace === undefined) {
-    await writeConfiguration({ skills: 'all', workspace, ...settings });
+  if (settings.workspace === undefined || (first && settings.skills === undefined)) {
+    await writeConfiguration({ ...(first ? { skills: [] } : {}), workspace, ...settings });
   }
   await placeConnection(house);
   const { environment } = (await readEnrolment())!;

@@ -2,19 +2,27 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
-import { serveCatalogue } from './catalogue.ts';
-import { startHouse, type House } from './double.ts';
+import { catalogue, serveCatalogue } from './catalogue.ts';
+import { startHouse, until, type House } from './double.ts';
+import { hostKit } from './environment.ts';
 import { accountOf, runKit, temporaryHome } from './kit.ts';
 import { REDEEMED, redeems, serveLogin } from './login.ts';
 import { DARWIN, ROOTED, supervision, type Supervision } from './supervision.ts';
 
+const SKILLS = listSkills().map(({ name }) => name);
+const [FIRST] = SKILLS as [string];
+
 async function servingHouse(): Promise<House> {
   const house = await startHouse();
-  serveCatalogue(
-    house,
-    listSkills().map(({ name }) => name),
-  );
+  serveCatalogue(house, SKILLS);
   return house;
+}
+
+function installed(home: string): Promise<string[]> {
+  return readdir(join(accountOf(home), '.agents', 'skills')).then(
+    (names) => names.sort(),
+    () => [],
+  );
 }
 
 function accepts(house: House, credential: string): void {
@@ -39,7 +47,7 @@ function managed(tools: Supervision): string[] {
   return tools.calls('systemctl').filter((call) => !/is-(active|enabled)|show-environment/.test(call));
 }
 
-it('connects a fresh Linux account with a login code, writes the absent settings, skills at all, installs them and runs Kit under one lingering user unit', async () => {
+it('connects a fresh Linux account with a login code, writes the absent settings, skills a list with no name, installs no skill and runs Kit under one lingering user unit', async () => {
   const house = await servingHouse();
   const home = await temporaryHome();
   const tools = await supervision();
@@ -51,8 +59,9 @@ it('connects a fresh Linux account with a login code, writes the absent settings
   expect(ran).toMatchObject({ status: 0, stderr: '' });
   expect(ran.stdout.split('\n').at(-2)).toBe('Kit connected for Environment environment-one.');
   expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({ house: house.origin, environment: 'environment-one', credential: 'ahk_code_credential' });
-  expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toEqual({ skills: 'all', workspace: join(accountOf(home), 'house') });
-  expect(JSON.parse(await readFile(join(home, 'skill-set.json'), 'utf8'))).toMatchObject({ origin: house.origin });
+  expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toEqual({ skills: [], workspace: join(accountOf(home), 'house') });
+  await expect(readFile(join(home, 'skill-set.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await installed(home)).toEqual([]);
   expect((await unit(home)).split('\n')).toEqual([
     '[Unit]',
     'Description=Kit',
@@ -71,6 +80,52 @@ it('connects a fresh Linux account with a login code, writes the absent settings
   expect(tools.calls('loginctl')).toEqual([`enable-linger ${process.getuid!()}`]);
   expect(managed(tools)).toEqual(['--user daemon-reload', '--user --quiet enable house-kit.service', '--user start house-kit.service']);
   expect(tools.calls('sudo')).toEqual([]);
+});
+
+it('reports the list with no name a first connect wrote as its skills setting once it runs', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  redeems(house);
+  expect((await connect(home, tools, ['--house', house.origin, '--code', 'ahk_code_one'])).status).toBe(0);
+
+  const hosted = await hostKit([], { home, tools: { guide: catalogue(SKILLS) } });
+
+  expect(await until(() => hosted.reports[0])).toMatchObject({ settings: { skills: [], workspace: join(accountOf(home), 'house') } });
+  expect(await installed(home)).toEqual([]);
+});
+
+it.each([
+  ['all', 'all', SKILLS],
+  ['a list', [FIRST], [FIRST]],
+  ["an earlier Kit's on", true, SKILLS],
+  ["an earlier Kit's off", false, []],
+])('keeps the skills setting a Kit home holds, %s, and the skills it installed, through a connect, a rerun of the install and an update', async (_, skills, names) => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  const held = JSON.stringify({ skills, workspace: join(accountOf(home), 'house') });
+  await writeFile(join(home, 'kit.json'), held);
+  redeems(house);
+
+  expect((await connect(home, tools, ['--house', house.origin, '--code', 'ahk_code_one'])).status).toBe(0);
+  expect(await readFile(join(home, 'kit.json'), 'utf8')).toBe(held);
+  expect(await installed(home)).toEqual(names);
+  const record = await readFile(join(home, 'skill-set.json'), 'utf8').catch(() => null);
+
+  accepts(house, 'ahk_code_credential');
+  expect((await connect(home, tools, ['--house', house.origin])).status).toBe(0);
+  expect(await readFile(join(home, 'kit.json'), 'utf8')).toBe(held);
+  expect(await installed(home)).toEqual(names);
+  expect(await readFile(join(home, 'skill-set.json'), 'utf8').catch(() => null)).toBe(record);
+
+  const updated = await hostKit([], { home, tools: { guide: catalogue(SKILLS) } });
+  await until(() => updated.reports[0]);
+  await until(async () => names.length === 0 || (JSON.parse(await readFile(join(home, 'skill-set.json'), 'utf8').catch(() => '{}')) as { origin?: string }).origin === updated.house.origin);
+  expect(await readFile(join(home, 'kit.json'), 'utf8')).toBe(held);
+  expect(await installed(home)).toEqual(names);
 });
 
 it('keeps the credential House accepts on a rerun, leaves its login code unused and changes nothing of a running Kit', async () => {

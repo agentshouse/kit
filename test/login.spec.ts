@@ -183,6 +183,7 @@ it('logs in through the relay HOUSE_KIT_RELAY names and records none, so its res
   const home = await temporaryHome();
   relay.route('POST', `${prefix}/kit/token`, () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
   serveCatalogue(relay, SKILLS, undefined, `${prefix}/`);
+  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
 
   const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], {
     HOME: accountOf(home),
@@ -519,6 +520,7 @@ it("asks for no own agent's credential, makes none, and never reads or sends one
   const house = await startHouse();
   const home = await temporaryHome();
   await writeFile(join(home, 'own-agent.json'), JSON.stringify({ house: house.origin, user: 'user-one', credential: 'ahp_held' }));
+  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
   serveLogin(house, 'environment-one', 'ahk_first');
   serveCatalogue(house, SKILLS);
 

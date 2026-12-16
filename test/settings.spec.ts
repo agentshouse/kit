@@ -147,7 +147,7 @@ it('refuses to move the workspace of a Kit that still runs where an earlier inst
     stdout: '',
     stderr: `house: Kit runs where an earlier install placed it; its workspace changes once Kit moves into ${join(account, '.agents', 'house')}\n`,
   });
-  expect(await settings()).toEqual({ status: 0, stdout: `skills all\nworkspace ${workspace}\n`, stderr: '' });
+  expect(await settings()).toEqual({ status: 0, stdout: `skills\nworkspace ${workspace}\n`, stderr: '' });
   expect(await readFile(join(workspace, 'agents', 'agent-1', 'notes.md'), 'utf8')).toBe('kept\n');
   await absent(join(account, 'elsewhere'));
 });

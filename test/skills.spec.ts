@@ -431,6 +431,7 @@ it('keeps an installed skill as the owner edited it while the Kit release and th
   const house = await startHouse();
   served(house);
   const home = await temporaryHome();
+  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
   serveLogin(house, 'environment-one', 'ahk_first');
   await logIn(house, home, planted);
   await writeFile(join(skills(home, FIRST), 'SKILL.md'), "the owner's own skill\n");
@@ -449,6 +450,7 @@ it("fills the Skill pages in again with the other Building's control origin when
   served(first);
   served(second);
   const home = await temporaryHome();
+  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
   serveLogin(first, 'environment-one', 'ahk_first');
   await logIn(first, home, planted);
   serveLogin(second, 'environment-two', 'ahk_second');
@@ -496,6 +498,7 @@ it("replaces what an earlier Kit release installed even when House's catalogue a
   const house = await startHouse();
   served(house);
   const home = await temporaryHome();
+  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
   serveLogin(house, 'environment-one', 'ahk_first');
   await logIn(house, home, planted);
   const first = (await recorded(home))!;
@@ -554,10 +557,11 @@ it('removes every recorded skill and the record, installs nothing and asks House
   expect(catalogueReads(restarted)).toBe(0);
 });
 
-it('places every skill at house login in the home of whoever runs it, with no resident, under the same record', async () => {
+it('places every skill all selects at house login in the home of whoever runs it, with no resident, under the same record', async () => {
   const house = await startHouse();
   served(house);
   const home = await temporaryHome();
+  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
   serveLogin(house, 'environment-one', 'ahk_first');
 
   const { exit } = await logIn(house, home, planted);
@@ -585,6 +589,31 @@ it("places no skill at house login when an earlier Kit's settings declined the S
   await absent(claude(home));
   expect(await recorded(home)).toBeNull();
   expect(house.requests.filter((request) => request.path === '/')).toEqual([]);
+});
+
+it("holds all from a Kit home's first start on this release where it holds no skills setting and records skills an earlier Kit installed, keeping them, and a list with no name where it records none", async () => {
+  const recording = await temporaryHome();
+  const keeping = await host({
+    skills: undefined,
+    home: recording,
+    prepare: async (home) => {
+      await writeFile(join(home, RECORD), JSON.stringify({ version: '0.2.1-c000000000001', origin: 'https://agents.house', names: [FIRST] }));
+      await mkdir(skills(home, FIRST), { recursive: true });
+      await writeFile(join(skills(home, FIRST), 'SKILL.md'), 'the earlier release\n');
+    },
+  });
+  const unrecorded = await temporaryHome();
+  const starting = await host({ skills: undefined, home: unrecorded });
+
+  expect((await placed(recording)).names).toEqual(NAMES);
+  expect(JSON.parse(await readFile(join(recording, 'kit.json'), 'utf8'))).toMatchObject({ skills: 'all' });
+  expect(await readFile(join(skills(recording, FIRST), 'SKILL.md'), 'utf8')).toBe(await readFile(join(SKILL_SET, FIRST, 'SKILL.md'), 'utf8'));
+  expect(await until(() => keeping.reports[0])).toMatchObject({ settings: { skills: 'all' } });
+  expect(await until(() => starting.reports[0])).toMatchObject({ settings: { skills: [] } });
+  await settle();
+  await absent(skills(unrecorded));
+  expect(await recorded(unrecorded)).toBeNull();
+  expect(JSON.parse(await readFile(join(unrecorded, 'kit.json'), 'utf8'))).not.toHaveProperty('skills');
 });
 
 it('opens a Session when an empty list leaves recorded skills it could not remove', async () => {

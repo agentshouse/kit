@@ -54,20 +54,25 @@ it('reconnects the Environment an earlier Kit recorded when it was disconnected'
   expect(started).toMatchObject({ act: 'existing_environment', environment_id: 'environment-one' });
 });
 
-it('places no skill when the configuration an earlier Kit wrote declines the Skill set, and places all when none is written', async () => {
+it('places no skill when the configuration an earlier Kit wrote declines the Skill set or none is written, and keeps all where none is written and an earlier Kit recorded the skills it installed', async () => {
   const house = await startHouse();
   serveCatalogue(house, listSkills().map(({ name }) => name));
   const declined = await temporaryHome();
   await writeFile(join(declined, 'kit.json'), '{"skills":false}\n');
   const unwritten = await temporaryHome();
+  const recorded = await temporaryHome();
+  await writeFile(join(recorded, 'skill-set.json'), `{"version":"0.2.1-c000000000001","origin":"${house.origin}","names":["retired"]}\n`);
 
-  for (const home of [declined, unwritten]) {
+  for (const home of [declined, unwritten, recorded]) {
     serveLogin(house, 'environment-one', 'ahk_first');
     expect((await logIn(house, home)).exit).toBe(0);
   }
 
-  await absent(join(declined, '.agents', 'skills'));
-  expect(JSON.parse(await readFile(join(unwritten, 'skill-set.json'), 'utf8'))).toMatchObject({ version: KIT_RELEASE });
+  await absent(join(accountOf(declined), '.agents', 'skills'));
+  await absent(join(accountOf(unwritten), '.agents', 'skills'));
+  await absent(join(unwritten, 'skill-set.json'));
+  expect(JSON.parse(await readFile(join(recorded, 'kit.json'), 'utf8'))).toEqual({ skills: 'all' });
+  expect(JSON.parse(await readFile(join(recorded, 'skill-set.json'), 'utf8'))).toMatchObject({ version: KIT_RELEASE });
 });
 
 it('calls House outside a Session under the Kit credential an earlier Kit wrote', async () => {

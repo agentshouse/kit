@@ -23,6 +23,7 @@ const ENROLMENT = 'credential.json';
 const DISCONNECTED = 'disconnected.json';
 const CONFIGURATION = 'kit.json';
 const PLANNED_RESTART = 'planned-restart';
+export const SKILLS_RECORD = 'skill-set.json';
 
 const EARLIER_PREFIXES = ['/kit-home/kit', '/opt/house-kit'];
 
@@ -235,17 +236,24 @@ function configuredWorkspace(): string | undefined {
 }
 
 function skillsOf(stored: KitSkills | boolean | undefined): KitSkills {
-  if (stored === false) return [];
-  return stored === undefined || stored === true ? 'all' : stored;
+  if (stored === true) return 'all';
+  return stored === undefined || stored === false ? [] : stored;
+}
+
+async function installedSkillsKept(stored: Stored): Promise<Stored> {
+  if (stored.skills !== undefined || (await readHome(SKILLS_RECORD)) === null) return stored;
+  const kept = { ...stored, skills: 'all' as const };
+  await writeConfiguration(kept);
+  return kept;
 }
 
 export async function readConfiguration(): Promise<Configuration> {
-  const stored = await readHome<Stored>(CONFIGURATION);
-  return { skills: skillsOf(stored?.skills), workspace: stored?.workspace ?? houseFolder() };
+  const stored = await storedConfiguration();
+  return { skills: skillsOf(stored.skills), workspace: stored.workspace ?? houseFolder() };
 }
 
 export async function storedConfiguration(): Promise<Stored> {
-  return (await readHome<Stored>(CONFIGURATION)) ?? {};
+  return installedSkillsKept((await readHome<Stored>(CONFIGURATION)) ?? {});
 }
 
 export function writeConfiguration(configuration: Stored): Promise<void> {
