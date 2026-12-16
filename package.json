@@ -27,7 +27,7 @@
     "@agentshouse/kit-wire": "0.1.0-c3d203391909d",
     "@agentshouse/mdmodel": "0.1.0-c8291013b6b56",
     "@agentshouse/session-content": "0.1.0-c006bfef96033",
-    "@agentshouse/skills": "0.1.0-caa1cd86d87a1",
+    "@agentshouse/skills": "0.1.0-cb1c610478e84",
     "@lydell/node-pty": "1.2.0-beta.15",
     "micromark": "4.0.2",
     "smol-toml": "1.9.1",
