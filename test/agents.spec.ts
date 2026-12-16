@@ -129,7 +129,7 @@ it("reports the release of each harness the login shell finds, its sign-in state
     kit_release: KIT_PACKAGE.version,
     wire: KIT_WIRE,
     agent_base: join(accountOf(home), 'house', 'agents'),
-    settings: { skills: 'all', workspace: join(accountOf(home), 'house') },
+    settings: { skills: [], workspace: join(accountOf(home), 'house') },
     agents: [
       {
         kind: 'codex-acp',
