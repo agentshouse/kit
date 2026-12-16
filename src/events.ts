@@ -897,6 +897,7 @@ export type { Reader };
 export interface AnsweredFailure {
   title: string;
   limit: boolean;
+  again: boolean;
 }
 
 function sessionFailure(carrier: Fields): Fields | undefined {
@@ -905,7 +906,9 @@ function sessionFailure(carrier: Fields): Fields | undefined {
 
 export function answeredFailure(answer: Fields): AnsweredFailure | null {
   const failure = sessionFailure(answer);
-  return typeof failure?.title === 'string' ? { title: failure.title, limit: failure.category === 'limit' } : null;
+  if (typeof failure?.title !== 'string') return null;
+  const limit = failure.category === 'limit';
+  return { title: failure.title, limit, again: !limit && failure.actions.includes('retry') };
 }
 
 export function readerFor(kind: string): Reader {

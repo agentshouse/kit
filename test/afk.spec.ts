@@ -259,10 +259,10 @@ async function planned(afk: boolean): Promise<{ hosted: Hosted; turn: { body: un
   return { hosted, turn: await until(() => ended(hosted)[1]) };
 }
 
-it('refuses an AFK Codex Session’s switch into Plan mode, so /plan fails as a refused setting and nothing reaches Codex', async () => {
+it('refuses an AFK Codex Session’s switch into Plan mode, so nothing reaches Codex and the turn shows the refusal as the error it continues after', async () => {
   const { hosted, turn } = await planned(true);
 
-  expect(outcome(turn.body)).toEqual({ failed: 'error' });
+  expect(outcome(turn.body)).toEqual({ text: 'ok' });
   expect(JSON.stringify(turn.body)).toContain(NO_PLAN);
   expect(turnSettings(await hosted.adapterLog()).filter((settings) => 'collaborationMode' in settings)).toEqual([]);
 });

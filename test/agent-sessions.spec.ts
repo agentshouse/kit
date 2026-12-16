@@ -895,6 +895,10 @@ function partWritten(call: Record<string, unknown>): Part {
   return (call.operation as Extract<Operation, { op: 'start' }>).part;
 }
 
+function failing(hosted: Hosted, failure: string, left: number | null): Promise<void> {
+  return writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left, failure }));
+}
+
 function gated(hosted: Hosted, gate: string): () => Promise<void> {
   return () => writeFile(join(hosted.home, gate), '');
 }
@@ -987,7 +991,7 @@ it.each([
     asked({ sessionUpdate: 'tool_call_update', status: 'completed' }),
     '@subagent Find the failing specs',
     '@say The plan is read.',
-    '@fail The model is overloaded',
+    '@sessionfailure bad_request The request was malformed',
   ];
   hosted.call({ kind: 'message', text: script.join('\n'), first: false });
   await ends(hosted, 1);
@@ -996,7 +1000,7 @@ it.each([
     textPart('Reading the plan'),
     { type: 'counts', commands: 0, edited: 0, other, added: 0, removed: 0, failed: 0 },
     textPart('The plan is read.'),
-    { type: 'notice', kind: 'error', text: expect.stringContaining('The model is overloaded') },
+    { type: 'notice', kind: 'error', text: 'The request was malformed' },
   ]);
 });
 
@@ -1724,50 +1728,51 @@ it('opens a session its harness answers only after saying nothing past every lon
 });
 
 it.each(['codex-acp', 'claude-agent-acp'])(
-  'ends the %s process when a prompt fails with no turn left running, so the next message resumes the session in a fresh one',
+  'ends the %s process when a prompt fails signed out with no turn left running, so the next message resumes the session in a fresh one',
   async (kind) => {
     const hosted = await opened(kind);
     const session = ((await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!.sessionId) as string;
 
-    hosted.call({ kind: 'message', text: '@fail The agent process exited unexpectedly', first: true });
+    hosted.call({ kind: 'message', text: '@signedout', first: true });
 
-    expect(await ends(hosted, 1)).toEqual([{ failed: 'error' }]);
+    expect(await ends(hosted, 1)).toEqual([{ failed: 'signed_out' }]);
     await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
     hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: session });
-    expect(await ends(hosted, 2)).toEqual([{ failed: 'error' }, { text: 'back' }]);
+    expect(await ends(hosted, 2)).toEqual([{ failed: 'signed_out' }, { text: 'back' }]);
     const log = await hosted.adapterLog();
     expect(log.find((entry) => entry.method === 'session/resume')!.params).toMatchObject({ sessionId: session });
     expect(new Set(log.filter((entry) => entry.method === 'session/prompt').map((entry) => entry.pid)).size).toBe(2);
   },
 );
 
-it('sends a message that waited on a prompt the harness failed to a fresh process that resumes the session', async () => {
+it('sends a message that waited on a prompt the harness failed signed out to a fresh process that resumes the session', async () => {
   const hosted = await opened();
   const release = gated(hosted, 'failing');
-  hosted.call({ kind: 'message', text: '@gate failing\n@fail provider request failed', first: false });
+  hosted.call({ kind: 'message', text: '@gate failing\n@signedout', first: false });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
   hosted.call({ kind: 'message', text: '@say next', first: false });
   await settle();
 
   await release();
 
-  expect(await ends(hosted, 2)).toEqual([{ failed: 'error' }, { text: 'next' }]);
+  expect(await ends(hosted, 2)).toEqual([{ failed: 'signed_out' }, { text: 'next' }]);
   const log = await hosted.adapterLog();
   expect(new Set(log.filter((entry) => entry.method === 'session/prompt').map((entry) => entry.pid)).size).toBe(2);
 });
 
-it.each(KINDS)('ends a turn failed as an error when %s fails the prompt after it ends the turn, its answer only in the Kit log', async (kind) => {
+it.each(KINDS)('continues a turn whose prompt %s fails after it ends the turn inside that turn, which ends once with no failure', async (kind) => {
   const hosted = await opened(kind);
+  await failing(hosted, '@fail provider request failed', 1);
 
   // The prompt fails a tenth of a second after the harness ends its turn, so the failure arrives after the end.
-  hosted.call({ kind: 'message', text: '@say partial\n@ended\n@hold 100\n@fail provider request failed', first: true });
+  hosted.call({ kind: 'message', text: '@say partial\n@ended\n@hold 100', first: true });
 
-  const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
-  expect(outcome(ended.body)).toEqual({ failed: 'error' });
-  expect(hosted.kit.stderr()).toMatch(/^kit: Session agent-session-1 turn \S+ failed: provider request failed/m);
-  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start').map((turn) => idOf(turn, 'turn'))).toEqual([
-    idOf(ended, 'turn'),
-  ]);
+  await ends(hosted, 1);
+  const ended = endedTurns(hosted)[0]!;
+  expect(saved(ended)).toEqual({ parts: [textPart('partial'), { type: 'notice', kind: 'retry', text: 'provider request failed (try 1 of 3)' }, textPart('ok')] });
+  await settle();
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start').map((turn) => idOf(turn, 'turn'))).toEqual([idOf(ended, 'turn')]);
+  expect(endedTurns(hosted)).toHaveLength(1);
 });
 
 it("ends a turn failed as a limit when Claude answers its prompt with an exhausted limit, keeps the harness's words as an error notice and keeps the process", async () => {
@@ -1784,30 +1789,32 @@ it("ends a turn failed as a limit when Claude answers its prompt with an exhaust
   expect(new Set(log.filter((entry) => entry.method === 'session/prompt').map((entry) => entry.pid)).size).toBe(1);
 });
 
-async function codexFailing(asks: boolean, failure: string): Promise<Received> {
+async function codexFailing(asks: boolean, failure: string, left: number | null = null): Promise<Received> {
   const hosted = await hostKit([{ kind: 'codex-acp' }], asks ? {} : { node: ['--import', UNASKED_FAILURES] });
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
-  hosted.call({ kind: 'message', text: `@sessionfailure ${failure}`, first: true });
+  await failing(hosted, `@sessionfailure ${failure}`, left);
+  hosted.call({ kind: 'message', text: 'go', first: true });
   return until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
 }
 
-it("ends a Codex turn failed as an error when its harness fails with an overload, the failure's title its error notice and none of it the Agent's text, where a Kit that does not ask ends it with no failure and the error as its text", async () => {
+it("ends a Codex turn failed as an error when its harness fails with an overload at every try, the failure's title its retry and error notices and none of it the Agent's text, where a Kit that does not ask ends it with no failure and the error as its text", async () => {
   const overload = 'Our servers are currently overloaded. Please try again later.';
 
   const [asked, unasked] = await Promise.all([codexFailing(true, `overloaded ${overload}`), codexFailing(false, `overloaded ${overload}`)]);
 
-  expect(saved(asked)).toEqual({ parts: [{ type: 'notice', kind: 'error', text: overload }], failed: 'error' });
+  const retries = [1, 2, 3].map((tried) => ({ type: 'notice', kind: 'retry', text: `${overload} (try ${tried} of 3)` }));
+  expect(saved(asked)).toEqual({ parts: [...retries, { type: 'notice', kind: 'error', text: overload }], failed: 'error' });
   expect(saved(unasked)).toEqual({ parts: [textPart(`${overload}\n\n`)] });
 });
 
-it('ends a Codex turn at a usage limit failed as a limit, where a Kit that does not ask ends it as an error', async () => {
+it('ends a Codex turn at a usage limit failed as a limit, where a Kit that does not ask takes it for an error it continues after', async () => {
   const limit = "You've hit your usage limit. Try again at 11:00 AM.";
 
-  const [asked, unasked] = await Promise.all([codexFailing(true, `quota_exhausted ${limit}`), codexFailing(false, `quota_exhausted ${limit}`)]);
+  const [asked, unasked] = await Promise.all([codexFailing(true, `quota_exhausted ${limit}`, 1), codexFailing(false, `quota_exhausted ${limit}`, 1)]);
 
   expect(saved(asked)).toEqual({ parts: [{ type: 'notice', kind: 'error', text: limit }], failed: 'limit' });
-  expect(outcome(unasked.body)).toEqual({ failed: 'error' });
+  expect(saved(unasked)).toEqual({ parts: [textPart(`${limit}\n\n`), { type: 'notice', kind: 'retry', text: 'Internal error (try 1 of 3)' }, textPart('ok')] });
 });
 
 it.each(KINDS)('ends a turn failed when %s refuses its prompt, with the explanation it gave or none', async (kind) => {

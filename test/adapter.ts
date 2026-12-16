@@ -50,6 +50,29 @@ function neverWritten(sessionId: string): RequestError {
     : new RequestError(-32603, 'Internal error', { details: `no rollout found for thread id ${sessionId}` });
 }
 
+const failingPrompts = join(home, 'failing-prompts');
+
+function failing(): string | null {
+  if (!existsSync(failingPrompts)) return null;
+  const { left, failure } = JSON.parse(readFileSync(failingPrompts, 'utf8')) as { left: number | null; failure: string };
+  if (left === 0) return null;
+  if (left !== null) writeFileSync(failingPrompts, JSON.stringify({ left: left - 1, failure }));
+  return failure;
+}
+
+async function failingNow(sessionId: string, failure: string): Promise<void> {
+  prompting.delete(sessionId);
+  turning.delete(sessionId);
+  log({ failing: failure });
+  // Twenty milliseconds answers the held failure as soon as the spec removes its file.
+  while (existsSync(join(home, 'hold-failure'))) await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+function unscripted(): string[] {
+  const script = join(home, 'unscripted');
+  return existsSync(script) ? directives(readFileSync(script, 'utf8')) : ['@say ok'];
+}
+
 const offered = join(home, 'models', kind);
 const models = existsSync(offered) ? (JSON.parse(readFileSync(offered, 'utf8')) as HarnessModel[]) : MODELS[kind]!;
 let model = models[0]!.id;
@@ -312,12 +335,26 @@ async function turnEnded(client: AgentContext, sessionId: string) {
   }
 }
 
-const FAILURE_CATEGORIES: Record<string, string> = { overloaded: 'service', quota_exhausted: 'limit' };
+interface FailurePolicy {
+  category: string;
+  actions: string[];
+}
+
+const FAILURE_POLICIES: Record<string, FailurePolicy> = {
+  overloaded: { category: 'service', actions: ['retry'] },
+  provider_error: { category: 'service', actions: ['retry'] },
+  internal_error: { category: 'service', actions: ['retry', 'new_session'] },
+  rate_limited: { category: 'limit', actions: ['retry'] },
+  quota_exhausted: { category: 'limit', actions: [] },
+  bad_request: { category: 'request', actions: [] },
+  auth_required: { category: 'access', actions: ['login'] },
+  transport_lost: { category: 'connection', actions: kind === 'codex-acp' ? ['retry', 'new_session'] : ['new_session'] },
+};
 let failuresAsked = false;
 
 async function failed(client: AgentContext, sessionId: string, failure: string, title: string): Promise<PromptResponse | undefined> {
   if (failuresAsked || kind !== 'codex-acp') {
-    const sessionFailure = { id: `${sessionId}:error`, revision: 1, category: FAILURE_CATEGORIES[failure]!, severity: 'error', title, actions: [] };
+    const sessionFailure = { id: `${sessionId}:error`, revision: 1, ...FAILURE_POLICIES[failure]!, severity: 'error', title };
     return { stopReason: 'end_turn', _meta: { jetbrains: { air: { version: 1, sessionFailure } } } };
   }
   await say(client, sessionId, `${title}\n\n`);
@@ -670,6 +707,8 @@ const app = agent({ name: 'adapter-double' })
   .onRequest('session/resume', async ({ params }) => {
     await configured;
     log({ method: 'session/resume', params });
+    // Twenty milliseconds resumes the held session as soon as the spec removes its file.
+    while (existsSync(join(home, 'hold-resume'))) await new Promise((resolve) => setTimeout(resolve, 20));
     launched(params.sessionId, params._meta);
     if (appServer !== null) await threadOpen('thread/resume', params.sessionId, params.cwd);
     if (existsSync(join(home, 'refuse-resume'))) {
@@ -731,19 +770,25 @@ const app = agent({ name: 'adapter-double' })
     return { outcome: 'startedNewTurn' };
   })
   .onRequest('session/prompt', async ({ params, client }) => {
+    prompting.add(params.sessionId);
     await replaying;
     const text = promptText(params.prompt);
     written(params.sessionId);
     log({ method: 'session/prompt', params, text });
     const [first] = params.prompt;
-    if (appServer !== null && first?.type === 'text' && first.text.trim() === '/plan') return plan(client, params.sessionId);
-    prompting.add(params.sessionId);
+    if (appServer !== null && first?.type === 'text' && first.text.trim() === '/plan') {
+      prompting.delete(params.sessionId);
+      return plan(client, params.sessionId);
+    }
     turning.add(params.sessionId);
     spent = {};
     try {
       if (appServer !== null) await turnStart(params.sessionId, text);
+      const failure = failing();
       const steps = directives(text);
-      for (const line of steps.length === 0 ? ['@say ok'] : steps) {
+      const script = steps.length > 0 ? steps : failure === null ? unscripted() : [];
+      for (const [index, line] of [...script, ...(failure === null ? [] : [failure])].entries()) {
+        if (index === script.length) await failingNow(params.sessionId, line);
         const outcome = await directive(client, params.sessionId, line);
         if (outcome === 'answered') return { stopReason: 'end_turn' };
         if (outcome === 'cancelled') {
