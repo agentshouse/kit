@@ -912,7 +912,10 @@ export class AgentSessions {
   }
 
   private async interrupt(agentSession: AgentSession, turnId: string): Promise<void> {
-    if ([...agentSession.turns].some((turn) => turn.id === turnId)) await this.cancel(agentSession);
+    const turn = [...agentSession.turns].find((held) => held.id === turnId);
+    if (turn === undefined) return;
+    await this.cancel(agentSession);
+    if (!turn.prompted && agentSession.running?.work.runsTurn() === false) this.end(agentSession, turn, null);
   }
 
   private async cancel(agentSession: AgentSession): Promise<void> {

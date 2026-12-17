@@ -1502,6 +1502,60 @@ it('ends a Claude Code turn whose sub-agent runs on at the result of a cycle the
   expect(await ends(hosted, 1)).toEqual([{ text: 'launched' }]);
 });
 
+const UNORIGINATED = emit('_claude/sdkMessage', { message: { type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', num_turns: 2 } });
+const IDLE = emit('_claude/sdkMessage', { message: { type: 'system', subtype: 'session_state_changed', state: 'idle' } });
+
+it.each([
+  ['at the usage its adapter reports after a result that names no origin, as a scheduled wakeup', [UNORIGINATED, emit('session/update', { update: { sessionUpdate: 'usage_update', used: 3, size: 9, cost: { amount: 0.1, currency: 'USD' } } })]],
+  ['at the idle Claude Code reports after a result its adapter reports no usage for', [UNORIGINATED, IDLE]],
+])('ends a turn Claude Code started by itself %s', async (_how, end) => {
+  const hosted = await opened('claude-agent-acp');
+
+  // The harness starts its own turn a third of a second after the prompted one ends, so the two stay apart.
+  hosted.call({ kind: 'message', text: `@unprompted 300 @say by itself; ${end.join('; ')}`, first: false });
+
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'by itself' }]);
+  expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'activity').at(-1)).toMatchObject({ turn: 'ended' });
+});
+
+const RUNNING = emit('_claude/sdkMessage', { message: { type: 'system', subtype: 'session_state_changed', state: 'running' } });
+
+async function startedItself(hosted: Hosted, script: string): Promise<string> {
+  // The harness starts its own turn a third of a second after the prompted one ends, so the two stay apart.
+  hosted.call({ kind: 'message', text: `@unprompted 300 ${RUNNING}; @say by itself; ${script}`, first: false });
+  const turn = idOf(await until(() => hosted.turns.filter((reported) => reported.path === '/kit/turns/start')[1]), 'turn');
+  await settle();
+  return turn;
+}
+
+it('stops at once a turn Claude Code started by itself once Claude Code runs nothing, the turn its harness left open', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const turn = await startedItself(hosted, IDLE);
+  expect(endedTurns(hosted)).toHaveLength(1);
+
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'by itself' }]);
+  expect(idOf(endedTurns(hosted)[1]!, 'turn')).toBe(turn);
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toHaveLength(1);
+});
+
+it('stops a turn Claude Code started by itself while it runs at the end Claude Code reports for it, and opens no turn for what it sends before', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const release = gated(hosted, 'cancelled');
+  const usage = emit('session/update', { update: { sessionUpdate: 'usage_update', used: 3, size: 9, cost: { amount: 0.1, currency: 'USD' } } });
+  const turn = await startedItself(hosted, `@gate cancelled; @say  and stopped; ${UNORIGINATED}; ${usage}; ${IDLE}`);
+
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+  await settle();
+  expect(endedTurns(hosted)).toHaveLength(1);
+  await release();
+
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'by itself and stopped' }]);
+  await settle();
+  expect(hosted.turns.filter((reported) => reported.path === '/kit/turns/start')).toHaveLength(2);
+});
+
 it.each([
   ['the answer that follows its result when no sub-agent runs on', claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn' }), '@say late', { text: 'late' }],
   ['the failure the adapter answers when its result failed', claudeResult({ subtype: 'error_during_execution', is_error: true, stop_reason: null }), '@sessionfailure quota_exhausted Usage limit reached', { failed: 'limit' }],

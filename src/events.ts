@@ -482,6 +482,7 @@ class ClaudeReader extends Reader {
   private readonly lived = new Map<string, Lifetimes | null>();
   private breakdown: readonly { readonly name: string; readonly tokens: number }[] = [];
   private stop: Stop | null = null;
+  private resulted = false;
 
   protected override answered(result: Fields | undefined): Event[] {
     if (result?._meta?.quota === undefined) return super.answered(result);
@@ -515,19 +516,24 @@ class ClaudeReader extends Reader {
   }
 
   protected override update(update: Fields, parent: string | null): Event[] {
-    if (update.sessionUpdate === 'usage_update' && update._meta?.['_claude/origin'] !== undefined) {
-      const stop = this.stop;
-      this.stop = null;
-      return [...super.update(update, parent), { kind: 'ended', stop }];
-    }
-    return super.update(update, parent);
+    if (update.sessionUpdate !== 'usage_update' || update.cost === undefined) return super.update(update, parent);
+    return [...super.update(update, parent), ...this.cycleEnded()];
+  }
+
+  private cycleEnded(): Event[] {
+    const stop = this.stop;
+    this.stop = null;
+    this.resulted = false;
+    return [{ kind: 'ended', stop }];
   }
 
   protected override extension(message: Message): Event[] {
     if (message.method !== '_claude/sdkMessage') return [];
     const sdk = message.params!.message as Fields;
+    if (sdk.subtype === 'session_state_changed') return sdk.state === 'idle' && this.resulted ? this.cycleEnded() : [];
     switch (sdk.type) {
       case 'result':
+        this.resulted = true;
         if (startedItself(sdk)) {
           this.stop = null;
         } else {

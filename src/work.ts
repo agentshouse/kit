@@ -82,6 +82,10 @@ export class Work {
     return shown(this.jobs.values());
   }
 
+  runsTurn(): boolean {
+    return true;
+  }
+
   close(): void {}
 
   private called(update: Fields): void {
@@ -137,6 +141,10 @@ class ClaudeWork extends Work {
     const tasks = shown([...this.level, ...this.started].map(([id, type]) => type === SHELL_TASK && this.waits(id)));
     if (tasks === 'work' || this.durable()) return 'work';
     return joined(jobs, tasks);
+  }
+
+  override runsTurn(): boolean {
+    return this.running || this.answering;
   }
 
   private sdk(message: Fields): void {

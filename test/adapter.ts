@@ -325,7 +325,7 @@ async function turnEnded(client: AgentContext, sessionId: string) {
   } else if (kind === 'claude-agent-acp') {
     await client.notify('session/update', {
       sessionId,
-      update: { sessionUpdate: 'usage_update', used: 1, size: 2, _meta: { '_claude/origin': { kind: 'task-notification' } } },
+      update: { sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount: 0, currency: 'USD' }, _meta: { '_claude/origin': { kind: 'task-notification' } } },
     });
   } else {
     await client.notify('session/update', {
