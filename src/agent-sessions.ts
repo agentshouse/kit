@@ -34,7 +34,7 @@ import { openBridge, type Bridge } from './bridge.ts';
 import { HARNESSES } from './harnesses.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
-import { answeredFailure, readerFor, type CallEvent, type Event, type Message, type Reader, type Spent, type Stop } from './events.ts';
+import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type Message, type Reader, type Spent, type Stop } from './events.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
@@ -260,6 +260,10 @@ function errorOf(error: unknown): Errored {
   return { ...answeredWith(error), notice: harnessSaid(error), again: !signedOut(error) };
 }
 
+function failedWith(failure: HarnessFailure): Errored {
+  return { failure: failure.limit ? 'limit' : 'error', cause: failure.title, notice: failure.title, again: failure.again };
+}
+
 function exitedWith(running: Running, cause: string): Failed {
   return running.killed ? { failure: 'killed', cause: KILLED } : { failure: 'exited', cause };
 }
@@ -316,6 +320,7 @@ class Turn {
   stopped = false;
   tries = 0;
   asking = false;
+  failure: HarnessFailure | null = null;
   taken: (() => void) | null = null;
   ended = false;
   quietUntil = Infinity;
@@ -1304,7 +1309,7 @@ export class AgentSessions {
         this.took(turn);
         const failure = answeredFailure(answer);
         if (failure !== null) {
-          this.errored(agentSession, turn, { failure: failure.limit ? 'limit' : 'error', cause: failure.title, notice: failure.title, again: failure.again }, null);
+          this.errored(agentSession, turn, failedWith(failure), null);
         } else {
           this.end(agentSession, turn, answer.stopReason === 'refusal' ? { failure: 'refused', cause: REFUSED } : null);
         }
@@ -1346,6 +1351,7 @@ export class AgentSessions {
     const atOnce = agentSession.waiting[0]?.atOnce === true;
     if (turn.stopped || (atOnce && !steers(agentSession.running.adapter))) return this.end(agentSession, turn, null);
     agentSession.turn ??= turn;
+    turn.prompted = true;
     turn.content.add({ type: 'notice', kind: 'retry', text: `${errored.notice} (try ${turn.tries} of ${TRIES})` });
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
     const held: Waiting[] = [];
@@ -1362,6 +1368,11 @@ export class AgentSessions {
   private ended(agentSession: AgentSession, stop: Stop | null): void {
     const turn = agentSession.turn;
     if (turn === null) return;
+    if (!turn.prompted && turn.failure !== null) {
+      agentSession.reader?.closeTurn();
+      this.errored(agentSession, turn, failedWith(turn.failure), null);
+      return;
+    }
     const held = stop !== null && !turn.steered && [...agentSession.subagents].some((key) => turn.content.holds(key));
     if (!turn.prompted || held) {
       this.took(turn);
@@ -1476,6 +1487,9 @@ export class AgentSessions {
         return;
       case 'call':
         this.called(agentSession, event);
+        return;
+      case 'failure':
+        if (agentSession.turn !== null) agentSession.turn.failure = event.failure;
         return;
       case 'notice':
       case 'image':

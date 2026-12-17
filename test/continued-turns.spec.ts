@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Part, Turn } from '@agentshouse/session-content';
 import { expect, it, onTestFinished } from 'vitest';
 import { idOf, settle, until, type Received } from './double.ts';
-import { hostKit, lastCall, textPart, type Hosted, type RouteOverrides } from './environment.ts';
+import { emit, hostKit, lastCall, textPart, type Hosted, type RouteOverrides } from './environment.ts';
 
 const CONTINUE = 'The AI answered with an error. Continue where you stopped.';
 
@@ -346,4 +346,201 @@ it('prompts a message that waits in its queue while it asks only once the turn e
   expect(saved(first!).failed).toBe('error');
   expect(saved(second!)).toEqual({ parts: [textPart('second'), retry('Overloaded (try 1 of 3)'), textPart('ok')] });
   expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['@say first', CONTINUE, CONTINUE, CONTINUE, '@say second', CONTINUE]);
+});
+
+const SAID = 'API Error: 529 Overloaded';
+
+const OVERLOADED = 'Claude is temporarily overloaded.';
+
+const RUNNING = emit('_claude/sdkMessage', { message: { type: 'system', subtype: 'session_state_changed', state: 'running' } });
+
+function itself(script: string): string {
+  // The harness starts its own turn a tenth of a second after the prompted one ends, so the two stay apart.
+  return `@itself 100 ${script}`;
+}
+
+function worked(received: Received): { parts: readonly Part[]; failed?: string } {
+  const { parts, ...failed } = saved(received);
+  return { parts: parts.filter((part) => part.type !== 'counts'), ...failed };
+}
+
+async function asked(hosted: Hosted): Promise<string[]> {
+  return (await prompts(hosted)).slice(1).map(({ text }) => text);
+}
+
+it.each([
+  ['Claude Code', CLAUDE, 'overloaded', SAID],
+  ['Codex', CODEX, 'overloaded', 'Our servers are currently overloaded. Please try again later.'],
+])('continues a turn %s started by itself that ends in an error, inside that turn, which then ends once with no failure', async (_, kind, failure, title) => {
+  const hosted = await opened(kind);
+
+  hosted.call({ kind: 'message', text: itself(`@say before; @erred ${failure} ${title}`), first: false });
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before'), retry(`${title} (try 1 of 3)`), textPart('ok')] });
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect(started(hosted)).toHaveLength(2);
+  expect(turnsReported(hosted)).toEqual(['running', 'ended', 'running', 'ended']);
+  const [first, ...rest] = await prompts(hosted);
+  expect(rest).toEqual([{ text: CONTINUE, session: first!.session }]);
+});
+
+it("asks a turn Claude Code started by itself three times when the harness answers each prompt of its own with a failure named as one to try again, then ends it failed as an error with the harness's error notice", async () => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false });
+  await ends(hosted, 1);
+  await failing(hosted, `@sessionfailure overloaded ${OVERLOADED}`, null);
+
+  await held(hosted, 'erring');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({
+    parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), retry(`${OVERLOADED} (try 2 of 3)`), retry(`${OVERLOADED} (try 3 of 3)`), error(OVERLOADED)],
+    failed: 'error',
+  });
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect(await asked(hosted)).toEqual([CONTINUE, CONTINUE, CONTINUE]);
+});
+
+it.each([
+  ['a failure of the limit kind', '@sessionfailure quota_exhausted You have hit your usage limit.', 'limit'],
+  ['a rejection that it is signed out', '@signedout', 'signed_out'],
+])('ends a turn Claude Code started by itself whose harness answers the prompt of its own with %s by that answer, after that one prompt', async (_, answer, cause) => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false });
+  await ends(hosted, 1);
+  await failing(hosted, answer, null);
+
+  await held(hosted, 'erring');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!).failed).toBe(cause);
+  expect(worked(end!).parts.slice(0, 2)).toEqual([textPart('before'), retry(`${SAID} (try 1 of 3)`)]);
+  await settle();
+  expect(await asked(hosted)).toEqual([CONTINUE]);
+});
+
+it.each([
+  ['the limit kind', 'quota_exhausted', 'You have hit your usage limit.', 'limit'],
+  ['a kind it names as none to try again', 'bad_request', 'The request was rejected.', 'error'],
+])('ends a turn Codex started by itself that fails with %s failed by that kind, with its error notice and no prompt of its own', async (_, failure, title, cause) => {
+  const hosted = await opened(CODEX);
+
+  hosted.call({ kind: 'message', text: itself(`@say before; @erred ${failure} ${title}`), first: false });
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before'), error(title)], failed: cause });
+  await settle();
+  expect(await asked(hosted)).toEqual([]);
+});
+
+it('ends a turn Claude Code started by itself that its person stops, whose result then reads as an error, as a stopped turn, and asks nothing', async () => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: itself(`${RUNNING}; @say before; @gate stopped; @erred overloaded Request was aborted.`), first: false });
+  const turn = idOf(await until(() => started(hosted)[1]), 'turn');
+  await settle();
+
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+  await settle();
+  expect(ended(hosted)).toHaveLength(1);
+  await held(hosted, 'stopped');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before')] });
+  await settle();
+  expect(await asked(hosted)).toEqual([]);
+});
+
+it('ends a turn Claude Code started by itself whose Session is killed as killed, and asks nothing', async () => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: itself(`${RUNNING}; @say before; @gate killed; @erred overloaded ${SAID}`), first: false });
+  await until(() => started(hosted)[1]);
+  await settle();
+
+  hosted.call({ kind: 'kill' });
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before')], failed: 'killed' });
+  await settle();
+  expect(await asked(hosted)).toEqual([]);
+});
+
+it('prompts a message that waits in its queue while it continues a turn Claude Code started by itself only once that turn ends', async () => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false });
+  await ends(hosted, 1);
+  await failing(hosted, `@sessionfailure overloaded ${OVERLOADED}`, 1);
+  await held(hosted, 'hold-failure');
+  await held(hosted, 'erring');
+  await logged(hosted, (entry) => entry.failing !== undefined);
+
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+  await settle();
+  await released(hosted, 'hold-failure');
+
+  const [, own, second] = await ends(hosted, 3);
+  expect(worked(own!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), retry(`${OVERLOADED} (try 2 of 3)`), textPart('ok')] });
+  expect(saved(second!)).toEqual({ parts: [textPart('second')] });
+  expect(await asked(hosted)).toEqual([CONTINUE, CONTINUE, '@say second']);
+});
+
+it('steers a message sent at once while Claude Code runs a turn it started by itself into that turn once it has asked the turn to continue after its error', async () => {
+  const hosted = await opened(CLAUDE);
+  hosted.watch(true);
+  await held(hosted, 'unscripted', '@gate steered\n@hidden\n@say after');
+  hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false });
+  await until(() => started(hosted)[1]);
+  await settle();
+
+  hosted.call({ kind: 'message', text: '@say steered', first: false, at_once: true });
+  const message = lastCall();
+  await logged(hosted, (entry) => entry.method === '_session/steering');
+  await held(hosted, 'erring');
+  await until(() => hosted.connection.oneWayCalls.some((oneWayCall) => JSON.stringify(oneWayCall.operation ?? {}).includes('"text":"steered"')));
+  await held(hosted, 'steered');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), textPart('steered'), textPart('after')] });
+  expect(await hosted.result(message)).toEqual({});
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect(await asked(hosted)).toEqual([CONTINUE]);
+});
+
+it('starts the process of a Session that cannot ask again unable to ask, with the model, the effort and the compaction the ended process ran with, when the prompt of its own after the error of a turn Claude Code started by itself is rejected', async () => {
+  const hosted = await opened(CLAUDE, { model: 'default', effort: 'high', auto_compact: 150_000 }, { afk: true });
+  hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false, afk: true });
+  await ends(hosted, 1);
+  await failing(hosted, '@fail Overloaded', 1);
+
+  await held(hosted, 'erring');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), retry('Overloaded (try 2 of 3)'), textPart('ok')] });
+  const log = await hosted.adapterLog();
+  const [first, , again] = log.filter((entry) => entry.method === 'session/prompt').map((entry) => entry.pid);
+  expect(again).not.toBe(first);
+  const initialized = log.find((entry) => entry.method === 'initialize' && entry.pid === again)!;
+  const resumed = log.find((entry) => entry.method === 'session/resume' && entry.pid === again)!;
+  const chosen = log.filter((entry) => entry.method === 'session/set_config_option' && entry.pid === again).map((entry) => entry.params);
+  expect((initialized.params as { clientCapabilities: Record<string, unknown> }).clientCapabilities.elicitation).toBeUndefined();
+  expect((resumed.params as { _meta: unknown })._meta).toMatchObject({
+    claudeCode: { options: { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], permissionPrompts: 'none' } },
+  });
+  expect((initialized.env as Record<string, string>).CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('150000');
+  expect(chosen).toEqual(expect.arrayContaining([expect.objectContaining({ value: 'default' }), expect.objectContaining({ value: 'high' })]));
+});
+
+it.each([CLAUDE, CODEX, GROK])('ends a turn %s started by itself that ends with no error as before, with no failure and no prompt of its own', async (kind) => {
+  const hosted = await opened(kind);
+
+  hosted.call({ kind: 'message', text: itself('@say by itself'), first: false });
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('by itself')] });
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect(await asked(hosted)).toEqual([]);
 });

@@ -351,6 +351,7 @@ const FAILURE_POLICIES: Record<string, FailurePolicy> = {
   transport_lost: { category: 'connection', actions: kind === 'codex-acp' ? ['retry', 'new_session'] : ['new_session'] },
 };
 let failuresAsked = false;
+let erredTurns = 0;
 
 async function failed(client: AgentContext, sessionId: string, failure: string, title: string): Promise<PromptResponse | undefined> {
   if (failuresAsked || kind !== 'codex-acp') {
@@ -360,6 +361,16 @@ async function failed(client: AgentContext, sessionId: string, failure: string, 
   await say(client, sessionId, `${title}\n\n`);
   if (failure === 'quota_exhausted') throw new RequestError(-32603, 'Internal error', { message: title, codexErrorInfo: 'usageLimitExceeded' });
   return undefined;
+}
+
+async function erred(client: AgentContext, sessionId: string, failure: string, title: string): Promise<void> {
+  if (kind === 'claude-agent-acp') {
+    const result = { type: 'result', subtype: 'success', is_error: true, result: title, stop_reason: null, num_turns: 1, origin: { kind: 'task-notification' } };
+    await client.notify('_claude/sdkMessage', { sessionId, message: result });
+  } else if (kind === 'codex-acp') {
+    const sessionFailure = { id: `${sessionId}:error:${++erredTurns}`, revision: 1, ...FAILURE_POLICIES[failure]!, severity: 'error', title };
+    await update(client, sessionId, { sessionUpdate: 'session_info_update', _meta: { jetbrains: { air: { version: 1, sessionFailure } } } });
+  }
 }
 
 async function directive(
@@ -390,6 +401,10 @@ async function directive(
   if (name === 'sessionfailure') {
     const [failure, ...title] = rest;
     return failed(client, sessionId, failure!, title.join(' '));
+  }
+  if (name === 'erred') {
+    const [failure, ...title] = rest;
+    await erred(client, sessionId, failure!, title.join(' '));
   }
   if (name === 'refusal') return { stopReason: 'refusal' };
   if (name === 'spent') Object.assign(spent, JSON.parse(argument));

@@ -60,6 +60,7 @@ export type Event =
   | { kind: 'text'; id: string | null; text: string }
   | CallEvent
   | { kind: 'notice'; notice: NoticeKind; text: string }
+  | { kind: 'failure'; failure: HarnessFailure }
   | { kind: 'image'; data: string; mediaType: string }
   | { kind: 'state'; state: Partial<SessionState> }
   | { kind: 'tokens'; tokens: Spent[] }
@@ -351,7 +352,9 @@ abstract class Reader {
 
   private info(update: Fields): Event[] {
     const failure = sessionFailure(update);
-    if (failure !== undefined) return failure.severity === 'warning' ? [{ kind: 'notice', notice: 'retry', text: failure.title }] : [];
+    if (failure !== undefined) {
+      return [failure.severity === 'warning' ? { kind: 'notice', notice: 'retry', text: failure.title } : { kind: 'failure', failure: failureOf(failure) }];
+    }
     const suggestion = update._meta?.promptSuggestions?.suggestions?.[0]?.text;
     return typeof suggestion === 'string' ? [{ kind: 'state', state: { suggestion } }] : [];
   }
@@ -540,7 +543,7 @@ class ClaudeReader extends Reader {
           this.measured(sdk.model_usage_since_last_result);
           this.stop = sdk.stop_reason === 'refusal' ? 'refusal' : sdk.is_error === true ? null : 'end_turn';
         }
-        return count(sdk.duration_ms) === null ? [] : [{ kind: 'state', state: { duration: sdk.duration_ms } }];
+        return count(sdk.duration_ms) === null ? resultFailure(sdk) : [...resultFailure(sdk), { kind: 'state', state: { duration: sdk.duration_ms } }];
       case 'assistant':
         return this.assistant(sdk);
       case 'user':
@@ -900,7 +903,7 @@ class GrokReader extends Reader {
 
 export type { Reader };
 
-export interface AnsweredFailure {
+export interface HarnessFailure {
   title: string;
   limit: boolean;
   again: boolean;
@@ -910,11 +913,20 @@ function sessionFailure(carrier: Fields): Fields | undefined {
   return carrier._meta?.jetbrains?.air?.sessionFailure;
 }
 
-export function answeredFailure(answer: Fields): AnsweredFailure | null {
-  const failure = sessionFailure(answer);
-  if (typeof failure?.title !== 'string') return null;
+function failureOf(failure: Fields): HarnessFailure {
   const limit = failure.category === 'limit';
   return { title: failure.title, limit, again: !limit && failure.actions.includes('retry') };
+}
+
+function resultFailure(result: Fields): Event[] {
+  if (result.is_error !== true || result.stop_reason === 'refusal') return [];
+  const said = result.subtype === 'success' ? result.result : (result.errors ?? []).join(', ') || result.subtype;
+  return [{ kind: 'failure', failure: { title: String(said), limit: false, again: true } }];
+}
+
+export function answeredFailure(answer: Fields): HarnessFailure | null {
+  const failure = sessionFailure(answer);
+  return typeof failure?.title === 'string' ? failureOf(failure) : null;
 }
 
 export function readerFor(kind: string): Reader {
