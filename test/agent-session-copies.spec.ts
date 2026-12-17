@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { clocked, hostKit, lastCall, MOVED_CLOCK, shelled, type Hosted, type Hosting, type McpCall, type RouteOverrides } from './environment.ts';
+import { clocked, hostKit, lastCall, MOVED_CLOCK, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
 import { accountOf, alive, filesUnder, temporaryDirectory } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
 import { digest, house, manifestAt as manifestFrom, manifestOf, roomRootReads, serveRooms, upload, type ManifestEntry, type Room, type Rooms } from './rooms.ts';
@@ -227,7 +227,7 @@ async function laidOutEarlier(hosted: Hosted, room: Room, index: number, name: s
   return to;
 }
 
-async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
+async function staged(routes: AgentOverrides[] = [{}], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
   const hosted = await hostKit(routes, hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -240,7 +240,7 @@ async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): P
 }
 
 it("makes a Session's copy at copies/<name>/<handle> from House's state linking each attachment the Room's folder holds unchanged, keeping its manifest in Kit home, numbers a second copy of one name, keeps its path through renames, makes it again where a person deleted it and makes nothing under conversations/", async () => {
-  const hosted = await hostKit([{}, { kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{}, { harness: 'claude-agent-acp' }]);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
@@ -327,7 +327,7 @@ it("refuses a Session's opening as uncopied once every connection asking House's
 });
 
 it("makes the copy of a Session its owner renamed before its first session at the Session's own name, which its open carries, and opens its Claude Code session with that name", async () => {
-  const { hosted, notes } = await staged([{ kind: 'claude-agent-acp' }]);
+  const { hosted, notes } = await staged([{ harness: 'claude-agent-acp' }]);
 
   await opened(hosted, notes, 'studio-3');
 
@@ -716,7 +716,7 @@ it("reports a turn's end that leaves a file House refused, which the next prompt
 });
 
 it("opens a first prompt in a copy with House's lines and nothing after them for a harness that reads the copy's file, the copy's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
-  const routes = [{}, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }];
+  const routes = [{}, { harness: 'claude-agent-acp' }, { harness: 'grok-build' }];
   const { hosted, notes } = await staged(routes);
   hosted.tools.shell = () => shelled(OWN_RULES);
   const house = agentInstructions().join('\n');

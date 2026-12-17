@@ -14,7 +14,7 @@ const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const ROOM = 'garden-club';
 const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
 const REVIEW = { room: ROOM, agent_function: 'review', payload: 'the diff' };
-const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', model: 'route-model', effort: 'high', repository: 'https://example.com/garden.git', code: 'new_worktree', branch: 'plan-1', read_only: true };
+const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', model: 'session-model', effort: 'high', repository: 'https://example.com/garden.git', code: 'new_worktree', branch: 'plan-1', read_only: true };
 const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
 const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
@@ -148,7 +148,7 @@ it("writes each Run's document through update, prints each document and then its
   expect(plan).toMatch(WRITTEN('plan'));
   expect(held.writes.map(({ content }) => content)).toEqual([
     '---\n---\nthe diff',
-    '---\n---\n- **Model**: route-model\n- **Effort**: high\n- **Repository**: https://example.com/garden.git\n- **Code**: new_worktree\n- **Branch**: plan-1\n- [x] Read-only\n\n---\nthe plan',
+    '---\n---\n- **Model**: session-model\n- **Effort**: high\n- **Repository**: https://example.com/garden.git\n- **Code**: new_worktree\n- **Branch**: plan-1\n- [x] Read-only\n\n---\nthe plan',
   ]);
   expect(held.updates.map((request) => (request.body as McpCall).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1', 'agent-session-1']);
   const { wait } = await named(hosted, [run(1), run(2)]);

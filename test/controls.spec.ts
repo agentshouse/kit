@@ -175,8 +175,8 @@ it('sets an option on the running process and relays the commands and options th
   const current = (oneWayCall: Record<string, unknown>) =>
     Object.fromEntries((oneWayCall.options as { id: string; currentValue: string }[]).map((option) => [option.id, option.currentValue]));
   expect(hosted.connection.oneWayCalls.filter(options).map(current)).toEqual([
-    { collaboration_mode: 'default', model: 'route-model', reasoning_effort: 'route-effort' },
-    { collaboration_mode: 'default', model: 'other-model', reasoning_effort: 'route-effort' },
+    { collaboration_mode: 'default', model: 'session-model', reasoning_effort: 'session-effort' },
+    { collaboration_mode: 'default', model: 'other-model', reasoning_effort: 'session-effort' },
     { collaboration_mode: 'default', model: 'other-model', reasoning_effort: 'from-harness' },
   ]);
   expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'commands')).toEqual([
@@ -192,7 +192,7 @@ it.each([
   ['codex-acp', 'agent-full-access', 'gpt-5.5', 'reasoning_effort', ['collaboration_mode', 'model', 'reasoning_effort']],
   ['claude-agent-acp', 'bypassPermissions', 'opus', 'effort', ['model', 'effort']],
 ])("relays every option %s offers but its permission mode, which stays as a Run's session launched", async (kind, launched, model, effort, relayed) => {
-  const hosted = await hostKit([{ kind, model, effort: 'high' }]);
+  const hosted = await hostKit([{ harness: kind, model, effort: 'high' }]);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
   const options = (oneWayCall: Record<string, unknown>) => oneWayCall.type === 'options';

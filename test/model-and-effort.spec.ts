@@ -65,7 +65,7 @@ function expected(case_: Kind, start: string, model: string, effort: string): st
 }
 
 async function host(case_: Kind): Promise<Hosted> {
-  return hostKit([{ kind: case_.kind, ...case_.agent }]);
+  return hostKit([{ harness: case_.kind, ...case_.agent }]);
 }
 
 async function turnsEnded(hosted: Hosted, count: number): Promise<void> {
@@ -94,48 +94,14 @@ it.each(KINDS)('runs a session $kind opens for `open` with the model and the eff
   expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(expected(case_, 'session/new', case_.chosen.model, case_.chosen.effort));
 });
 
-it.each(KINDS)("runs a session $kind opens for an `open` that names neither with the Agent's model and effort", async (case_) => {
-  const hosted = await host(case_);
-
-  hosted.call({ kind: 'open' });
-  hosted.call({ kind: 'message', text: '@say first', first: true });
-
-  await turnsEnded(hosted, 1);
-  expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(expected(case_, 'session/new', case_.agent.model, case_.agent.effort));
-});
-
-it.each(KINDS)('runs a session $kind opens for an Agent that holds no effort with its model alone, sending the harness no effort', async (case_) => {
-  const hosted = await hostKit([{ kind: case_.kind, model: case_.agent.model, effort: null }]);
+it.each(KINDS)('runs a session $kind opens for an `open` that names no effort with its model alone, sending the harness no effort', async (case_) => {
+  const hosted = await hostKit([{ harness: case_.kind, model: case_.agent.model, effort: null }]);
 
   hosted.call({ kind: 'open' });
   hosted.call({ kind: 'message', text: '@say first', first: true });
 
   await turnsEnded(hosted, 1);
   expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(['session/new', `model=${case_.agent.model}`]);
-});
-
-it.each(KINDS)("runs a session $kind opens for an Agent that holds no effort with the effort the Session names, in the Agent's place", async (case_) => {
-  const hosted = await hostKit([{ kind: case_.kind, model: case_.agent.model, effort: null }]);
-
-  hosted.call({ kind: 'open', effort: case_.chosen.effort });
-  hosted.call({ kind: 'message', text: '@say first', first: true });
-
-  await turnsEnded(hosted, 1);
-  expect(beforePrompt(await hosted.adapterLog(), 0)).toEqual(expected(case_, 'session/new', case_.agent.model, case_.chosen.effort));
-});
-
-it.each(KINDS)("takes the Agent's model and effort for each one an `open` to $kind leaves out", async (case_) => {
-  const hosted = await host(case_);
-
-  hosted.call({ kind: 'open', model: case_.chosen.model });
-  await hosted.result(lastCall());
-  hosted.call({ kind: 'open', effort: case_.chosen.effort });
-  await hosted.result(lastCall());
-
-  const entries = await hosted.adapterLog();
-  const second = entries.findLastIndex((entry) => entry.method === 'session/new');
-  expect(settings(entries.slice(0, second))).toEqual(launched(case_, case_.chosen.model, case_.agent.effort));
-  expect(settings(entries, second)).toEqual(launched(case_, case_.agent.model, case_.chosen.effort));
 });
 
 it.each(KINDS)('runs the new session of a cold `open` to $kind with the model and the effort that `open` names', async (case_) => {
@@ -177,7 +143,8 @@ it.each(KINDS.filter((case_) => case_.kind !== 'grok-build'))(
 
     await turnsEnded(hosted, 1);
     const entries = await hosted.adapterLog();
-    expect(entries.filter((entry) => STARTS.has(entry.method as string)).map((entry) => entry.method)).toEqual([
+    const started = entries.filter((entry) => STARTS.has(entry.method as string) && (entry.params as { cwd: string }).cwd === hosted.workingDirectory);
+    expect(started.map((entry) => entry.method)).toEqual([
       'session/new',
       'session/resume',
       'session/new',
@@ -299,8 +266,8 @@ it.each([
   ['codex-acp', { model: 'gpt-5.5', effort: 'high' }, { model: 'codex-instant', effort: 'low' }, ['model=codex-instant']],
   ['claude-agent-acp', { model: 'opus', effort: 'high' }, { model: 'haiku' }, ['model=haiku']],
   ['codex-acp', { model: 'codex-instant', effort: null }, {}, ['model=codex-instant']],
-] as const)('opens a %s session on a model that offers no effort with none, whatever effort the Agent or the call names or none', async (kind, agent, chosen, set) => {
-  const hosted = await hostKit([{ kind, ...agent }]);
+] as const)('opens a %s session on a model that offers no effort with none, whatever effort the call names or none', async (kind, agent, chosen, set) => {
+  const hosted = await hostKit([{ harness: kind, ...agent }]);
 
   hosted.call({ kind: 'open', ...chosen });
 
@@ -309,7 +276,7 @@ it.each([
 });
 
 it('sets no effort through an `option` on a running process whose model offers none', async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp', model: 'gpt-5.5', effort: 'high' }]);
+  const hosted = await hostKit([{ harness: 'codex-acp', model: 'gpt-5.5', effort: 'high' }]);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   await optionsRelayed(hosted);
@@ -337,7 +304,7 @@ it('leaves the model and the effort of a running process as they are for a messa
   expect(settings(await hosted.adapterLog(), started)).toEqual([]);
 });
 
-it("refuses an `open` whose model the harness refuses as it refuses the Agent's, and logs the harness's words", async () => {
+it("refuses an `open` whose model the harness refuses, and logs the harness's words", async () => {
   const hosted = await host(KINDS[0]!);
   await writeFile(join(hosted.home, 'refuse-model'), 'gpt-refused');
 

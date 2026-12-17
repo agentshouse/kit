@@ -109,9 +109,7 @@ function answered(error: unknown): Answered {
 }
 
 function codexAutoCompact(autoCompact: Launch['autoCompact']): Record<string, number> {
-  if (autoCompact === undefined) return {};
-  if (autoCompact === 'off') throw new Error('Codex has no auto-compact off');
-  return { model_auto_compact_token_limit: autoCompact };
+  return typeof autoCompact === 'number' ? { model_auto_compact_token_limit: autoCompact } : {};
 }
 
 function claudeAutoCompact(autoCompact: Launch['autoCompact']): Record<string, string> {

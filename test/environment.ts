@@ -1,4 +1,4 @@
-import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitSkills } from '@agentshouse/kit-wire';
+import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitSkills } from '@agentshouse/kit-wire';
 import type { PartOf } from '@agentshouse/session-content';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -80,7 +80,18 @@ export interface McpCall {
   params: { name?: string; arguments?: Record<string, unknown>; _meta: Record<string, unknown> };
 }
 
-export type RouteOverrides = Partial<DesiredAgentRoute>;
+export type Engine = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort'>;
+
+export type AgentOverrides = Partial<DesiredAgentRoute & Omit<Engine, 'effort'>> & { effort?: string | null };
+
+export const ENGINE: Engine = { harness: 'codex-acp', model: 'session-model', effort: 'session-effort' };
+
+const STARTING_CALLS = new Set(['open', 'message', 'answer']);
+
+export async function signIn(home: string, ...harnesses: string[]): Promise<void> {
+  await mkdir(join(home, 'signed-in'), { recursive: true });
+  for (const harness of harnesses) await writeFile(join(home, 'signed-in', harness), '');
+}
 
 export interface Hosting {
   tls?: boolean;
@@ -92,6 +103,7 @@ export interface Hosting {
   tools?: Record<string, ToolAnswer>;
   prepare?: (home: string) => Promise<void>;
   untilIdle?: boolean;
+  signedIn?: boolean;
 }
 
 export interface Hosted {
@@ -119,6 +131,7 @@ export interface Hosted {
   mcp: Received[];
   tools: Record<string, ToolAnswer>;
   reports: Record<string, unknown>[];
+  engines: Map<string, Engine>;
   call(fields: Record<string, unknown>): void;
   watch(watching: boolean): void;
   idleEnd(seconds: number): void;
@@ -149,7 +162,7 @@ export const GIT_IDENTITY = {
 
 let calls = 0;
 
-export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): Promise<Hosted> {
+export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting = {}): Promise<Hosted> {
   const house = await startHouse(hosting.tls ? certificate() : undefined);
   const home = hosting.home ?? (await temporaryHome());
   onTestFinished(async () => {
@@ -174,15 +187,14 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
       JSON.stringify({ ...held, skills: hosting.skills ?? [], ...(hosting.workspace === undefined ? {} : { workspace: hosting.workspace }) }),
     );
   }
-  const resolved = routes.map((route, index): DesiredAgentRoute => ({
-    agent_id: `agent-${index + 1}`,
-    kind: 'codex-acp',
-    working_directory: workingDirectory,
-    model: 'route-model',
-    effort: 'route-effort',
-    ...route,
-  }));
-  const kinds = [...new Set(resolved.map((route) => route.kind))];
+  const engines = new Map<string, Engine>();
+  const resolved = agents.map((agent, index): DesiredAgentRoute => {
+    const { harness = ENGINE.harness, api_key, provider, model = ENGINE.model, effort = ENGINE.effort, ...route } = agent;
+    const agentId = route.agent_id ?? `agent-${index + 1}`;
+    engines.set(agentId, { harness, model, ...(api_key === undefined ? {} : { api_key }), ...(provider === undefined ? {} : { provider }), ...(effort === null ? {} : { effort }) });
+    return { agent_id: agentId, working_directory: workingDirectory, ...route };
+  });
+  const kinds = [...new Set([...engines.values()].map((engine) => engine.harness))];
   const placed = await placeRelease(home);
   await placeUserHarnesses(home);
   await hosting.prepare?.(home);
@@ -312,6 +324,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     mcp,
     tools,
     reports,
+    engines,
     starts: [],
     activity: () => ({ body: {} }),
     watch: (watching) => house.connections.at(-1)!.send({ type: 'watching', watching }),
@@ -329,6 +342,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     refresh: () => house.connections.at(-1)!.send({ type: 'work_available', subject: 'agents' }),
     call: (fields) => {
       calls++;
+      const engine = STARTING_CALLS.has(String(fields.kind)) ? (engines.get(String(fields.agent_id ?? 'agent-1')) ?? ENGINE) : {};
       house.connections.at(-1)!.send({
         type: 'input',
         input_id: `call-${calls}`,
@@ -337,6 +351,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
         harness_session_id: null,
         ...(fields.kind === 'message' ? { message_id: `message-${calls}` } : {}),
         ...(fields.kind === 'open' ? { room_ref: null, name: String(fields.session_id ?? 'agent-session-1') } : {}),
+        ...engine,
         ...fields,
       } as KitCall);
     },
@@ -362,6 +377,7 @@ export async function hostKit(routes: RouteOverrides[] = [{}], hosting: Hosting 
     },
   };
   if (hosting.untilIdle !== false) await until(() => idles[0]);
+  if (hosting.signedIn !== false) await signIn(home, ...Object.keys(BINS));
   return hosted;
 }
 
@@ -378,9 +394,9 @@ export async function macOS(home: string): Promise<Record<string, string>> {
   };
 }
 
-export async function hostMac(routes: RouteOverrides[] = [{}]): Promise<Hosted> {
+export async function hostMac(agents: AgentOverrides[] = [{}]): Promise<Hosted> {
   const home = await temporaryHome();
-  return hostKit(routes, { home, skills: [], environment: await macOS(home) });
+  return hostKit(agents, { home, skills: [], environment: await macOS(home) });
 }
 
 export function outcome(body: unknown): { text: string } | { failed: string } {
@@ -414,13 +430,8 @@ export async function installHeld(hosted: Hosted): Promise<string> {
   await writeFile(hold, '');
   onTestFinished(() => rm(hold, { force: true }));
   await rm(join(userBin(hosted.home), BINS['claude-agent-acp']!), { force: true });
-  const added: DesiredAgentRoute = {
-    agent_id: 'agent-2',
-    kind: 'claude-agent-acp',
-    working_directory: hosted.workingDirectory,
-    model: 'route-model',
-    effort: 'route-effort',
-  };
+  const added: DesiredAgentRoute = { agent_id: 'agent-2', working_directory: hosted.workingDirectory };
+  hosted.engines.set('agent-2', { ...ENGINE, harness: 'claude-agent-acp' });
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({
     body: { agents: ['codex-acp', 'claude-agent-acp'], routes: [added] },
   }));

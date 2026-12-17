@@ -174,7 +174,7 @@ it('does not count a turn waiting on a secret question as idle', async () => {
 });
 
 it.each(['codex-acp', 'claude-agent-acp'])('does not report idle while %s reports a running background job', async (kind) => {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
   await opened(hosted);
   await until(() => hosted.idles[1]);
   const { clientCapabilities } = (await hosted.adapterLog()).find((entry) => entry.method === 'initialize')!.params as {
@@ -281,7 +281,7 @@ const FORMS: [string, string, string, string][] = [
 ];
 
 it.each(FORMS)('does not report idle while %s reports %s, from its start until its end', async (kind, _form, start, end) => {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
   await opened(hosted);
   await until(() => hosted.idles[1]);
 
@@ -296,7 +296,7 @@ it.each(FORMS)('does not report idle while %s reports %s, from its start until i
 });
 
 it('keeps a background form whose end never arrives busy until the Session process exits', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   await opened(hosted);
   await until(() => hosted.idles[1]);
   hosted.call({ kind: 'message', text: `${tasks('local_bash')[0]}\n@say started`, first: true });

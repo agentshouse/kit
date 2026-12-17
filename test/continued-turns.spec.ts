@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Part, Turn } from '@agentshouse/session-content';
 import { expect, it, onTestFinished } from 'vitest';
 import { idOf, settle, until, type Received } from './double.ts';
-import { emit, hostKit, lastCall, textPart, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
+import { emit, hostKit, lastCall, textPart, type Hosted, type Hosting, type AgentOverrides } from './environment.ts';
 
 const CONTINUE = 'The AI answered with an error. Continue where you stopped.';
 
@@ -16,8 +16,8 @@ const GROK = 'grok-build';
 
 const HELD_KILLS: Hosting = { node: ['--import', fileURLToPath(new URL('./held-kills.ts', import.meta.url))] };
 
-async function opened(kind: string, route: RouteOverrides = {}, fields: Record<string, unknown> = {}, hosting: Hosting = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ kind, ...route }], hosting);
+async function opened(kind: string, route: AgentOverrides = {}, fields: Record<string, unknown> = {}, hosting: Hosting = {}): Promise<Hosted> {
+  const hosted = await hostKit([{ harness: kind, ...route }], hosting);
   hosted.call({ kind: 'open', ...fields });
   await hosted.result(lastCall());
   return hosted;

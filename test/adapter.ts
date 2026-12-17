@@ -24,7 +24,7 @@ const harness =
         path: process.env.HOUSE_KIT_CODEX ?? executable,
         release: /\d+\.\d+\.\d+/.exec(spawnSync(executable, ['--version'], { encoding: 'utf8' }).stdout)?.[0],
       };
-recordStart('adapter');
+recordStart(process.argv.includes('status') ? 'status' : 'adapter');
 
 function log(entry: Record<string, unknown>): void {
   appendFileSync(join(home, 'adapter.log'), `${JSON.stringify({ kind, pid: process.pid, ...entry })}\n`);

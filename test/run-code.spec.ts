@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type RouteOverrides } from './environment.ts';
+import { GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
 import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const LIST = 'rooms/notebook/settings/repositories.md';
-const CLAUDE: RouteOverrides = { kind: 'claude-agent-acp' };
+const CLAUDE: AgentOverrides = { harness: 'claude-agent-acp' };
 const NO_COPY = "the Agent's computer could not copy this chat's Room; try again";
 
 type Code = { kind: 'main' } | { kind: 'new_worktree'; branch?: string } | { kind: 'existing'; path: string; branch: string };
@@ -78,7 +78,7 @@ function listReads(hosted: Hosted): number {
   }).length;
 }
 
-async function staged(routes: RouteOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room; garden: Room }> {
+async function staged(routes: AgentOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room; garden: Room }> {
   const hosted = await hostKit(routes, hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -321,7 +321,7 @@ it("reads the Room's settings/repositories.md past a long read's 100 KB cut, fol
 });
 
 it("starts each harness in the Run's copy, told the code folder only as a path, and has it write there without asking: Claude Code by its settings' additional directories at the session's start and its resume, Codex in the full access Kit opens it in and Grok Build with its sandbox off and every tool approved, no adapter taking the folder as an added directory, which would load the repository's own skills; a Run with no repository gets no code folder", async () => {
-  const { hosted, notes } = await staged([CLAUDE, { kind: 'codex-acp' }, { kind: 'grok-build' }, CLAUDE, { kind: 'codex-acp' }]);
+  const { hosted, notes } = await staged([CLAUDE, { harness: 'codex-acp' }, { harness: 'grok-build' }, CLAUDE, { harness: 'codex-acp' }]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
   const claude = await session(hosted, 1, notes, 'imp-1', app.url, { kind: 'main' });

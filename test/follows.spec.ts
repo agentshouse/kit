@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
+import { hostKit, lastCall, type Hosted, type Hosting, type AgentOverrides } from './environment.ts';
 import { alive, stop, temporaryDirectory } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
 import { house, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
@@ -27,7 +27,7 @@ interface Staged {
   arrivals: number[];
 }
 
-async function staged(routes: RouteOverrides[] = [{}], hosting: Hosting = {}): Promise<Staged> {
+async function staged(routes: AgentOverrides[] = [{}], hosting: Hosting = {}): Promise<Staged> {
   const hosted = await hostKit(routes, hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');

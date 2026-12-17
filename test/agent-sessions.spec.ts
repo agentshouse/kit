@@ -3,14 +3,14 @@ import { readFileSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DesiredAgentRoute } from '@agentshouse/kit-wire';
+import type { DesiredAgentRoute, KitCall } from '@agentshouse/kit-wire';
 import { isState, isTurn, type Operation, type Part, type SessionState, type Turn } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
-import { emit, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, userBin, type Hosted } from './environment.ts';
+import { emit, ENGINE, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit, temporaryHome } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
@@ -51,8 +51,8 @@ it("opens the session in the mode its call names, and Codex runs each `house` on
   const log = await hosted.adapterLog();
   expect(log.filter((entry) => entry.method === 'session/set_config_option').map((entry) => entry.params)).toEqual([
     expect.objectContaining({ configId: 'mode', value: 'read-only' }),
-    expect.objectContaining({ configId: 'model', value: 'route-model' }),
-    expect.objectContaining({ configId: 'reasoning_effort', value: 'route-effort' }),
+    expect.objectContaining({ configId: 'model', value: 'session-model' }),
+    expect.objectContaining({ configId: 'reasoning_effort', value: 'session-effort' }),
   ]);
   expect(log.find((entry) => entry.method === 'initialize')!.env).toMatchObject({
     CODEX_CONFIG: '{"features":{"shell_zsh_fork":true}}',
@@ -63,7 +63,7 @@ it("opens the session in the mode its call names, and Codex runs each `house` on
 });
 
 async function launchedModes(kind: string, fields: Record<string, unknown>): Promise<string[]> {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
   hosted.call({ kind: 'open', ...fields });
   await hosted.result(lastCall());
   return (await hosted.adapterLog())
@@ -103,7 +103,7 @@ it('resumes a session in the mode its call names, as it opens one', async () => 
 });
 
 it("opens a Run's Claude Code session in bypass permissions with `house` allowed in every mode and its sandbox open to unix sockets", async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp', model: 'default', effort: 'high' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp', model: 'default', effort: 'high' }]);
 
   hosted.call({ kind: 'open', mode: null });
 
@@ -132,7 +132,7 @@ it.each([
   ['claude-agent-acp', ['asyncTasks', 'sessionFailure']],
   ['grok-build', ['asyncTasks']],
 ])('starts %s as a JetBrains AIR client that runs none of its commands and asks for no terminal output', async (kind, air) => {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
 
   hosted.call({ kind: 'open' });
 
@@ -148,10 +148,10 @@ it.each([
 });
 
 it("starts Grok approving every tool in a Run's full access, since it offers no mode, and a plain chat's Grok as its own settings give it", async () => {
-  const plain = await hostKit([{ kind: 'grok-build', model: 'grok-4.6', effort: 'high' }]);
+  const plain = await hostKit([{ harness: 'grok-build', model: 'grok-4.6', effort: 'high' }]);
   plain.call({ kind: 'open' });
   await plain.result(lastCall());
-  const hosted = await hostKit([{ kind: 'grok-build', model: 'grok-4.6', effort: 'high' }]);
+  const hosted = await hostKit([{ harness: 'grok-build', model: 'grok-4.6', effort: 'high' }]);
 
   hosted.call({ kind: 'open', mode: null });
 
@@ -174,13 +174,7 @@ it("starts Grok approving every tool in a Run's full access, since it offers no 
 it('opens a Session of an Agent House added after the Kit read its Agents', async () => {
   const hosted = await hostKit();
   await until(() => hosted.house.requests.find((request) => request.path === '/kit/agents/report'));
-  const added: DesiredAgentRoute = {
-    agent_id: 'agent-2',
-    kind: 'codex-acp',
-    working_directory: hosted.workingDirectory,
-    model: 'route-model',
-    effort: 'route-effort',
-  };
+  const added: DesiredAgentRoute = { agent_id: 'agent-2', working_directory: hosted.workingDirectory };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [added] } }));
 
   hosted.call({ kind: 'open', agent_id: 'agent-2' });
@@ -202,49 +196,15 @@ it('opens a Session of an Agent whose harness House added once the Kit has insta
   expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/new')).toBeDefined();
 });
 
-it('opens a Session with the harness its route named after House moved that Agent to another harness during installs', async () => {
-  const hosted = await hostKit();
-  const hold = await installHeld(hosted);
-  const agentId = `agent-${randomUUID()}`;
-  const directory = join(hosted.workspace, 'agents', agentId);
-  const route: DesiredAgentRoute = {
-    agent_id: agentId,
-    kind: 'grok-build',
-    working_directory: directory,
-    model: 'route-model',
-    effort: 'route-effort',
-  };
-  hosted.house.route('POST', '/kit/agents/desired/list', () => ({
-    body: { agents: ['codex-acp', 'grok-build'], routes: [route] },
-  }));
-  hosted.connection.send({ type: 'work_available', subject: 'agents' });
-  hosted.call({ kind: 'open', agent_id: agentId });
-  const open = lastCall();
-  await until(async () => (await stat(directory).catch(() => null))?.isDirectory());
-  let moved = false;
-  hosted.house.route('POST', '/kit/agents/desired/list', () => {
-    moved = true;
-    return { body: { agents: ['codex-acp'], routes: [{ ...route, kind: 'codex-acp' }] } };
-  });
-  hosted.connection.send({ type: 'work_available', subject: 'agents' });
-  await until(() => moved);
-  // A tenth of a second lets the Kit take House's moved route before the spec releases the install the open waits on.
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  await rm(hold);
-
-  expect(await hosted.result(open)).toEqual({ harness_session_id: expect.any(String) });
-});
+function autoCompactOf(log: Record<string, unknown>[]): unknown {
+  const { CODEX_CONFIG } = log.find((entry) => entry.method === 'initialize')!.env as { CODEX_CONFIG: string };
+  return (JSON.parse(CODEX_CONFIG) as { model_auto_compact_token_limit?: number }).model_auto_compact_token_limit;
+}
 
 it('opens a Session with the launch settings House changed while the Kit was still reading them', async () => {
   const hosted = await hostKit();
   await until(() => hosted.house.requests.find((request) => request.path === '/kit/agents/report'));
-  const changed: DesiredAgentRoute = {
-    agent_id: 'agent-1',
-    kind: 'codex-acp',
-    working_directory: hosted.workingDirectory,
-    model: 'changed-model',
-    effort: 'changed-effort',
-  };
+  const changed: DesiredAgentRoute = { agent_id: 'agent-1', working_directory: hosted.workingDirectory, auto_compact: 90_000 };
   hosted.house.route('POST', '/kit/agents/desired/list', async () => {
     // House answers the read half a second late, so the open arrives while the Kit is still reading.
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -255,12 +215,7 @@ it('opens a Session with the launch settings House changed while the Kit was sti
   hosted.call({ kind: 'open', mode: null });
 
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
-  const settings = (await hosted.adapterLog()).filter((entry) => entry.method === 'session/set_config_option');
-  expect(settings.map((entry) => entry.params)).toEqual([
-    expect.objectContaining({ configId: 'mode', value: 'agent-full-access' }),
-    expect.objectContaining({ configId: 'model', value: 'changed-model' }),
-    expect.objectContaining({ configId: 'reasoning_effort', value: 'changed-effort' }),
-  ]);
+  expect(autoCompactOf(await hosted.adapterLog())).toBe(90_000);
 });
 
 async function reportHeld(hosted: Hosted): Promise<void> {
@@ -310,15 +265,15 @@ it.each([
   ['codex-acp', '/compact Keep the open Runs', '/compact'],
   ['grok-build', '/compact Keep the open Runs', '/compact'],
 ])("runs House's compact message on %s as the harness's own compact command, `%s` reaching it as `%s`", async (kind, text, reached) => {
-  expect(await promptOf(await hostKit([{ kind }]), { text, compact: true })).toEqual([{ type: 'text', text: reached }]);
+  expect(await promptOf(await hostKit([{ harness: kind }]), { text, compact: true })).toEqual([{ type: 'text', text: reached }]);
 });
 
 it("sends a person's own compact command to a harness whose command takes no words as typed", async () => {
-  expect(await promptOf(await hostKit([{ kind: 'codex-acp' }]), { text: '/compact Keep the open Runs' })).toEqual([{ type: 'text', text: '/compact Keep the open Runs' }]);
+  expect(await promptOf(await hostKit([{ harness: 'codex-acp' }]), { text: '/compact Keep the open Runs' })).toEqual([{ type: 'text', text: '/compact Keep the open Runs' }]);
 });
 
 it("asks House for no transcript of a link in House's compaction words that a harness's compact command does not take", async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp' }]);
+  const hosted = await hostKit([{ harness: 'codex-acp' }]);
   const voice = link(`${ATTACHMENTS}/voice.ogg?key=k_1`);
 
   expect(await promptOf(hosted, { text: `/compact Keep what ${voice} says`, compact: true })).toEqual([{ type: 'text', text: '/compact' }]);
@@ -328,25 +283,14 @@ it("asks House for no transcript of a link in House's compaction words that a ha
 it('opens a Session with the launch settings House changed while the Kit was still reporting its harnesses', async () => {
   const hosted = await hostKit();
   await reportHeld(hosted);
-  const changed: DesiredAgentRoute = {
-    agent_id: 'agent-1',
-    kind: 'codex-acp',
-    working_directory: hosted.workingDirectory,
-    model: 'changed-model',
-    effort: 'changed-effort',
-  };
+  const changed: DesiredAgentRoute = { agent_id: 'agent-1', working_directory: hosted.workingDirectory, auto_compact: 90_000 };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [changed] } }));
 
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   hosted.call({ kind: 'open', mode: null });
 
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
-  const settings = (await hosted.adapterLog()).filter((entry) => entry.method === 'session/set_config_option');
-  expect(settings.map((entry) => entry.params)).toEqual([
-    expect.objectContaining({ configId: 'mode', value: 'agent-full-access' }),
-    expect.objectContaining({ configId: 'model', value: 'changed-model' }),
-    expect.objectContaining({ configId: 'reasoning_effort', value: 'changed-effort' }),
-  ]);
+  expect(autoCompactOf(await hosted.adapterLog())).toBe(90_000);
 });
 
 it("creates an absent default launch directory beneath the workspace's agents before it opens the session there", async () => {
@@ -436,8 +380,131 @@ it.each([
   hosted.call({ kind: 'message', harness_session_id: stored, text: 'hello', first: stored === null });
 
   expect(await hosted.result(lastCall())).toEqual({
-    refused: "the Agent's AI is not signed in; sign it in on the Agent's machine",
+    refused: "the Agent's AI is not signed in with its subscription; sign it in that way on the Agent's machine",
   });
+});
+
+interface Launched {
+  harness: unknown;
+  opened: unknown;
+  settings: unknown[];
+}
+
+async function launches(hosted: Hosted): Promise<Launched[]> {
+  const log = await hosted.adapterLog();
+  return log
+    .filter((entry) => ['session/new', 'session/resume'].includes(entry.method as string))
+    .filter((entry) => (entry.params as { cwd: string }).cwd === hosted.workingDirectory)
+    .map((opened) => ({
+      harness: opened.kind,
+      opened: opened.method,
+      settings: log
+        .filter((entry) => entry.method === 'session/set_config_option' && entry.pid === opened.pid)
+        .map((entry) => entry.params as { configId: string; value: string })
+        .map((params) => [params.configId, params.value]),
+    }));
+}
+
+it("starts each Session's process on the harness, the model and the effort its open names, so two Sessions of one Agent run two harnesses", async () => {
+  const hosted = await hostKit();
+
+  hosted.call({ kind: 'open', harness: 'claude-agent-acp', model: 'opus-named', effort: 'max' });
+  await hosted.result(lastCall());
+  hosted.call({ kind: 'open', session_id: 'agent-session-2', harness: 'grok-build', model: 'grok-named', effort: undefined });
+  await hosted.result(lastCall());
+
+  expect(await launches(hosted)).toEqual([
+    { harness: 'claude-agent-acp', opened: 'session/new', settings: [['model', 'opus-named'], ['effort', 'max']] },
+    { harness: 'grok-build', opened: 'session/new', settings: [['model', 'grok-named']] },
+  ]);
+});
+
+it('resumes a harness session in a process of the harness its message names, with that message’s model and effort', async () => {
+  const hosted = await hostKit();
+
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: '@say back', first: false, harness: 'claude-agent-acp', model: 'opus-named', effort: 'low' });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  expect(await launches(hosted)).toEqual([
+    { harness: 'claude-agent-acp', opened: 'session/resume', settings: [['model', 'opus-named'], ['effort', 'low']] },
+  ]);
+});
+
+const ENDPOINT = 'https://openrouter.ai/api';
+
+async function claudeKeyed(hosted: Hosted, env: Record<string, string>): Promise<void> {
+  await mkdir(join(accountOf(hosted.home), '.claude'), { recursive: true });
+  await writeFile(join(accountOf(hosted.home), '.claude', 'settings.json'), JSON.stringify({ env }));
+}
+
+async function codexKeyed(hosted: Hosted): Promise<void> {
+  await mkdir(join(accountOf(hosted.home), '.codex'), { recursive: true });
+  await writeFile(join(accountOf(hosted.home), '.codex', 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'stand-in-api-key' }));
+}
+
+const SIGNED_IN_ANOTHER_WAY: [string, Record<string, unknown>, (hosted: Hosted) => Promise<void>, string][] = [
+  ['its subscription, on a Codex that holds a key', { harness: 'codex-acp' }, codexKeyed, 'its subscription'],
+  ['a key, on a Codex signed in by its own login', { harness: 'codex-acp', api_key: true }, async () => undefined, 'an API key'],
+  [
+    "a key for another endpoint's host, on a Claude Code that holds a key for OpenRouter",
+    { harness: 'claude-agent-acp', api_key: true, provider: 'api.example.com' },
+    (hosted) => claudeKeyed(hosted, { ANTHROPIC_AUTH_TOKEN: 'stand-in-api-key', ANTHROPIC_BASE_URL: ENDPOINT }),
+    'an API key for api.example.com',
+  ],
+  [
+    "its subscription, on a Grok Build that runs on the Kit's own key",
+    { harness: 'grok-build' },
+    (hosted) => writeFile(join(hosted.home, 'grok-key.json'), JSON.stringify({ key: 'stand-in-api-key' })),
+    'its subscription',
+  ],
+];
+
+it.each(SIGNED_IN_ANOTHER_WAY)(
+  "refuses, as it refuses a harness signed out, a message that names %s, naming the sign-in its Session needs and opening no harness session",
+  async (_case, engine, signed, needed) => {
+    const hosted = await hostKit();
+    await signed(hosted);
+
+    hosted.call({ kind: 'message', text: 'hello', first: true, ...engine });
+
+    expect(await hosted.result(lastCall())).toEqual({
+      refused: `the Agent's AI is not signed in with ${needed}; sign it in that way on the Agent's machine`,
+    });
+    expect(await launches(hosted)).toEqual([]);
+  },
+);
+
+it('refuses a message to a harness that is signed out before it starts that harness, naming the sign-in its Session needs', async () => {
+  const hosted = await hostKit([{}], { signedIn: false });
+
+  hosted.call({ kind: 'message', text: 'hello', first: true, api_key: true });
+
+  expect(await hosted.result(lastCall())).toEqual({
+    refused: "the Agent's AI is not signed in with an API key; sign it in that way on the Agent's machine",
+  });
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'initialize')).toEqual([]);
+});
+
+it.each([
+  [
+    "a key for OpenRouter, on a Claude Code that holds one",
+    { harness: 'claude-agent-acp', api_key: true, provider: 'openrouter.ai' },
+    (hosted: Hosted) => claudeKeyed(hosted, { ANTHROPIC_AUTH_TOKEN: 'stand-in-api-key', ANTHROPIC_BASE_URL: ENDPOINT }),
+  ],
+  ['a key, on a Codex that holds one', { harness: 'codex-acp', api_key: true }, codexKeyed],
+  [
+    "a key, on a Grok Build that runs on the Kit's own key",
+    { harness: 'grok-build', api_key: true },
+    (hosted: Hosted) => writeFile(join(hosted.home, 'grok-key.json'), JSON.stringify({ key: 'stand-in-api-key' })),
+  ],
+])('starts a message that names %s', async (_case, engine, signed) => {
+  const hosted = await hostKit();
+  await signed(hosted);
+
+  hosted.call({ kind: 'message', text: '@say signed in', first: true, ...engine });
+
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+  expect((await launches(hosted)).map((launched) => launched.harness)).toEqual([engine.harness]);
 });
 
 it('reports the start-up step of a message whose session takes over a second to open, and its end before the turn starts', async () => {
@@ -637,7 +704,7 @@ it('starts no harness once it stops while House has not answered its close, neit
   const listing = () => hosted.house.requests.filter((request) => request.path === '/kit/agents/desired/list').length;
   const listed = listing();
   const { promise: answered, resolve: answer } = Promise.withResolvers<void>();
-  const route = { kind: 'codex-acp', working_directory: hosted.workingDirectory, model: 'route-model', effort: 'route-effort', mode: null };
+  const route = { working_directory: hosted.workingDirectory };
   hosted.house.route('POST', '/kit/agents/desired/list', async () => {
     await answered;
     return { body: { agents: ['codex-acp'], routes: [{ agent_id: 'agent-1', ...route }, { agent_id: 'agent-2', ...route }] } };
@@ -739,7 +806,7 @@ it.each([
 ])(
   'starts the first message of a %s Session in a new session it names when the harness wrote nothing of the opened one before %s',
   async (kind, ending, refused) => {
-    const hosted = await hostKit([{ kind }]);
+    const hosted = await hostKit([{ harness: kind }]);
     hosted.call({ kind: 'open' });
     const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
     if (ending === 'a kill') {
@@ -761,7 +828,7 @@ it.each([
 );
 
 it('resumes the session Grok Build wrote when the Session opened for its first message after a Kit restart', async () => {
-  const hosted = await hostKit([{ kind: 'grok-build' }]);
+  const hosted = await hostKit([{ harness: 'grok-build' }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
@@ -771,13 +838,13 @@ it('resumes the session Grok Build wrote when the Session opened for its first m
   expect(await hosted.result(lastCall())).toEqual({});
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(outcome(ended.body)).toEqual({ text: 'resumed' });
+  expect(await sessionsOpened(hosted)).toHaveLength(1);
   const log = await hosted.adapterLog();
-  expect(log.filter((entry) => entry.method === 'session/new')).toHaveLength(1);
   expect(log.find((entry) => entry.method === 'session/prompt')!.params).toMatchObject({ sessionId: stored });
 });
 
 it('names the new session in the result of every first message House sent before it learned of it', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
@@ -792,7 +859,7 @@ it('names the new session in the result of every first message House sent before
 });
 
 it('refuses a first message whose session this Kit already prompted when the harness cannot resume it, and opens no other session', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say one', first: true });
@@ -808,7 +875,7 @@ it('refuses a first message whose session this Kit already prompted when the har
 });
 
 it('refuses a first message whose resume the harness refuses for another reason than not holding the session, and opens no other session', async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp' }]);
+  const hosted = await hostKit([{ harness: 'codex-acp' }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
@@ -817,11 +884,11 @@ it('refuses a first message whose resume the harness refuses for another reason 
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say lost', first: true });
 
   expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
+  expect(await sessionsOpened(hosted)).toHaveLength(1);
 });
 
 it('refuses a later message of a Claude Code Session whose session the harness cannot resume, and opens no other session', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: stored } = (await hosted.result(lastCall())) as { harness_session_id: string };
   await hosted.restart();
@@ -829,11 +896,11 @@ it('refuses a later message of a Claude Code Session whose session the harness c
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say lost', first: false });
 
   expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
+  expect(await sessionsOpened(hosted)).toHaveLength(1);
 });
 
 it("refuses a Session whose harness does not install in the Kit's words, never the installer's, and logs the installer's cause", async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }], {
     prepare: async (home) => {
       await rm(join(userBin(home), 'claude'));
       await writeFile(join(home, 'install-fail'), 'claude-agent-acp\n');
@@ -865,7 +932,7 @@ it("refuses a Session whose connection cannot open in the Kit's words, and logs 
 const KINDS = ['codex-acp', 'claude-agent-acp', 'grok-build'];
 
 async function opened(kind = 'codex-acp'): Promise<Hosted> {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   return hosted;
@@ -1701,6 +1768,7 @@ it("does not return a result for a waiting message, so a restarted Kit process r
     harness_session_id: session,
     text: '@say again',
     first: false,
+    ...ENGINE,
   });
 
   expect(await hosted.result(waiting)).toEqual({});
@@ -1724,6 +1792,21 @@ it('reports a turn start, naming the message its prompt carries, and end once ea
   expect(Object.keys(without(ended, 'session', 'turn') as object)).toEqual(['content']);
   expect(isTurn((ended.body as { content: unknown }).content)).toBe(true);
   expect(saved(ended)).toEqual({ parts: [textPart('Hello')] });
+});
+
+it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wire it pins, House refusing a route that names its Agent's harness, model and effort and a call that names none", async () => {
+  const hosted = await hostKit();
+  const earlier = { agent_id: 'agent-1', kind: 'codex-acp', working_directory: hosted.workingDirectory, model: 'session-model', effort: 'session-effort' };
+  hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [earlier] } }));
+
+  hosted.refresh();
+
+  await until(() => hosted.house.refused.length > 0);
+  expect(hosted.house.refused.splice(0)).toEqual(['the route names no kind, model, effort']);
+  const open = { type: 'input', input_id: 'call-earlier', kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', harness_session_id: null, room_ref: null, name: 'agent-session-1' };
+  expect(() => hosted.connection.send(open as KitCall)).toThrow('the House double sends nothing outside the pinned wire: the open call needs harness, model');
+  hosted.call({ kind: 'open' });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
 });
 
 it("names its Session to House in the session names of the Kit wire it pins, House refusing each act in the earlier wire's names", async () => {
@@ -1760,7 +1843,7 @@ const FAST_HOLDS = fileURLToPath(new URL('./fast-holds.ts', import.meta.url));
 const QUIET_MS = 3_000;
 
 it.each(KINDS)('keeps a turn whose %s sends nothing past every long wait the Kit holds, until the harness ends it', async (kind) => {
-  const hosted = await hostKit([{ kind }], { environment: { NODE_OPTIONS: `--import=${FAST_HOLDS}` } });
+  const hosted = await hostKit([{ harness: kind }], { environment: { NODE_OPTIONS: `--import=${FAST_HOLDS}` } });
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
 
@@ -1844,7 +1927,7 @@ it("ends a turn failed as a limit when Claude answers its prompt with an exhaust
 });
 
 async function codexFailing(asks: boolean, failure: string, left: number | null = null): Promise<Received> {
-  const hosted = await hostKit([{ kind: 'codex-acp' }], asks ? {} : { node: ['--import', UNASKED_FAILURES] });
+  const hosted = await hostKit([{ harness: 'codex-acp' }], asks ? {} : { node: ['--import', UNASKED_FAILURES] });
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   await failing(hosted, `@sessionfailure ${failure}`, left);

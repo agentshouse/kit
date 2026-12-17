@@ -83,7 +83,7 @@ it.each([
   [CLAUDE, 'off'],
   [CODEX, TOKENS],
 ] as const)("hands the %s process of an Agent's Session its auto-compact setting %s as the harness's own auto-compact, a number's on above the user's own", async (kind, setting) => {
-  const hosted = await hostKit([{ kind, auto_compact: setting }]);
+  const hosted = await hostKit([{ harness: kind, auto_compact: setting }]);
 
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
@@ -93,8 +93,19 @@ it.each([
   expect(await processes(hosted)).toEqual([HANDED[kind]!(setting)]);
 });
 
+it("starts a Codex process of an Agent that holds off with Codex's own auto-compaction, and a Claude Code process with it off", async () => {
+  const hosted = await hostKit([
+    { harness: CODEX, auto_compact: 'off' },
+    { harness: CLAUDE, auto_compact: 'off' },
+  ]);
+
+  await openEach(hosted, 2);
+
+  expect(await processes(hosted)).toEqual([{}, HANDED[CLAUDE]!('off')]);
+});
+
 it.each([CLAUDE, CODEX])("hands the %s process of an Agent whose auto-compact setting is unset nothing, so the harness keeps its own", async (kind) => {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
 
   await openEach(hosted, 1);
 
@@ -105,7 +116,7 @@ it.each([CLAUDE, CODEX])(
   "runs each of an Environment's %s Agents on its own setting and an unset one on the harness's own, writing none into settings.json or config.toml",
   async (kind) => {
     const own = OWN_SETTINGS[kind]!;
-    const hosted = await hostKit([...own.map((auto_compact) => ({ kind, auto_compact })), { kind }], {
+    const hosted = await hostKit([...own.map((auto_compact) => ({ harness: kind, auto_compact })), { harness: kind }], {
       prepare: async (home) => {
         for (const [file, text] of Object.entries(USER_SETTINGS)) {
           await mkdir(dirname(join(accountOf(home), file)), { recursive: true });
@@ -124,20 +135,13 @@ it.each([CLAUDE, CODEX])(
 );
 
 it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's Session on its changed setting", async (kind) => {
-  const hosted = await hostKit([{ kind, auto_compact: TOKENS }]);
+  const hosted = await hostKit([{ harness: kind, auto_compact: TOKENS }]);
   hosted.call({ kind: 'open' });
   const { harness_session_id: session } = (await hosted.result(lastCall())) as { harness_session_id: string };
   hosted.call({ kind: 'message', text: '@say first', first: true });
   await turnsEnded(hosted, 1);
   const read = desiredReads(hosted);
-  const changed: DesiredAgentRoute = {
-    agent_id: 'agent-1',
-    kind,
-    working_directory: hosted.workingDirectory,
-    model: 'route-model',
-    effort: 'route-effort',
-    auto_compact: CHANGED[kind],
-  };
+  const changed: DesiredAgentRoute = { agent_id: 'agent-1', working_directory: hosted.workingDirectory, auto_compact: CHANGED[kind] };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [kind], routes: [changed] } }));
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   await until(() => desiredReads(hosted) > read);
@@ -152,7 +156,7 @@ it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's Session on it
 });
 
 it("hands a Grok Build process nothing of its Agent's setting", async () => {
-  const hosted = await hostKit([{ kind: GROK, auto_compact: TOKENS }, { kind: GROK, auto_compact: 'off' }]);
+  const hosted = await hostKit([{ harness: GROK, auto_compact: TOKENS }, { harness: GROK, auto_compact: 'off' }]);
 
   await openEach(hosted, 2);
 

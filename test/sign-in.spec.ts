@@ -26,7 +26,7 @@ async function signingIn(
   status = 200,
   hosting: Hosting = {},
 ) {
-  const hosted = await hostKit([{ kind }], hosting);
+  const hosted = await hostKit([{ harness: kind }], hosting);
   const holds: Hold[] = [];
   hosted.house.route('POST', '/kit/secret-inputs/await', async (request) => {
     holds.push({ subject: idOf(request, 'subject'), body: without(request, 'subject') });
@@ -179,7 +179,7 @@ it('ends the login and returns its result when House refuses its hold', async ()
 });
 
 it('holds the page again after House answers its hold with a refusal it marks retryable', async () => {
-  const hosted = await hostKit([{ kind: 'grok-build' }]);
+  const hosted = await hostKit([{ harness: 'grok-build' }]);
   const answers = [
     { status: 429, body: { error: { code: 'rate_limited', retry_after: 1, retry_at: '2026-10-09T00:00:01.000Z', retryable: true } } },
     { body: { outcome: 'released', release: 'withdrawn' } },
@@ -289,7 +289,7 @@ it('reports no idle while a sign-in runs and reports idle after its result', asy
 it('ends a login that never prints its link when the time House gave the sign-in runs out, and returns its result', async () => {
   const home = await temporaryHome();
   await writeFile(join(home, 'device-login-silent'), '');
-  const hosted = await hostKit([{ kind: 'codex-acp' }], { home });
+  const hosted = await hostKit([{ harness: 'codex-acp' }], { home });
 
   hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 5 });
   const [login] = await until(async () => {
@@ -303,7 +303,7 @@ it('ends a login that never prints its link when the time House gave the sign-in
 });
 
 it('reports a harness its sign-in installs as installing until the install ends, then as the Kit held it while the harness signs in', async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp' }]);
+  const hosted = await hostKit([{ harness: 'codex-acp' }]);
   const codex = (report: Record<string, unknown>) =>
     (report.agents as { kind: string }[]).find((agent) => agent.kind === 'codex-acp');
   await until(() => hosted.reports.some((report) => codex(report) !== undefined));
@@ -327,7 +327,7 @@ it('reports a harness its sign-in installs as installing until the install ends,
 });
 
 it('keeps reporting a harness installing when a sign-in queued behind its install runs out of time', async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp' }]);
+  const hosted = await hostKit([{ harness: 'codex-acp' }]);
   const codex = (report: Record<string, unknown>) =>
     (report.agents as { kind: string }[]).find((agent) => agent.kind === 'codex-acp');
   await until(() => hosted.reports.some((report) => codex(report) !== undefined));
@@ -346,7 +346,7 @@ it('keeps reporting a harness installing when a sign-in queued behind its instal
 });
 
 it('ends the install a sign-in started when the time House gave the sign-in runs out, and returns its result', async () => {
-  const hosted = await hostKit([{ kind: 'codex-acp' }]);
+  const hosted = await hostKit([{ harness: 'codex-acp' }]);
   const hold = join(hosted.home, 'install-hold-claude-agent-acp');
   await writeFile(hold, '');
   onTestFinished(() => rm(hold, { force: true }));
@@ -383,7 +383,7 @@ function keyCeremony(name: string) {
 }
 
 async function signingInByKey(kind: string, endpoint: string, prepare: (account: string) => Promise<void> = async () => undefined) {
-  const hosted = await hostKit([{ kind }], { prepare: (home) => prepare(accountOf(home)) });
+  const hosted = await hostKit([{ harness: kind }], { prepare: (home) => prepare(accountOf(home)), signedIn: false });
   const holds: Hold[] = [];
   hosted.house.route('POST', '/kit/secret-inputs/await', (request) => {
     holds.push({ subject: idOf(request, 'subject'), body: without(request, 'subject') });
@@ -529,8 +529,8 @@ async function grokEnvironment(hosted: Hosted, cwd: string): Promise<Record<stri
   return log.find((entry) => entry.method === 'initialize' && entry.pid === opened.pid)!.env as Record<string, string | undefined>;
 }
 
-async function grokAgentEnvironment(hosted: Hosted): Promise<Record<string, string | undefined>> {
-  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1' });
+async function grokAgentEnvironment(hosted: Hosted, signIn: { api_key: true; provider?: string }): Promise<Record<string, string | undefined>> {
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', ...signIn });
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   return grokEnvironment(hosted, hosted.workingDirectory);
 }
@@ -551,7 +551,7 @@ it('keeps the API key and the endpoint a Grok Build sign-in by key collects in K
     agents: [{ kind: 'grok-build', signed_in: true, api_key: true, provider: 'openrouter.ai' }],
   });
   expect(await grokEnvironment(hosted, hosted.home)).toMatchObject({ XAI_API_KEY: STAND_IN_KEY, GROK_MODELS_BASE_URL: ENDPOINT });
-  expect(await grokAgentEnvironment(hosted)).toMatchObject({ XAI_API_KEY: STAND_IN_KEY, GROK_MODELS_BASE_URL: ENDPOINT });
+  expect(await grokAgentEnvironment(hosted, { api_key: true, provider: 'openrouter.ai' })).toMatchObject({ XAI_API_KEY: STAND_IN_KEY, GROK_MODELS_BASE_URL: ENDPOINT });
   const account = accountOf(hosted.home);
   expect(await grokAndShell(account)).toEqual(placed);
   for (const file of await filesUnder(account)) {
@@ -575,14 +575,14 @@ it('replaces the key and endpoint Kit home holds for Grok Build with a key and a
   const report = reportBeforeResult(hosted, call) as { agents: Record<string, unknown>[] };
   expect(report.agents[0]).toMatchObject({ kind: 'grok-build', signed_in: true, api_key: true });
   expect(report.agents[0]).not.toHaveProperty('provider');
-  const environment = await grokAgentEnvironment(hosted);
+  const environment = await grokAgentEnvironment(hosted, { api_key: true });
   expect(environment.XAI_API_KEY).toBe(STAND_IN_KEY);
   expect(environment).not.toHaveProperty('GROK_MODELS_BASE_URL');
   expect(await grokAndShell(accountOf(hosted.home))).toEqual(placed);
 });
 
 it('names a Grok Build key Kit home holds as no JSON in its log, quoting none of it', async () => {
-  const hosted = await hostKit([{ kind: 'grok-build' }], { prepare: (home) => writeFile(join(home, 'grok-key.json'), STAND_IN_KEY) });
+  const hosted = await hostKit([{ harness: 'grok-build' }], { prepare: (home) => writeFile(join(home, 'grok-key.json'), STAND_IN_KEY) });
 
   await until(() => hosted.kit.stderr().includes('grok-key.json in Kit home holds no JSON'));
   expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(STAND_IN_KEY);
@@ -595,7 +595,7 @@ async function keyedStarts(hosted: Hosted, name: string): Promise<string[]> {
 }
 
 it("runs Grok Build's update in the person's login shell without the key Kit home holds, and reads its version with the key and its endpoint", async () => {
-  const hosted = await hostKit([{ kind: 'grok-build' }], {
+  const hosted = await hostKit([{ harness: 'grok-build' }], {
     prepare: (home) => writeFile(join(home, 'grok-key.json'), JSON.stringify({ key: STAND_IN_KEY, endpoint: ENDPOINT })),
   });
 

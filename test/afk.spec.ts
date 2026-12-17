@@ -23,7 +23,7 @@ const NO_PLAN = 'an AFK chat cannot enter Plan mode, since it cannot ask';
 const ASKS_ANYWAY: Hosting = { prepare: (home) => writeFile(join(home, 'asks-anyway'), '') };
 
 async function opened(kind: string, afk = true, hosting: Hosting = {}, fields: Record<string, unknown> = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ kind }], hosting);
+  const hosted = await hostKit([{ harness: kind }], hosting);
   hosted.call({ kind: 'open', ...fields, ...(afk ? { afk: true } : {}) });
   await hosted.result(lastCall());
   return hosted;
@@ -73,7 +73,7 @@ it.each([
   ['opens', { kind: 'open', afk: true }, 'session/new'],
   ['resumes', { kind: 'message', harness_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
 ])('%s an AFK Claude Code session unable to ask, its adapter told the client shows no form', async (_, call, method) => {
-  const hosted = await hostKit([{ kind: CLAUDE }]);
+  const hosted = await hostKit([{ harness: CLAUDE }]);
 
   hosted.call(call);
 
@@ -160,7 +160,7 @@ it.each([
   ['opens', { kind: 'open', afk: true }, 'session/new'],
   ['resumes', { kind: 'message', harness_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
 ])('%s an AFK Grok Build session with its question tool off, its process told the client shows no form', async (_, call, method) => {
-  const hosted = await hostKit([{ kind: GROK }]);
+  const hosted = await hostKit([{ harness: GROK }]);
 
   hosted.call(call);
 
@@ -214,7 +214,7 @@ it.each([
   ['opens', { kind: 'open', afk: true }, 'session/new'],
   ['resumes', { kind: 'message', harness_session_id: 'session-stored', text: '@say ok', first: false, afk: true }, 'session/resume'],
 ])('%s an AFK Codex session with its question tool off beside the Kit’s own feature, its thread under approvals never and its adapter told the client shows no form', async (_, call, method) => {
-  const hosted = await hostKit([{ kind: CODEX }]);
+  const hosted = await hostKit([{ harness: CODEX }]);
 
   hosted.call(call);
 
@@ -275,7 +275,7 @@ it('passes a Codex Session’s switch into Plan mode while it is not AFK', async
 });
 
 it('starts an AFK Codex thread under approvals never, so a prompt Codex would raise in a turn of its own before any message is never asked', async () => {
-  const hosted = await hostKit([{ kind: CODEX }], {
+  const hosted = await hostKit([{ harness: CODEX }], {
     prepare: (home) => writeFile(join(home, 'ask-unprompted'), ''),
   });
   hosted.call({ kind: 'open', afk: true });

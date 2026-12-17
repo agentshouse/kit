@@ -27,7 +27,7 @@ function blockOf(prompt: Prompt): string {
 
 it("begins a first message outside a copy of a Room with House's lines alone, the same for every harness, reading nothing through House for it and naming no `session` action", async () => {
   const kinds = ['codex-acp', 'claude-agent-acp', 'grok-build'];
-  const hosted = await hostKit(kinds.map((kind) => ({ kind })), { skills: 'all', tools: { guide: catalogue(SKILLS) } });
+  const hosted = await hostKit(kinds.map((kind) => ({ harness: kind })), { skills: 'all', tools: { guide: catalogue(SKILLS) } });
   hosted.tools.shell = () => shelled(OWN_RULES);
 
   for (const [index] of kinds.entries()) {

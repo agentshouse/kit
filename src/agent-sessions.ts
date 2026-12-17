@@ -28,7 +28,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { unlessAborted } from './abort.ts';
 import { signedOut, startAdapter, type Adapter } from './acp.ts';
-import type { Agents } from './agents.ts';
+import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
 import { openBridge, type Bridge } from './bridge.ts';
 import { HARNESSES } from './harnesses.ts';
@@ -64,9 +64,16 @@ type AgentSessionCall = Extract<KitCall, { session_id: string }>;
 
 type Said = Omit<KitCallOf<'message'>, 'kind' | 'message_id'> & { kind: 'message' | 'answer'; message_id: string | null };
 
-type Chosen = Pick<KitCallOf<'open'>, 'model' | 'effort' | 'mode'>;
+type Chosen = Pick<KitCallOf<'option'>, 'model' | 'effort'>;
+
+type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'mode' | 'afk'>;
 
 interface LaunchRoute extends DesiredAgentRoute {
+  harness: string;
+  api_key?: true;
+  provider?: string;
+  model: string;
+  effort: string | null;
   mode?: string | null;
   afk: boolean;
 }
@@ -78,14 +85,27 @@ function ranWith(running: Running, state: SessionState): LaunchRoute {
   return { ...route, model: state.model ?? route.model, effort: state.effort ?? route.effort, mode: state.mode ?? route.mode };
 }
 
-function agentSessionRoute(route: DesiredAgentRoute, chosen: Chosen & Pick<KitCallOf<'open'>, 'afk'>): LaunchRoute {
+function agentSessionRoute(route: DesiredAgentRoute, launching: Launching): LaunchRoute {
   return {
     ...route,
-    model: chosen.model ?? route.model,
-    effort: chosen.effort ?? route.effort,
-    ...(chosen.mode === undefined ? {} : { mode: chosen.mode }),
-    afk: chosen.afk === true,
+    harness: launching.harness,
+    ...(launching.api_key === undefined ? {} : { api_key: launching.api_key }),
+    ...(launching.provider === undefined ? {} : { provider: launching.provider }),
+    model: launching.model,
+    effort: launching.effort ?? null,
+    ...(launching.mode === undefined ? {} : { mode: launching.mode }),
+    afk: launching.afk === true,
   };
+}
+
+function signedInAs(route: LaunchRoute, signIn: SignIn): boolean {
+  return signIn.signed_in && signIn.api_key === route.api_key && signIn.provider === route.provider;
+}
+
+function notSignedIn(route: LaunchRoute): string {
+  const credential = route.api_key === true ? 'an API key' : 'its subscription';
+  const endpoint = route.provider === undefined ? '' : ` for ${route.provider}`;
+  return `the Agent's AI is not signed in with ${credential}${endpoint}; sign it in that way on the Agent's machine`;
 }
 
 type Failure = 'signed_out' | 'limit' | 'refused' | 'exited' | 'killed' | 'error';
@@ -129,8 +149,6 @@ const NO_SESSION = "the Agent's AI did not open a session";
 
 const NO_RESUME = "the Agent's AI could not resume this chat";
 
-const NOT_SIGNED_IN = "the Agent's AI is not signed in; sign it in on the Agent's machine";
-
 const NO_SETTINGS = "the Agent's AI refused the model, effort or mode it was to start in";
 
 const UNSTEERED = "the Agent's AI did not take the message into its running turn";
@@ -172,8 +190,8 @@ function unplaced(error: unknown): string {
   return error instanceof PlaceRefused ? error.message : NO_COPY;
 }
 
-function unopened(reason: string): (error: unknown) => string {
-  return (error) => (signedOut(error) ? NOT_SIGNED_IN : reason);
+function unopened(route: LaunchRoute, reason: string): (error: unknown) => string {
+  return (error) => (signedOut(error) ? notSignedIn(route) : reason);
 }
 
 type Starting = NonNullable<KitOneWayCallOf<'starting'>['step']>;
@@ -694,7 +712,7 @@ export class AgentSessions {
     let route: LaunchRoute;
     try {
       route = agentSessionRoute(await this.route(agentSession, call.agent_id), call);
-      const text = call.compact === true ? compactCommand(route.kind, call.text) : call.text;
+      const text = call.compact === true ? compactCommand(route.harness, call.text) : call.text;
       content.push({ type: 'text', text });
       if (call.message_id !== null) content.push(...(await this.transcribed(agentSession, call.message_id, text)));
       if (agentSession.kills > 0) throw new Error(KILLED);
@@ -806,7 +824,7 @@ export class AgentSessions {
       }
       const place = agentSession.place!;
       if (call.first === true) {
-        const reads = HARNESSES[waiting.route.kind]!.reads !== null;
+        const reads = HARNESSES[waiting.route.harness]!.reads !== null;
         prompt.push({ type: 'text', text: place.copy ? await copyInstructions(place.directory, reads) : houseInstructions() });
       }
       if (agentSession.kills > 0) throw new Error(KILLED);
@@ -996,8 +1014,8 @@ export class AgentSessions {
     const route = await routed;
     const { afk } = route;
     const unanswered = (method: string) =>
-      faulted(new Error(`Session ${agentSession.id}: ${HARNESSES[route.kind]!.name} sent ${method} from an AFK session, which starts unable to ask`));
-    const reader = readerFor(route.kind);
+      faulted(new Error(`Session ${agentSession.id}: ${HARNESSES[route.harness]!.name} sent ${method} from an AFK session, which starts unable to ask`));
+    const reader = readerFor(route.harness);
     reader.session = sessionId;
     agentSession.reader = reader;
     const app = client({ name: '@agentshouse/kit' })
@@ -1021,7 +1039,9 @@ export class AgentSessions {
         if (afk) throw unanswered('_x.ai/mcp/elicit');
         throw RequestError.methodNotFound('_x.ai/mcp/elicit');
       });
-    const harness = await unlessAborted(this.kit.agents.harness(route.kind), agentSession.killed.signal);
+    const harness = await unlessAborted(this.kit.agents.harness(route.harness), agentSession.killed.signal);
+    const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
+    if (!signedIn.signed_in) throw new NotStarted(notSignedIn(route));
     const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, agentSession.id, () => this.kit.connected()));
     let place: Place;
     try {
@@ -1038,7 +1058,7 @@ export class AgentSessions {
     agentSession.place = place;
     agentSession.opening = bridge;
     const work = workFor(
-      route.kind,
+      route.harness,
       place.directory,
       () => this.changed(agentSession),
       (message) => this.tapped(agentSession, reader, message),
@@ -1047,13 +1067,13 @@ export class AgentSessions {
     let adapter: Adapter | null = null;
     try {
       bridged(bridge);
-      await HARNESSES[route.kind]!.allowHouse(bridge.env.PATH!);
+      await HARNESSES[route.harness]!.allowHouse(bridge.env.PATH!);
       const streamed = await step(NO_CONNECTION, work.open(harness));
       if (this.stopping) throw new Error(KILLED);
       adapter = await step(
         NO_START,
         startAdapter(
-          route.kind,
+          route.harness,
           harness,
           place.directory,
           app,
@@ -1068,16 +1088,17 @@ export class AgentSessions {
         ),
       );
       void adapter.exited.then(() => bridge.close());
+      if (!signedInAs(route, signInInitialized(route.harness, signedIn, adapter))) throw new NotStarted(notSignedIn(route));
       const agent = adapter.connection.agent;
       const cwd = place.directory;
-      const _meta = HARNESSES[route.kind]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
-      const resumed = sessionId === null ? null : await this.resume(agentSession, route.kind, adapter, { sessionId, cwd, mcpServers: [], _meta }, empty);
+      const _meta = HARNESSES[route.harness]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
+      const resumed = sessionId === null ? null : await this.resume(agentSession, route, adapter, { sessionId, cwd, mcpServers: [], _meta }, empty);
       const opened =
-        resumed ?? (await step(unopened(NO_SESSION), agent.request('session/new', { cwd, mcpServers: [], _meta })));
+        resumed ?? (await step(unopened(route, NO_SESSION), agent.request('session/new', { cwd, mcpServers: [], _meta })));
       reader.session = opened.sessionId;
-      const renames = HARNESSES[route.kind]!.renames;
+      const renames = HARNESSES[route.harness]!.renames;
       if (renames !== null && place.name !== null) {
-        await step(unopened(NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
+        await step(unopened(route, NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== agentSession.session) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route };
@@ -1103,7 +1124,7 @@ export class AgentSessions {
 
   private async resume(
     agentSession: AgentSession,
-    kind: string,
+    route: LaunchRoute,
     adapter: Adapter,
     request: ResumeSessionRequest,
     empty: boolean,
@@ -1111,8 +1132,8 @@ export class AgentSessions {
     try {
       return { ...(await adapter.connection.agent.request('session/resume', request)), sessionId: request.sessionId };
     } catch (error) {
-      if (!empty || agentSession.kills > 0 || !HARNESSES[kind]!.unknownSession(error)) {
-        throw signedOut(error) ? new NotStarted(NOT_SIGNED_IN, { cause: error }) : new ResumeRefused(NO_RESUME, { cause: error });
+      if (!empty || agentSession.kills > 0 || !HARNESSES[route.harness]!.unknownSession(error)) {
+        throw signedOut(error) ? new NotStarted(notSignedIn(route), { cause: error }) : new ResumeRefused(NO_RESUME, { cause: error });
       }
       logged(new Error(`Session ${agentSession.id} opens a new harness session: ${NO_RESUME}: ${causeOf(error)}`));
       return null;
@@ -1125,7 +1146,7 @@ export class AgentSessions {
     offered: SessionConfigOption[],
   ): Promise<SessionConfigOption[]> {
     let options = offered;
-    const mode = route.mode === undefined ? null : (route.mode ?? HARNESSES[route.kind]!.fullAccess);
+    const mode = route.mode === undefined ? null : (route.mode ?? HARNESSES[route.harness]!.fullAccess);
     if (mode !== null) options = (await this.setOption(running, options, 'mode', mode)) ?? options;
     options = (await this.setOption(running, options, 'model', route.model)) ?? options;
     if (route.effort !== null) options = (await this.setOption(running, options, EFFORT, route.effort)) ?? options;

@@ -34,7 +34,7 @@ async function reporting(hosted: Hosted, activity: Reported): Promise<void> {
 }
 
 async function opened(hosting: Hosting = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }], hosting);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }], hosting);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   await until(() => hosted.idles[1]);

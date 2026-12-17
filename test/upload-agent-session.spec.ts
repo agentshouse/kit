@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { until, type Received } from './double.ts';
-import { hostKit, lastCall, type Hosted } from './environment.ts';
+import { hostKit, lastCall, type AgentOverrides, type Hosted } from './environment.ts';
 import { house, manifestAt, OVERLOADED, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 interface Shelled {
@@ -45,7 +45,7 @@ async function opened(hosted: Hosted, room: Room, index: number): Promise<string
   return join(hosted.workspace, 'copies', `Plan ${index}`, room.handle);
 }
 
-async function copied(routes = [{}], opening = true): Promise<Copied> {
+async function copied(routes: AgentOverrides[] = [{}], opening = true): Promise<Copied> {
   const hosted = await hostKit(routes);
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -66,7 +66,7 @@ function bigFile(name: string, bytes: number): string {
 }
 
 it("uploads a Room's folder from a Session process and a Session's copy under the Kit credential naming the Session that runs it, never as the Environment's own upload, and takes no --owner there", async () => {
-  const { hosted, rooms, room, deny } = await copied([{}, { kind: 'claude-agent-acp' }]);
+  const { hosted, rooms, room, deny } = await copied([{}, { harness: 'claude-agent-acp' }]);
   deny('agent-session-2');
 
   const first = await shell(hosted, `cd ${room.repository} && echo two >> plan.md && house upload`);

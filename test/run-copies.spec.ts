@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
 import { SESSION_META_KEY } from '@agentshouse/kit-wire';
-import { clocked, HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
+import { clocked, HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type AgentOverrides } from './environment.ts';
 import { stop } from './kit.ts';
 import { fileReads, house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
@@ -36,7 +36,7 @@ async function absent(path: string): Promise<void> {
   await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
 }
 
-async function staged(routes: RouteOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
+async function staged(routes: AgentOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
   const hosted = await hostKit(routes, hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -117,7 +117,7 @@ function updating(changes: Record<string, unknown>[]): string {
 }
 
 it("starts every Run, on each adapter, in its own new copy of its Room made from House at copies/<Run name>/<handle>, its open naming no copy, and a Run of a name another Run's copy holds in a new copy of its own", async () => {
-  const { hosted, notes } = await staged([{}, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }, {}]);
+  const { hosted, notes } = await staged([{}, { harness: 'claude-agent-acp' }, { harness: 'grok-build' }, {}]);
   const names = ['imp-1', 'imp-2', 'imp-3', 'imp-1'];
 
   for (const [index, name] of names.entries()) await session(hosted, index + 1, notes, name, true);
@@ -374,7 +374,7 @@ it("says House accepted a house update whose write into a Run's copy failed and 
 });
 
 it("opens every Claude Code session, a Run's and its owner's alike, with the name its open carries, names each Grok Build session it opens with that name once it opens, resumes either naming none, names none for a session a first message opens in place of one Claude Code does not hold, and names no Codex session", async () => {
-  const { hosted, notes } = await staged([{}, { kind: 'claude-agent-acp' }, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }]);
+  const { hosted, notes } = await staged([{}, { harness: 'claude-agent-acp' }, { harness: 'claude-agent-acp' }, { harness: 'grok-build' }]);
   await session(hosted, 1, notes, 'rev-1', true);
   const named = await session(hosted, 2, notes, 'rev-2', true);
   const unprompted = await session(hosted, 3, notes, 'studio-3');

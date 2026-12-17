@@ -30,6 +30,8 @@ An API key you give an AI on House's page, with an endpoint for another provider
 this computer, where you use the AI too: Claude Code's `settings.json`, or Codex's login and `config.toml`. Grok Build
 has no setting for a key that serves all its models, so Kit keeps its key in `~/.agents/house/grok-key.json` and sets
 it, with the endpoint, as `XAI_API_KEY` and `GROK_MODELS_BASE_URL` on the Grok Build it runs, never on yours.
+Kit starts a chat's AI only where that AI is signed in on this computer as the chat's Engine is, by its own login or
+by a key for the same endpoint, and otherwise tells the chat which sign-in it needs.
 
 ## Commands
 

@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.4.0",
-    "@agentshouse/kit-wire": "0.1.0-c219e9c32a7ea",
+    "@agentshouse/kit-wire": "0.1.0-c9403db68f7ae",
     "@agentshouse/mdmodel": "0.1.0-c8291013b6b56",
     "@agentshouse/session-content": "0.1.0-c006bfef96033",
     "@agentshouse/skills": "0.1.0-c38109e4074f1",

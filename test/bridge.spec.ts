@@ -25,7 +25,7 @@ const OPERATION = 'agents.house/agent-operation';
 const called = (received: Received) => received.body as McpCall;
 
 it("reaches House under the Kit credential naming each process's own Session, and never shows the credential to the harness", async () => {
-  const hosted = await hostKit([{}, { kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{}, { harness: 'claude-agent-acp' }]);
   await opened(hosted);
   await opened(hosted, 'agent-session-2', 'agent-2');
 

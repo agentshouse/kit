@@ -131,30 +131,43 @@ function keyedOf({ api_key, provider }: Pick<Offer, 'api_key' | 'provider'>): Pi
   return { ...(api_key === undefined ? {} : { api_key }), ...(provider === undefined ? {} : { provider }) };
 }
 
-async function offer(kind: string, harness: string, known: Offer, signal = AbortSignal.timeout(MODEL_READ_MS)): Promise<Offer> {
+export type SignIn = Pick<Offer, 'signed_in' | 'api_key' | 'provider'>;
+
+export async function signInBefore(kind: string, harness: string, signal?: AbortSignal): Promise<SignIn> {
   const { signedIn: probe, key } = HARNESSES[kind]!;
   const keyed = await key.read();
-  // A sign-in check that has not answered in half a minute counts as signed out rather than stalling the report.
+  // A sign-in check that has not answered in half a minute counts as signed out rather than stalling the report or the launch.
   if ('command' in probe && !keyed.api_key && (await run(harness, probe.command, 30_000, false, signal, await harnessEnvironment(kind))).status !== 0) {
-    return { ...SIGNED_OUT, ...keyed };
+    return { signed_in: false, ...keyed };
   }
+  return { signed_in: true, ...keyed };
+}
+
+export function signInInitialized(kind: string, before: SignIn, adapter: Adapter): SignIn {
+  const probe = HARNESSES[kind]!.signedIn;
+  if (!('initializeMeta' in probe)) return before;
+  const method = adapter.initialized._meta?.[probe.initializeMeta];
+  if (typeof method !== 'string' || method.length === 0) return { ...before, signed_in: false };
+  return method === probe.apiKey ? { ...before, api_key: true } : before;
+}
+
+async function offer(kind: string, harness: string, known: Offer, signal = AbortSignal.timeout(MODEL_READ_MS)): Promise<Offer> {
+  let signIn = await signInBefore(kind, harness, signal);
+  if (!signIn.signed_in) return { ...SIGNED_OUT, ...keyedOf(signIn) };
   let adapter: Adapter | undefined;
   try {
     adapter = await startAdapter(kind, harness, kitHome(), client({ name: '@agentshouse/kit' }), () => null, {}, signal);
     signal.throwIfAborted();
-    if ('initializeMeta' in probe) {
-      const method = adapter.initialized._meta?.[probe.initializeMeta];
-      if (typeof method !== 'string' || method.length === 0) return { ...SIGNED_OUT, ...keyed };
-      if (method === probe.apiKey) keyed.api_key = true;
-    }
-    return { signed_in: true, ...keyed, ...(await models(kind, adapter, known.models)) };
+    signIn = signInInitialized(kind, signIn, adapter);
+    if (!signIn.signed_in) return { ...SIGNED_OUT, ...keyedOf(signIn) };
+    return { signed_in: true, ...keyedOf(signIn), ...(await models(kind, adapter, known.models)) };
   } catch (error) {
     if (!signal.aborted) process.stderr.write(`kit: ${kind} did not offer its models: ${causeOf(error)}\n`);
-    if (signedOut(error)) return { ...SIGNED_OUT, ...keyed };
-    const unread = adapter === undefined && 'initializeMeta' in probe;
+    if (signedOut(error)) return { ...SIGNED_OUT, ...keyedOf(signIn) };
+    const unread = adapter === undefined && 'initializeMeta' in HARNESSES[kind]!.signedIn;
     return {
       signed_in: unread ? known.signed_in : true,
-      ...keyedOf({ api_key: unread ? known.api_key : keyed.api_key, provider: keyed.provider }),
+      ...keyedOf({ api_key: unread ? known.api_key : signIn.api_key, provider: signIn.provider }),
       models: known.models,
       default_model: known.default_model,
       default_effort: known.default_effort,

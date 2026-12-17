@@ -33,7 +33,7 @@ interface Session {
 
 async function staged(hosting: Hosting = {}): Promise<Staged> {
   const clock = await clocked();
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }], {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }], {
     ...hosting,
     environment: { ...clock.hosting.environment, ...hosting.environment },
     node: IDLE_END_CLOCK,

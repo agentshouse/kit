@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Received } from './double.ts';
-import { emit, hostKit, lastCall, textPart as text, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
+import { emit, hostKit, lastCall, textPart as text, type Hosted, type Hosting, type AgentOverrides } from './environment.ts';
 
 const KINDS: Record<string, string> = { claude: 'claude-agent-acp', codex: 'codex-acp', grok: 'grok-build' };
 const LATE_STREAM = fileURLToPath(new URL('./late-stream.ts', import.meta.url));
@@ -30,7 +30,7 @@ function recorded(fixture: string): { method: string; params: Record<string, any
 }
 
 interface Recording {
-  route?: RouteOverrides;
+  route?: AgentOverrides;
   collaboration?: string;
   questions?: number;
   responses?: unknown[];
@@ -41,7 +41,7 @@ function endedOf(received: Received): Ended {
 }
 
 async function replayed(fixture: string, count = 1, recording: Recording = {}): Promise<Replayed> {
-  const hosted = await hostKit([{ kind: KINDS[fixture.split('-')[0]!]!, ...recording.route }]);
+  const hosted = await hostKit([{ harness: KINDS[fixture.split('-')[0]!]!, ...recording.route }]);
   if (recording.collaboration !== undefined) await writeFile(join(hosted.home, 'collaboration'), recording.collaboration);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
@@ -126,7 +126,7 @@ function update(update: Record<string, unknown>): string {
 }
 
 async function said(kind: string, text: string): Promise<Ended> {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
   hosted.watch(true);
@@ -168,7 +168,7 @@ function emitted(fixture: string, lines: readonly Record<string, any>[]): string
 }
 
 async function composed(kind: string, script: (hosted: Hosted) => Promise<string[]>, hosting: Hosting = {}): Promise<{ hosted: Hosted; ended: Ended }> {
-  const hosted = await hostKit([{ kind }], hosting);
+  const hosted = await hostKit([{ harness: kind }], hosting);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
   hosted.watch(true);
@@ -443,7 +443,7 @@ it.each([
 ])(
   "counts in the session's state the two files a turn %s recorded edits with their lines, and the background shell and sub-agent it leaves running by kind, with no path or label",
   async (kind, files) => {
-    const hosted = await hostKit([{ kind }]);
+    const hosted = await hostKit([{ harness: kind }]);
     hosted.call({ kind: 'open', mode: null });
     await hosted.result(lastCall());
     hosted.watch(true);
@@ -503,8 +503,8 @@ it("reads a recorded Claude Code session's limits and turn duration into its sta
     expect.objectContaining({
       limits: [{ name: null, minutes: 10_080, percent: 63, resets: '2026-11-07T11:00:00.000Z' }],
       duration: 18_282,
-      model: 'route-model',
-      effort: 'route-effort',
+      model: 'session-model',
+      effort: 'session-effort',
       mode: 'bypassPermissions',
     }),
   );
@@ -583,7 +583,7 @@ it.each(['claude-compact', 'codex-compact', 'grok-compact'])('marks the compacti
 });
 
 it.each([
-  ['claude-plan', { questions: 1, route: { mode: 'plan', model: 'haiku', effort: 'high' } }, ['default'], 1],
+  ['claude-plan', { questions: 1, route: { model: 'haiku', effort: 'high' } }, ['default'], 1],
   ['codex-plan', { questions: 1, collaboration: 'plan' }, ['Implement this plan?', 'default'], 2],
   ['grok-plan', { questions: 1, responses: ['approved'] }, ['plan', 'default'], 1],
 ] as const)("marks the plan approval recorded in %s and the mode it left plan mode for, and sends no plan, reasoning or plan update", async (fixture, recording, modes, count) => {
@@ -668,7 +668,7 @@ it('saves the image Codex generated in the recording and counts the call that ge
 });
 
 it("marks an image House did not save with House's refusal as an error notice", async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.house.route('POST', '/kit/uploads/finish', () => ({
     status: 410,
     body: { error: { code: 'upload_expired', message: 'upload_expired: this upload is gone; run the same command again to start a new one', retryable: false } },
@@ -685,7 +685,7 @@ it("marks an image House did not save with House's refusal as an error notice", 
 });
 
 it('streams the text after an image and declares the next image while the first one uploads, and saves each image as its upload ends', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   const declared = new Map<string, string>();
   hosted.house.route('POST', '/kit/turns/images/declare', (request) => {
     hosted.images.push(request);
@@ -717,7 +717,7 @@ it('streams the text after an image and declares the next image while the first 
 });
 
 it('keeps writing the text an image was saved in the middle of', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.house.route('POST', '/kit/uploads/finish', async (request) => {
     await until(() => streamed(hosted, 'text'));
     const { upload, part_sha256 } = request.body as { upload: string; part_sha256: unknown };
@@ -753,7 +753,7 @@ function switched(value: string): string {
 }
 
 it("marks every model switch Claude Code makes after the Kit asked for a model, a switch back to that model included, and carries the model in the session's state", async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
   hosted.call({ kind: 'option', model: 'sonnet' });
@@ -770,7 +770,7 @@ it("marks every model switch Claude Code makes after the Kit asked for a model, 
 });
 
 it('marks a model switch Claude Code makes to a model the Kit asked for and the harness refused', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
   await writeFile(join(hosted.home, 'refuse-model'), 'opus');
@@ -784,7 +784,7 @@ it('marks a model switch Claude Code makes to a model the Kit asked for and the 
 });
 
 async function spent(kind: string, usage: Record<string, unknown>, before: string[] = []): Promise<Ended> {
-  const hosted = await hostKit([{ kind }]);
+  const hosted = await hostKit([{ harness: kind }]);
   hosted.call({ kind: 'message', text: [...before, `@spent ${JSON.stringify(usage)}`, '@say ok'].join('\n'), first: true });
   return endedOf(await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end')));
 }
@@ -844,7 +844,7 @@ it("splits the cache writes of a Claude Code turn whose prompt a model cycle Cla
 });
 
 it("splits each Claude Code turn's cache writes by the lifetimes its own results counted, a resumed session's first turn among them, and adds every turn's to the session's tokens", async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   const turn = async (lifetimes: [number, number], write: number): Promise<Ended> => {
     const said = [claudeResult('human', { 'claude-main': lifetimes }), `@spent ${JSON.stringify(claudeAnswer(claudeRow('claude-main', 1, 2, write, 3)))}`, '@say ok'];
     const before = hosted.turns.filter((ended) => ended.path === '/kit/turns/end').length;
@@ -893,7 +893,7 @@ it.each([
   [{ modelUsage: { 'grok-4.7-build': { inputTokens: 5, outputTokens: 20, cachedReadTokens: 9, cacheCreationTokens: 0 } } }],
   [null],
 ])('carries no tokens on a Grok turn whose usage is %j, and the turn still ends', async (usage) => {
-  const hosted = await hostKit([{ kind: 'grok-build' }]);
+  const hosted = await hostKit([{ harness: 'grok-build' }]);
   hosted.call({ kind: 'message', text: `@say ok\n@completed ${JSON.stringify(usage)}`, first: true });
   const ended = endedOf(await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end')));
   expect(ended.content.tokens).toEqual([]);

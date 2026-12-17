@@ -32,7 +32,7 @@ function raw(line: Recorded): Record<string, any> {
 }
 
 async function opened(kind: string, hosting: Hosting = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ kind }], hosting);
+  const hosted = await hostKit([{ harness: kind }], hosting);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   await until(() => hosted.idles[1]);
@@ -167,7 +167,7 @@ it.each([
 });
 
 it('stays busy while the working directory holds a durable schedule when a session resumes', async () => {
-  const hosted = await hostKit([{ kind: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   await until(() => hosted.idles[0]);
   await mkdir(join(hosted.workingDirectory, '.claude'));
   const tasks = join(hosted.workingDirectory, '.claude', 'scheduled_tasks.json');
@@ -323,7 +323,7 @@ it('reports a Codex Session idle once its turn ends, even with its memory featur
 });
 
 it('keeps every Grok Session busy until its process exits', async () => {
-  const hosted = await hostKit([{ kind: 'grok-build' }]);
+  const hosted = await hostKit([{ harness: 'grok-build' }]);
   await until(() => hosted.idles[0]);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());

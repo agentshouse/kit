@@ -1,4 +1,4 @@
-import { KIT_ACTS, KIT_DOOR_ACTS, type HouseOneWayCall, type KitCall } from '@agentshouse/kit-wire';
+import { DESIRED_AGENT_ROUTE, DESIRED_AGENTS, KIT_ACTS, KIT_CALLS, KIT_DOOR_ACTS, type HouseOneWayCall, type KitCall } from '@agentshouse/kit-wire';
 import { KIT_DOOR_ARGUMENTS, KIT_TOOL_ARGUMENTS, KIT_TOOLS } from '@agentshouse/kit-wire/arguments';
 import { spawnSync } from 'node:child_process';
 import { createReadStream, mkdtempSync, readFileSync, statSync } from 'node:fs';
@@ -65,6 +65,7 @@ export interface Proxy {
 export interface House {
   origin: string;
   requests: Received[];
+  refused: string[];
   connections: KitConnection[];
   route(method: string, path: string, handler: Route): void;
   holdConnections(): () => void;
@@ -119,17 +120,45 @@ function invalidRequest(message: string): Answer {
   return { status: 400, body: { error: { code: 'invalid_request', message, retryable: false } } };
 }
 
+function shapeOf(declared: ZodType): Record<string, ZodType> | undefined {
+  return (declared as { shape?: Record<string, ZodType> }).shape;
+}
+
+function refusedNames(name: string, fields: readonly string[], shape: Record<string, ZodType>): string | null {
+  const unknown = fields.filter((field) => !Object.hasOwn(shape, field));
+  const missing = Object.keys(shape).filter((field) => !fields.includes(field) && !shape[field]!.safeParse(undefined).success);
+  const said = [...(unknown.length === 0 ? [] : [`names no ${unknown.join(', ')}`]), ...(missing.length === 0 ? [] : [`needs ${missing.join(', ')}`])];
+  return said.length === 0 ? null : `${name} ${said.join(' and ')}`;
+}
+
 function refusedActNames(path: string, body: unknown): Answer | null {
   const name = path.slice('/kit/'.length);
   if (!path.startsWith('/kit/') || !Object.hasOwn(KIT_ACT_DECLARATIONS, name)) return null;
   const { ids, body: declared } = KIT_ACT_DECLARATIONS[name]!;
-  const shape = (declared as { shape?: Record<string, ZodType> }).shape;
+  const shape = shapeOf(declared);
   if (shape === undefined) return null;
   const { operation_id: _operation, ...given } = (body ?? {}) as Record<string, unknown>;
-  const fields = Object.keys(given).filter((field) => !ids.includes(field));
-  const unknown = fields.filter((field) => !Object.hasOwn(shape, field));
-  const missing = Object.keys(shape).filter((field) => !fields.includes(field) && !shape[field]!.safeParse(undefined).success);
-  return unknown.length + missing.length === 0 ? null : invalidRequest(`${name} names no ${unknown.join(', ')} and needs ${missing.join(', ')}`);
+  const refused = refusedNames(name, Object.keys(given).filter((field) => !ids.includes(field)), shape);
+  return refused === null ? null : invalidRequest(refused);
+}
+
+function sentFields(value: object): string[] {
+  return Object.keys(JSON.parse(JSON.stringify(value)) as object);
+}
+
+const SENT_CALLS: Readonly<Record<string, ZodType>> = KIT_CALLS;
+
+function refusedCall(frame: HouseOneWayCall | KitCall): string | null {
+  if (frame.type !== 'input' || !Object.hasOwn(SENT_CALLS, frame.kind)) return null;
+  return refusedNames(`the ${frame.kind} call`, sentFields(frame), shapeOf(SENT_CALLS[frame.kind]!)!);
+}
+
+function refusedAnswer({ path }: Received, answer: Answer): string | null {
+  if (path !== '/kit/agents/desired/list' || (answer.status ?? 200) !== 200 || typeof answer.body !== 'object' || answer.body === null) return null;
+  const listed = refusedNames('agents/desired/list', sentFields(answer.body), DESIRED_AGENTS.shape);
+  if (listed !== null) return listed;
+  const { routes } = answer.body as { routes: object[] };
+  return routes.map((route) => refusedNames('the route', sentFields(route), DESIRED_AGENT_ROUTE.shape)).find((refused) => refused !== null) ?? null;
 }
 
 function refusedArguments({ method, path, body }: Received): Answer | null {
@@ -209,6 +238,7 @@ export async function startProxy(): Promise<Proxy> {
 export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'): Promise<House> {
   const routes: { method: string; pattern: string; handler: Route }[] = [];
   const requests: Received[] = [];
+  const refused: string[] = [];
   const connections: KitConnection[] = [];
   const serve = (request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -226,9 +256,13 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
         port: request.socket.remotePort!,
       };
       requests.push(received);
-      const answer: Answer =
+      const answered: Answer =
         refusedArguments(received) ??
         (route === undefined ? { status: 404, body: { error: { code: 'not_found', retryable: false } } } : await route.handler(received));
+      const unsent = refusedAnswer(received, answered);
+      if (unsent !== null) refused.push(unsent);
+      const answer: Answer =
+        unsent === null ? answered : { status: 500, body: { error: { code: 'internal', message: `the House double answers nothing outside the pinned wire: ${unsent}`, retryable: false } } };
       if (answer.drop === true) {
         response.destroy();
         return;
@@ -294,7 +328,11 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
         protocol: transport.protocol,
         oneWayCalls: [],
         transport,
-        send: (frame) => transport.send(JSON.stringify(frame)),
+        send: (frame) => {
+          const unsent = refusedCall(frame);
+          if (unsent !== null) throw new Error(`the House double sends nothing outside the pinned wire: ${unsent}`);
+          transport.send(JSON.stringify(frame));
+        },
         close: (code, reason) => transport.close(code, reason),
       };
       transport.on('message', (data) => connection.oneWayCalls.push(JSON.parse(String(data)) as Record<string, unknown>));
@@ -308,10 +346,12 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
     connectionServer.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (refused.length > 0) throw new Error(`the House double answered nothing outside the pinned wire, refusing: ${refused.join('; ')}`);
   });
   return {
     origin: `${tls === undefined ? 'http' : 'https'}://127.0.0.1:${port}`,
     requests,
+    refused,
     connections,
     route: (method, pattern, handler) => {
       routes.unshift({ method, pattern, handler });
