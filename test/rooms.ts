@@ -2,14 +2,14 @@ import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { stringify } from 'yaml';
 import type { Answer, Received } from './double.ts';
-import { ProtocolRefusal, type Hosted, type ToolResult } from './environment.ts';
-import { accountOf, stop } from './kit.ts';
+import { lastCall, ProtocolRefusal, type Hosted, type ToolResult } from './environment.ts';
+import { accountOf, cleared, stop } from './kit.ts';
 import { uploadTool, type Store } from './store.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -271,6 +271,7 @@ export class Room {
 
   readonly workspace: string;
   readonly home: string;
+  copy: string | null = null;
 
   constructor(handle: string, workspace: string, home: string) {
     this.handle = handle;
@@ -283,7 +284,7 @@ export class Room {
   }
 
   get repository(): string {
-    return join(this.workspace, 'rooms', this.handle);
+    return this.copy ?? join(this.workspace, 'rooms', this.handle);
   }
 
   rehandle(handle: string): void {
@@ -746,7 +747,7 @@ export function serveRooms(hosted: Hosted): Rooms {
       onTestFinished(async () => {
         stop(hosted.kit.pid);
         await hosted.kit.exited;
-        await rm(room.repository, { recursive: true, force: true });
+        await cleared(room.repository);
       });
       return room;
     },
@@ -1074,6 +1075,12 @@ export function fileReads(hosted: Hosted, from: number): [unknown, unknown][] {
     .map((received) => (received.body as { params: { name?: string; arguments?: unknown; _meta?: Record<string, unknown> } }).params)
     .filter((params) => params.name === 'info')
     .map((params) => [params._meta?.[SESSION_META_KEY], params.arguments]);
+}
+
+export async function intoCopy(hosted: Hosted, room: Room): Promise<void> {
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: room.ref, name: 'Plan' });
+  await hosted.result(lastCall());
+  room.copy = join(hosted.workspace, 'copies', 'Plan', room.handle);
 }
 
 export function upload(hosted: Hosted, room: Room, ...flags: string[]): Promise<HouseRun> {

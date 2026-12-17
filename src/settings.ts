@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { house } from './api.ts';
 import { agentSessionCaller } from './bridge.ts';
 import { KIT_RELEASE } from './harnesses.ts';
-import { LocalCopies } from './copies.ts';
+import { LocalCopies, sweptIn } from './copies.ts';
 import {
   earlierPrefix,
   enrolled,
@@ -13,6 +13,7 @@ import {
   kitHome,
   readDisconnected,
   oneFolder,
+  ownRooms,
   readConfiguration,
   readHome,
   repositoriesFolder,
@@ -22,8 +23,10 @@ import {
   writeHome,
 } from './home.ts';
 import { askOwner, holdOwner } from './owner.ts';
+import { merged, type Placement } from './read-only.ts';
+import { detachRooms } from './read-only-mount.ts';
 import { placeSkills } from './skills.ts';
-import { followRoot, merged, present, within, type Placement } from './workspace.ts';
+import { followRoot, present, within } from './workspace.ts';
 
 export interface SettingsChange {
   skills?: KitSkills;
@@ -44,9 +47,9 @@ interface Move {
   kept?: string[];
 }
 
-const FOLDERS = ['agents', 'rooms', 'conversations', 'copies'] as const;
+const FOLDERS = ['agents', 'rooms', 'conversations', 'copies', 'set-aside'] as const;
 const RECORDS = join('local-copies', 'rooms');
-const FOLLOWED = [RECORDS, ...['conversations', 'places', 'sessions', 'cli-sessions'].map((records) => join('local-copies', records))];
+const FOLLOWED = [RECORDS, ...['conversations', 'places', 'sessions', 'cli-sessions', 'set-aside'].map((records) => join('local-copies', records))];
 const MOVE = 'workspace-move.json';
 const WORKING = 'an Agent is working; change the workspace once its turn ends';
 const UNCHOSEN = "Kit is logged out, so it cannot tell which Agents' folders their owners chose";
@@ -68,7 +71,8 @@ export async function heldSettings(): Promise<KitSettings> {
 }
 
 async function followed(from: string, to: string, kept: readonly string[]): Promise<void> {
-  for (const records of FOLLOWED) await followRoot(join(kitHome(), records), from, to, kept);
+  const held = from === kitHome() || to === kitHome() ? kept : [...kept, ownRooms()];
+  for (const records of FOLLOWED) await followRoot(join(kitHome(), records), from, to, held);
 }
 
 function placing(kept: readonly string[]): (source: string) => Placement {
@@ -117,6 +121,8 @@ async function clonesHeld(): Promise<string | null> {
 
 async function forward({ from, to, kept = [] }: Move): Promise<void> {
   await mkdir(to, { recursive: true, mode: 0o700 });
+  await detachRooms(from);
+  await sweptIn(from);
   for (const name of FOLDERS) await merged(join(from, name), join(to, name), placing(kept));
   await followed(from, to, kept);
   await writeConfiguration({ ...(await storedConfiguration()), workspace: to });
@@ -124,6 +130,7 @@ async function forward({ from, to, kept = [] }: Move): Promise<void> {
 }
 
 async function backward({ from, to, kept = [] }: Move): Promise<void> {
+  await detachRooms(to);
   for (const name of FOLDERS) await merged(join(to, name), join(from, name), placing([]));
   await followed(to, from, kept);
   await rm(join(kitHome(), MOVE), { force: true });
@@ -242,6 +249,7 @@ export async function applySettings(change: SettingsChange, kit: Working, copies
     kit.end();
     await writeHome(MOVE, move);
     const failure = await finished(move);
+    await copies.guarded();
     if (failure !== null) return { refused: `the workspace could not be moved to ${move.to}: ${failure}`, ended: true };
   }
   if (change.skills !== undefined) await changeSkills(change.skills, copies);

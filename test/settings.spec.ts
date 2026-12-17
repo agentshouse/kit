@@ -7,7 +7,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { catalogue, serveCatalogue } from './catalogue.ts';
 import { settle, startHouse, until } from './double.ts';
 import { GIT_IDENTITY, hostKit, lastCall, type Hosted } from './environment.ts';
-import { accountOf, alive, runKit, temporaryDirectory, temporaryHome } from './kit.ts';
+import { accountOf, alive, cleared, runKit, temporaryDirectory, temporaryHome } from './kit.ts';
 
 const HOUSE = 'https://house.example';
 const NAMES = listSkills()
@@ -66,7 +66,7 @@ async function followed(home: string, workspace: string): Promise<void> {
 
 async function otherFilesystem(): Promise<string> {
   const root = join('/dev/shm', `kit-settings-${randomUUID()}`);
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  onTestFinished(() => cleared(root));
   return join(root, 'workspace');
 }
 

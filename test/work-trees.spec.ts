@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { expect, it } from 'vitest';
 import { GIT_IDENTITY, hostKit, lastCall, type Hosted } from './environment.ts';
 import { filesUnder } from './kit.ts';
-import { house, manifestAt, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { house, intoCopy, manifestAt, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const OTHER_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 2]);
@@ -103,21 +103,14 @@ async function leavesBoth(hosted: Hosted, notes: Room, folder: string): Promise<
 
 it("uploads a Session's copy holding a clone with a .git folder and its worktree with a .git file without either, naming each, records nothing of them, leaves them as they were at a download and keeps the copy at the Session's deletion", async () => {
   const { hosted, notes } = await staged();
-  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
-  expect(await hosted.result(lastCall())).toMatchObject({ harness_session_id: expect.any(String) });
-  const copy = join(hosted.workspace, 'copies', 'Plan', 'notebook');
+  await intoCopy(hosted, notes);
+  const copy = notes.repository;
 
   await leavesBoth(hosted, notes, copy);
 
   hosted.call({ kind: 'kill', session_id: 'agent-session-1', agent_id: 'agent-1', deleted: true });
-  expect(await hosted.result(lastCall())).toEqual({ kept: [{ room_ref: notes.ref, path: copy }] });
+  expect(await hosted.result(lastCall())).toEqual({});
   expect(await readFile(join(copy, 'app', 'README.md'), 'utf8')).toBe('the app\n');
-});
-
-it("uploads a Room's folder holding a clone with a .git folder and its worktree with a .git file without either, naming each, records nothing of them and leaves them as they were at a download", async () => {
-  const { hosted, notes } = await staged();
-
-  await leavesBoth(hosted, notes, notes.repository);
 });
 
 it("keeps in the Room the files a folder held before it gained a .git: an upload sends nothing of them, their manifest entries stay, and a download, with its attachments too, and a house update there write and remove nothing in the folder", async () => {
@@ -128,6 +121,7 @@ it("keeps in the Room the files a folder held before it gained a .git: an upload
   for (const name of ['one', 'two', 'three', 'four']) notes.put(`code/${name}.md`, `${name}\n`);
   notes.upload('code/cover.jpg', JPEG);
   expect(await rooms.download([notes])).toMatchObject({ status: 0 });
+  await intoCopy(hosted, notes);
   const code = join(notes.repository, 'code');
   const held = (await manifestOf(notes)).files;
   const entries = Object.fromEntries(Object.entries(held).filter(([path]) => path.startsWith('code/')));
@@ -152,7 +146,7 @@ it("keeps in the Room the files a folder held before it gained a .git: an upload
   notes.upload('code/cover.jpg', OTHER_JPEG);
   notes.remove('code/four.md');
 
-  expect(await rooms.download([notes], '--with-attachments')).toMatchObject({ status: 0, stderr: '' });
+  expect(await house(hosted, notes.repository, 'download', '--with-attachments')).toMatchObject({ status: 0, stderr: '' });
 
   expect(await tree(code)).toEqual(before);
   const downloaded = (await manifestOf(notes)).files;
@@ -174,12 +168,13 @@ it("leaves a held attachment under a folder that gained a .git, its file and its
   notes.put('plan.md', 'Plant beans\n');
   notes.upload('code/logo.jpg', JPEG);
   expect(await rooms.download([notes], '--with-attachments')).toMatchObject({ status: 0 });
+  await intoCopy(hosted, notes);
   const held = (await manifestOf(notes)).files['code/logo.jpg'];
   git(join(notes.repository, 'code'), 'init', '--quiet', '--initial-branch=main');
   notes.upload('code/logo.jpg', OTHER_JPEG);
   const fetched = hosted.store.requests.length;
 
-  expect(await rooms.download([notes])).toMatchObject({ status: 0, stderr: '' });
+  expect(await house(hosted, notes.repository, 'download')).toMatchObject({ status: 0, stderr: '' });
 
   expect(await readFile(join(notes.repository, 'code/logo.jpg'))).toEqual(JPEG);
   expect((await manifestOf(notes)).files['code/logo.jpg']).toEqual(held);
@@ -194,6 +189,7 @@ it("leaves the files of a folder that gained a .git as they were when House answ
   notes.put('code/links.md', 'See [the plan](../plan.md).\n');
   notes.put('code/clash.md', 'one\n');
   expect(await rooms.download([notes])).toMatchObject({ status: 0 });
+  await intoCopy(hosted, notes);
   notes.put('code/clash.md', 'one, theirs\n');
   await writeFile(join(notes.repository, 'code', 'clash.md'), 'one, mine\n');
   expect(await upload(hosted, notes)).toMatchObject({ status: 1 });

@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { hostKit, lastCall, type Hosted } from './environment.ts';
+import { HELD_SAVES, hostKit, lastCall, type Hosted } from './environment.ts';
 import { accountOf, runKit, stop, temporaryDirectory, temporaryHome } from './kit.ts';
-import { digest, fileReads, house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { digest, fileReads, house, intoCopy, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const DISK_WRITES = fileURLToPath(new URL('./disk-writes.ts', import.meta.url));
 
@@ -111,7 +111,7 @@ it('changes no Local copy on the agents One-way call or a Kit call, and still ta
   expect(await text(room, 'a.md')).toBe('a\n');
 });
 
-it('copies every Room it may sync as a plain folder as soon as it connects, and a reconnect copies none again and leaves the work in them', async () => {
+it('copies every Room it may sync as a plain folder as soon as it connects, and a reconnect copies none again', async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -126,20 +126,16 @@ it('copies every Room it may sync as a plain folder as soon as it connects, and 
   expect((await readdir(notes.repository)).sort()).toEqual(['a.md']);
   expect(await manifestOf(design)).toEqual({ room_ref: design.ref, files: { 'brief.md': { revision: design.revision('brief.md'), sha256: digest('Brief\n'), bytes: 6 } } });
   expect(enumerations(hosted)).toEqual([]);
-  await writeFile(join(notes.repository, 'a.md'), 'a, local\n');
-  await writeFile(join(notes.repository, 'draft.md'), 'draft\n');
   const copied = zeroEnumerations(hosted).length;
 
   await hosted.restart();
 
   expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
   expect(zeroEnumerations(hosted)).toHaveLength(copied);
-  expect(await text(notes, 'a.md')).toBe('a, local\n');
-  expect(await text(notes, 'draft.md')).toBe('draft\n');
 });
 
 it("keeps a copied Room's documents at its root beside capture/ and collaboration/, marks what it may not write read-only, and makes no Git state", async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.write = ['ROOM.md', 'plans'];
@@ -158,6 +154,7 @@ it("keeps a copied Room's documents at its root beside capture/ and collaboratio
     'capture/mail/inbox/_provenance/one.md',
     'capture/mail/inbox/one.md',
   ]);
+  await intoCopy(hosted, room);
   await writeFile(join(room.repository, 'archive/old.md'), 'changed here\n');
   await writeFile(join(room.repository, 'plans/q4.md'), 'Ship it, edited\n');
 
@@ -165,18 +162,19 @@ it("keeps a copied Room's documents at its root beside capture/ and collaboratio
   expect(room.batches.flat().map((change) => change.path)).toEqual(['rooms/notebook/plans/q4.md']);
 
   room.put('archive/old.md', 'Read only, from House\n');
-  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: updated(room) });
+  expect(await house(hosted, room.repository, 'download')).toMatchObject({ status: 0, stdout: updated(room) });
   expect(await text(room, 'archive/old.md')).toBe('Read only, from House\n');
 });
 
 it('overwrites a file House changed only while it is unchanged here, keeps one changed here and a path House added that the copy holds, names each, and the next upload merges it', async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('a.md', 'a\n');
   room.put('b.md', 'one\ntwo\nthree\n');
   room.put('gone.md', 'gone\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   const b = room.revision('b.md');
   await writeFile(join(room.repository, 'b.md'), 'one\ntwo\nTHREE\n');
   await writeFile(join(room.repository, 'c.md'), 'c, mine\n');
@@ -186,7 +184,7 @@ it('overwrites a file House changed only while it is unchanged here, keeps one c
   room.put('c.md', 'c, theirs\n');
   room.put('d.md', 'd\n');
   room.remove('gone.md');
-  const downloaded = await house(hosted, '/', 'download');
+  const downloaded = await house(hosted, room.repository, 'download');
 
   expect(downloaded).toEqual({
     status: 0,
@@ -222,32 +220,34 @@ it('overwrites a file House changed only while it is unchanged here, keeps one c
   expect(room.files.get('b.md')!.content).toBe('ONE\ntwo\nTHREE\n');
   expect(room.files.get('c.md')!.content).toBe('c, theirs and mine\n');
   expect(await text(room, 'b.md')).toBe('ONE\ntwo\nTHREE\n');
-  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await house(hosted, room.repository, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 });
 
 it("says nothing came from House when a download reads back only the copy's own upload", async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('Meeting notes.md', 'notes\n');
   room.put('a.md', 'a\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   await writeFile(join(room.repository, 'Meeting notes.md'), 'notes, edited\n');
   await writeFile(join(room.repository, 'a.md'), 'a, edited\n');
 
   expect(await upload(hosted, room)).toMatchObject({ status: 0 });
 
-  expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'Nothing new from House.\n', stderr: '' });
+  expect(await house(hosted, room.repository, 'download')).toEqual({ status: 0, stdout: 'Nothing new from House.\n', stderr: '' });
 });
 
 it("brings House's changes into a copy reading only the files they name, so a file here no change names is never read", async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('a.md', 'a\n');
   room.put('b.md', 'b\n');
   room.upload('photo.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   await writeFile(join(room.repository, 'mine.md'), 'mine\n');
   await chmod(join(room.repository, 'mine.md'), 0);
   await chmod(join(room.repository, 'b.md'), 0);
@@ -256,7 +256,7 @@ it("brings House's changes into a copy reading only the files they name, so a fi
   room.put('c.md', 'c\n');
   room.remove('photo.jpg');
 
-  expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 2 files updated from House\n', stderr: '' });
+  expect(await house(hosted, room.repository, 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 2 files updated from House\n', stderr: '' });
   expect(await text(room, 'a.md')).toBe('a, from House\n');
   expect(await text(room, 'c.md')).toBe('c\n');
   expect(existsSync(join(room.repository, 'photo.jpg'))).toBe(false);
@@ -265,7 +265,7 @@ it("brings House's changes into a copy reading only the files they name, so a fi
 });
 
 it("brings House's change and removal into files the copy holds under a decomposed form of their names", async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   const changed = 'Notes/Café.md';
@@ -273,12 +273,13 @@ it("brings House's change and removal into files the copy holds under a decompos
   room.put(changed, 'one\n');
   room.put(removed, 'two\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   for (const path of [changed, removed]) await rename(join(room.repository, path), join(room.repository, path.normalize('NFD')));
 
   room.put(changed, 'one, from House\n');
   room.remove(removed);
 
-  expect(await house(hosted, '/', 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 2 files updated from House\n', stderr: '' });
+  expect(await house(hosted, room.repository, 'download')).toEqual({ status: 0, stdout: 'rooms/notebook: 2 files updated from House\n', stderr: '' });
   expect(await readdir(join(room.repository, 'Notes'))).toEqual(['Café.md']);
   expect(await readFile(join(room.repository, changed.normalize('NFD')), 'utf8')).toBe('one, from House\n');
   expect(Object.keys((await manifestOf(room)).files)).toEqual([changed]);
@@ -319,7 +320,6 @@ it('moves or removes each attachment the copy holds as the Room does, records ev
   room.upload('photos/new.jpg', JPEG);
   expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0, stdout: updated(room) });
   expect(await readFile(join(room.repository, 'photos/new.jpg'))).toEqual(JPEG);
-  expect(await upload(hosted, room)).toMatchObject({ stdout: 'Nothing to upload: rooms/notebook matches House.\n' });
 });
 
 it("leaves a held attachment's file and entry as they were where the bytes of its new revision fail their SHA-256 check, and the next download brings that revision", async () => {
@@ -412,20 +412,17 @@ it.each([2, 3, 5])(
   },
 );
 
-it('reads a Room whole again when its grant changed or House no longer holds its position, keeping what changed here', async () => {
+it('reads a Room whole again when its grant changed or House no longer holds its position', async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const copied = ['notebook', 'regranted', 'expired'].map((handle) => rooms.room(handle));
   const [notes, regranted, expired] = copied as [Room, Room, Room];
   for (const room of copied) {
     room.put('a.md', 'a\n');
-    room.put('mine.md', 'mine\n');
   }
   await rooms.download(copied);
   for (const room of copied) {
     room.put('a.md', `a, from House to ${room.handle}\n`);
-    room.put('mine.md', 'theirs\n');
-    await writeFile(join(room.repository, 'mine.md'), 'mine, edited\n');
   }
   regranted.protected = [...regranted.protected, 'archive'];
   rooms.expired.add(expired.ref);
@@ -434,13 +431,12 @@ it('reads a Room whole again when its grant changed or House no longer holds its
 
   for (const room of copied) {
     expect(await text(room, 'a.md')).toBe(`a, from House to ${room.handle}\n`);
-    expect(await text(room, 'mine.md')).toBe('mine, edited\n');
   }
   expect(chunkLists(hosted)).toEqual([{ prefixes: [regranted.root] }, { prefixes: [expired.root] }]);
-  expect(enumerations(hosted)).toContainEqual({ prefixes: [notes.root, expired.root], positions: [at(notes, 3), at(expired, 3)] });
+  expect(enumerations(hosted)).toContainEqual({ prefixes: [notes.root, expired.root], positions: [at(notes, 2), at(expired, 2)] });
 });
 
-it("renames a copy's folder with the handle House names, every file in it, unuploaded and conflicted ones included, keeping its record and its manifest in Kit home, and builds its paths with that handle", async () => {
+it("renames a copy's folder with the handle House names keeping its record and its manifest in Kit home, and builds its paths with that handle", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -448,11 +444,6 @@ it("renames a copy's folder with the handle House names, every file in it, unupl
   room.put('c.md', 'c\n');
   await rooms.download([room]);
   const earlier = room.repository;
-  await writeFile(join(earlier, 'c.md'), 'c, mine\n');
-  room.put('c.md', 'c, from House\n');
-  expect(await upload(hosted, room)).toMatchObject({ status: 1 });
-  await writeFile(join(earlier, 'draft.md'), 'draft, not uploaded\n');
-  const conflicted = await text(room, 'c.md');
 
   room.rehandle('renamed-notes');
   room.put('a.md', 'a, from House\n');
@@ -462,13 +453,9 @@ it("renames a copy's folder with the handle House names, every file in it, unupl
   expect(existsSync(earlier)).toBe(false);
   expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'renamed-notes', repository: room.repository });
   expect(await text(room, 'a.md')).toBe('a, from House\n');
-  expect(await text(room, 'draft.md')).toBe('draft, not uploaded\n');
-  expect(await text(room, 'c.md')).toBe(conflicted);
-  expect((await manifestOf(room)).files['c.md']).toMatchObject({ conflicted: true });
+  expect(await text(room, 'c.md')).toBe('c\n');
   expect(manifestPath(hosted.home, room.repository)).toBe(join(hosted.home, 'local-copies', 'rooms', `${room.ref}.house`));
   expect(existsSync(join(room.repository, '.house'))).toBe(false);
-  await writeFile(join(room.repository, 'c.md'), 'c, resolved\n');
-  expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'House accepted 2 files of rooms/renamed-notes.\n' });
 });
 
 it("sets aside the folder of a Room it no longer follows as ' (kept)' where another Room's folder takes its name, every file kept, and leaves the folder of a Room it stopped following under its name", async () => {
@@ -477,10 +464,6 @@ it("sets aside the folder of a Room it no longer follows as ' (kept)' where anot
   const [notes, design, lowered] = ['notebook', 'design', 'lowered'].map((handle) => rooms.room(handle)) as [Room, Room, Room];
   for (const room of [notes, design, lowered]) room.put('a.md', `a of ${room.handle}\n`);
   await rooms.download([notes, design, lowered]);
-  await writeFile(join(notes.repository, 'draft.md'), 'draft, not uploaded\n');
-  const taken = join(hosted.workspace, 'rooms', 'notebook (kept)');
-  await mkdir(taken);
-  await writeFile(join(taken, 'mine.md'), 'mine\n');
   const left = notes.repository;
   await rooms.download([design]);
   notes.rehandle('old-notes');
@@ -490,13 +473,11 @@ it("sets aside the folder of a Room it no longer follows as ' (kept)' where anot
 
   expect(design.repository).toBe(left);
   expect(await text(design, 'a.md')).toBe('a of design\n');
-  const kept = join(hosted.workspace, 'rooms', 'notebook (kept) 2');
+  const kept = join(hosted.workspace, 'rooms', 'notebook (kept)');
   expect(await readFile(join(kept, 'a.md'), 'utf8')).toBe('a of notebook\n');
-  expect(await readFile(join(kept, 'draft.md'), 'utf8')).toBe('draft, not uploaded\n');
-  expect(await readFile(join(taken, 'mine.md'), 'utf8')).toBe('mine\n');
   expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`), 'utf8'))).toMatchObject({ repository: kept });
   expect(await text(lowered, 'a.md')).toBe('a of lowered\n');
-  expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['lowered', 'notebook', 'notebook (kept)', 'notebook (kept) 2']);
+  expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['lowered', 'notebook', 'notebook (kept)']);
 });
 
 it("keeps a Room's folder an Agent's owner chose as its launch directory through a handle change, and leaves it where another Room's folder is to take its name, saying so", async () => {
@@ -508,12 +489,11 @@ it("keeps a Room's folder an Agent's owner chose as its launch directory through
   notes.put('a.md', 'a\n');
   design.put('brief.md', 'Brief\n');
   await rooms.download([notes, design]);
-  await writeFile(join(chosen, 'draft.md'), 'draft\n');
 
   notes.rehandle('renamed-notes');
   expect((await rooms.download([notes, design])).status).toBe(0);
 
-  expect(await readFile(join(chosen, 'draft.md'), 'utf8')).toBe('draft\n');
+  expect(await readFile(join(chosen, 'a.md'), 'utf8')).toBe('a\n');
   expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'renamed-notes', repository: chosen });
   design.rehandle('notebook');
   expect(await rooms.download([notes, design])).toMatchObject({
@@ -548,15 +528,14 @@ it("reads which folders its Agents' owners chose from House for a download befor
 
 const DENIED = 'operation_denied: you may not write here; the Room owner grants Room access, your User widens an Agent at /agents';
 
-async function unfollowed(rooms: Rooms): Promise<{ notes: Room; design: Room }> {
+async function unfollowed(rooms: Rooms, held: (notes: Room) => Promise<void> = async () => {}): Promise<{ notes: Room; design: Room }> {
   const notes = rooms.room('notebook');
   notes.put('a.md', 'a\n');
   notes.put('capture/mail/one.md', 'one\n');
   const design = rooms.room('design');
   design.put('brief.md', 'Brief\n');
   await rooms.download([notes, design]);
-  await writeFile(join(notes.repository, 'a.md'), 'a, local\n');
-  await writeFile(join(notes.repository, 'draft.md'), 'draft\n');
+  await held(notes);
   expect(await rooms.download([design])).toMatchObject({ status: 0, stdout: `${notes.root}: no longer followed; kept as it is\n` });
   return { notes, design };
 }
@@ -572,15 +551,17 @@ it('keeps a Room House no longer answers with its files and record, says once th
   expect(await rooms.download([design])).toMatchObject({ status: 0, stdout: updated(design) });
 
   expect(JSON.stringify(hosted.house.requests.slice(asked).filter((request) => request.path.startsWith('/kit/door/')))).not.toContain(notes.ref);
-  expect(await text(notes, 'a.md')).toBe('a, local\n');
-  expect(await text(notes, 'draft.md')).toBe('draft\n');
+  expect(await text(notes, 'a.md')).toBe('a\n');
   expect(existsSync(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`))).toBe(true);
 });
 
-it("sends an upload from a Room it no longer follows to House and prints House's refusal, changing nothing here", async () => {
-  const hosted = await hostKit();
+it("sends an upload from a Session's copy of a Room it no longer follows to House and prints House's refusal, changing nothing here", async () => {
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
-  const { notes } = await unfollowed(rooms);
+  const { notes } = await unfollowed(rooms, async (room) => {
+    await intoCopy(hosted, room);
+    await writeFile(join(room.repository, 'a.md'), 'a, local\n');
+  });
   const manifest = await manifestOf(notes);
   rooms.refusesBatches = [{ status: 403, body: { error: { code: 'operation_denied', message: DENIED, retryable: false } } }];
 
@@ -591,7 +572,7 @@ it("sends an upload from a Room it no longer follows to House and prints House's
   expect(notes.files.get('a.md')!.content).toBe('a\n');
 });
 
-it('catches a Room House answers again up from the position it kept, reading no chunk, and keeps what changed here', async () => {
+it('catches a Room House answers again up from the position it kept, reading no chunk', async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const { notes, design } = await unfollowed(rooms);
@@ -604,17 +585,15 @@ it('catches a Room House answers again up from the position it kept, reading no 
   expect(chunkLists(hosted)).toEqual([]);
   expect(enumerations(hosted).slice(enumerated)).toEqual([{ prefixes: [notes.root, design.root], positions: [position, at(design)] }]);
   expect(await text(notes, 'b.md')).toBe('b, from House\n');
-  expect(await text(notes, 'a.md')).toBe('a, local\n');
-  expect(await upload(hosted, notes)).toMatchObject({ status: 0, stdout: 'House accepted 2 files of rooms/notebook.\n' });
-  expect(notes.files.get('a.md')!.content).toBe('a, local\n');
 });
 
 it('keeps a file holding the conflict markers an upload wrote through a download that brings a newer change of it, and the resolution merges with that change', async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('plan.md', 'one\ntwo\nthree\nfour\nfive\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   room.put('plan.md', 'one\nTWO, theirs\nthree\nfour\nfive\n');
   const conflicted = room.revision('plan.md');
   await writeFile(join(room.repository, 'plan.md'), 'one\ntwo, mine\nthree\nfour\nfive\n');
@@ -622,7 +601,7 @@ it('keeps a file holding the conflict markers an upload wrote through a download
   const marked = await text(room, 'plan.md');
   room.put('plan.md', 'one\nTWO, theirs\nthree\nfour\nFIVE\n');
 
-  expect(await house(hosted, '/', 'download')).toEqual({
+  expect(await house(hosted, room.repository, 'download')).toEqual({
     status: 0,
     stdout: "rooms/notebook/plan.md: changed here, so House's change was not brought; the next save merges it\n",
     stderr: '',
@@ -637,12 +616,13 @@ it('keeps a file holding the conflict markers an upload wrote through a download
 });
 
 it("brings a copy back from a Kit's time away to the moves House made meanwhile: a file unchanged here follows its move, a file changed here takes its change to where House moved it, and no moved-away path comes back", async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('old/plan.md', 'plan\n');
   room.put('old/memo.md', 'one\ntwo\nthree\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
 
   await hosted.restart(async () => {
     room.move('old/plan.md', 'plan.md');
@@ -661,19 +641,21 @@ it("brings a copy back from a Kit's time away to the moves House made meanwhile:
 });
 
 it('takes a document and an attachment changed here to where House moved them, names each, and the next save sends them there', async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('old/memo.md', 'one\ntwo\nthree\n');
   room.upload('old/photo.jpg', JPEG);
   await rooms.download([room], '--with-attachments');
+  await intoCopy(hosted, room);
   const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn here')]);
   await writeFile(join(room.repository, 'old/memo.md'), 'one\ntwo\nTHREE\n');
+  await rm(join(room.repository, 'old/photo.jpg'));
   await writeFile(join(room.repository, 'old/photo.jpg'), redrawn);
 
   room.move('old/memo.md', 'memo.md');
   room.move('old/photo.jpg', 'photo.jpg');
-  const downloaded = await house(hosted, '/', 'download');
+  const downloaded = await house(hosted, room.repository, 'download');
 
   expect(downloaded).toEqual({
     status: 0,
@@ -695,19 +677,20 @@ it('takes a document and an attachment changed here to where House moved them, n
 });
 
 it('keeps a file changed here where House moved it onto a path this copy also changed, losing neither change', async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('old/memo.md', 'one\ntwo\nthree\n');
   room.put('memo.md', 'memo\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   await writeFile(join(room.repository, 'old/memo.md'), 'one\ntwo\nTHREE\n');
   await writeFile(join(room.repository, 'memo.md'), 'memo, mine\n');
 
   room.remove('memo.md');
   room.move('old/memo.md', 'memo.md');
 
-  expect(await house(hosted, '/', 'download')).toEqual({
+  expect(await house(hosted, room.repository, 'download')).toEqual({
     status: 0,
     stdout: [
       "rooms/notebook/memo.md: changed here, so House's change was not brought; the next save merges it",

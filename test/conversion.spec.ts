@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { clocked, GIT_IDENTITY, hostKit, type Hosted } from './environment.ts';
-import { digest, house, manifestOf, serveRooms, upload, type Room } from './rooms.ts';
+import { unmarked } from './kit.ts';
+import { asides } from './refused-writes.ts';
+import { digest, house, manifestOf, serveRooms, type Room } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const COVER = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66]);
@@ -30,7 +32,7 @@ async function gitState(repository: string): Promise<Record<string, string>> {
   return Object.fromEntries(await Promise.all(kept.map(async (path) => [path, digest(await readFile(join(folder, path)))] as const)));
 }
 
-it("converts a copy an earlier Kit kept as a Git repository once, at the connection of its first start on this release, keeping its working files and saving the change never pushed, leaving its .git unread, and removing only what Kit wrote", async () => {
+it("converts a copy an earlier Kit kept as a Git repository once, at the connection of its first start on this release, setting aside the change never pushed and its .git with it, and sending neither", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -44,6 +46,7 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
   const position = room.position;
   rooms.answered = [room];
   const repository = room.repository;
+  await unmarked(hosted.workspace);
   await put(join(repository, 'plan.md'), 'one\ntwo\nmine, not pushed\n');
   await put(join(repository, 'memo.md'), 'memo\n');
   await put(join(repository, 'behind.md'), 'behind, first\n');
@@ -86,18 +89,19 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
   );
   room.put('memo.md', 'memo, from House\n');
   await hosted.restart();
-  await until(() => (room.files.get('plan.md')!.content === 'one\ntwo\nmine, not pushed\n' ? true : undefined));
+  await until(async () => (await asides(hosted.workspace, 'notebook')).some(({ files }) => 'plan.md' in files));
 
   const downloaded = await house(hosted, '/', 'download');
 
   expect(downloaded).toEqual({ status: 0, stdout: 'Nothing new from House.\n', stderr: '' });
-  expect((await readdir(repository)).sort()).toEqual(['.git', 'behind.md', 'capture', 'memo.md', 'photo.jpg', 'plan.md']);
-  expect(await readFile(join(repository, 'plan.md'), 'utf8')).toBe('one\ntwo\nmine, not pushed\n');
+  expect((await readdir(repository)).sort()).toEqual(['behind.md', 'capture', 'memo.md', 'photo.jpg', 'plan.md']);
+  expect(await readFile(join(repository, 'plan.md'), 'utf8')).toBe('one\ntwo\n');
   expect(await readFile(join(repository, 'memo.md'), 'utf8')).toBe('memo, from House\n');
   expect(await readFile(join(repository, 'behind.md'), 'utf8')).toBe('behind, second\n');
-  expect(existsSync(join(repository, '.git', 'refs', 'house'))).toBe(false);
-  expect(existsSync(join(repository, '.git', 'house-uploads'))).toBe(false);
-  expect(await gitState(repository)).toEqual(held);
+  const [aside, ...more] = await asides(hosted.workspace, 'notebook');
+  expect(more).toEqual([]);
+  expect(Object.entries(aside!.files).filter(([path]) => !path.startsWith('.git/'))).toEqual([['plan.md', 'one\ntwo\nmine, not pushed\n']]);
+  expect(await gitState(aside!.time)).toEqual(held);
   expect(await manifestOf(room)).toEqual({
     room_ref: room.ref,
     files: {
@@ -107,25 +111,24 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
       'cover.jpg': { revision: room.revision('cover.jpg'), sha256: digest(COVER), bytes: COVER.length, skipped: true },
       'memo.md': { revision: room.revision('memo.md'), sha256: digest('memo, from House\n'), bytes: 17 },
       'photo.jpg': { revision: photo, sha256: digest(JPEG), bytes: JPEG.length },
-      'plan.md': { revision: room.revision('plan.md'), sha256: digest('one\ntwo\nmine, not pushed\n'), bytes: 25 },
+      'plan.md': { revision: room.revision('plan.md'), sha256: digest('one\ntwo\n'), bytes: 8 },
     },
   });
   const converted = JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>;
   expect(Object.keys(converted).sort()).toEqual(['key', 'log_epoch', 'position', 'protected', 'repository', 'room_handle', 'room_ref', 'write']);
 
-  expect(await upload(hosted, room)).toEqual({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n', stderr: '' });
-  const sent = hosted.house.requests.filter((request) => request.path === '/kit/door/update').map((request) => (request.body as { changes: unknown }).changes);
-  expect(sent).toEqual([[{ op: 'write', path: 'rooms/notebook/plan.md', content: 'one\ntwo\nmine, not pushed\n', base: plan }]]);
-  expect(git(repository, 'log', '--format=%s')).toBe('House rooms/notebook\n');
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
+  expect(git(aside!.time, 'log', '--format=%s')).toBe('House rooms/notebook\n');
 });
 
 function conversionReads(hosted: Hosted): number {
   return hosted.house.requests.filter((request) => request.path === '/kit/door/room-chunks/list' || request.path === '/kit/door/files/revisions/list').length;
 }
 
-const LATER = /the next save from \d\d:\d\d UTC converts it/;
+const LATER = /the next download from \d\d:\d\d UTC converts it/;
 
 async function earlierCopy(hosted: Hosted, room: Room, files: Record<string, string>, manifests: string[][], position = room.position): Promise<string> {
+  await unmarked(hosted.workspace);
   for (const [path, content] of Object.entries(files)) await put(join(room.repository, path), content);
   git(room.repository, 'init', '-q', '-b', 'main');
   git(room.repository, 'add', '-A');
@@ -154,7 +157,7 @@ async function earlierCopy(hosted: Hosted, room: Room, files: Record<string, str
   return record;
 }
 
-it("converts a copy an earlier Kit kept holding a clone with a .git folder, leaving the clone as it was and recording nothing of it", async () => {
+it("converts a copy an earlier Kit kept holding a clone with a .git folder, setting the clone aside whole", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -165,6 +168,7 @@ it("converts a copy an earlier Kit kept holding a clone with a .git folder, leav
   rooms.answered = [room];
   const repository = room.repository;
   const app = join(repository, 'app');
+  await unmarked(hosted.workspace);
   await put(join(repository, 'plan.md'), 'one\n');
   await put(join(app, 'README.md'), 'my app\n');
   await put(join(app, '_provenance', 'notes.md'), 'my source\n');
@@ -198,19 +202,17 @@ it("converts a copy an earlier Kit kept holding a clone with a .git folder, leav
 
   expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stderr: '' });
 
-  expect(await readFile(join(app, 'README.md'), 'utf8')).toBe('my app\n');
-  expect(await readFile(join(app, '_provenance', 'notes.md'), 'utf8')).toBe('my source\n');
-  expect(existsSync(join(app, 'notes.md'))).toBe(false);
-  expect(await gitState(app)).toEqual(held);
-  expect(Object.keys((await manifestOf(room)).files)).toEqual(['plan.md']);
-  expect(await upload(hosted, room)).toEqual({
-    status: 0,
-    stdout: 'Nothing to upload: rooms/notebook matches House.\nrooms/notebook/app: not uploaded, as it holds a Git work tree\n',
-    stderr: '',
-  });
+  const aside = (await asides(hosted.workspace, 'notebook')).find(({ files }) => 'app/README.md' in files);
+  const clone = join(aside!.time, 'app');
+  expect(await readFile(join(clone, 'README.md'), 'utf8')).toBe('my app\n');
+  expect(await readFile(join(clone, '_provenance', 'notes.md'), 'utf8')).toBe('my source\n');
+  expect(await gitState(clone)).toEqual(held);
+  expect(await readFile(join(app, 'README.md'), 'utf8')).toBe("House's app, newer\n");
+  expect(await readFile(join(app, 'notes.md'), 'utf8')).toBe('notes\n');
+  expect(Object.keys((await manifestOf(room)).files).sort()).toEqual(['app/README.md', 'app/_provenance/notes.md', 'app/notes.md', 'plan.md']);
 });
 
-it("brings a copy an earlier Kit kept to what House changed that it received but never applied, so its first save neither deletes House's file nor restores one House deleted", async () => {
+it("brings a copy an earlier Kit kept to what House changed that it received but never applied, setting aside the file changed here that House deleted", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -226,10 +228,11 @@ it("brings a copy an earlier Kit kept to what House changed that it received but
     [`added.md=${added}`, 'gone.md=', 'kept.md='],
   ]);
   await hosted.restart();
-  await until(() => room.files.get('kept.md'));
+  await until(async () => (await asides(hosted.workspace, 'notebook')).some(({ files }) => 'kept.md' in files));
 
-  const sent = hosted.house.requests.filter((request) => request.path === '/kit/door/update').map((request) => (request.body as { changes: unknown }).changes);
-  expect(sent).toEqual([[{ op: 'write', path: 'rooms/notebook/kept.md', content: 'kept, mine\n' }]]);
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
+  expect((await asides(hosted.workspace, 'notebook')).map(({ files }) => Object.entries(files).filter(([path]) => !path.startsWith('.git/')))).toEqual([[['kept.md', 'kept, mine\n']]]);
+  expect(existsSync(join(room.repository, 'kept.md'))).toBe(false);
   expect(await readFile(join(room.repository, 'added.md'), 'utf8')).toBe('added\n');
   expect(room.files.get('added.md')!.content).toBe('added\n');
   expect(existsSync(join(room.repository, 'gone.md'))).toBe(false);
@@ -267,23 +270,6 @@ it('keeps a copy an earlier Kit kept unconverted when House does not answer a re
   expect(JSON.parse(await readFile(record, 'utf8'))).not.toHaveProperty('manifests');
 });
 
-it('takes as the base of a file edited on an older received revision the revision the earlier record holds closest to it, so House merges the change the copy never brought at its first save', async () => {
-  const hosted = await hostKit();
-  const rooms = serveRooms(hosted);
-  const room = rooms.room('notebook');
-  const first = room.put('plan.md', 'one\ntwo\nthree\nfour\nfive\n');
-  const second = room.put('plan.md', 'ONE\ntwo\nthree\nfour\nfive\n');
-  rooms.answered = [room];
-  await earlierCopy(hosted, room, { 'plan.md': 'one\ntwo\nthree\nfour\nFIVE, mine\n' }, [[`plan.md=${first}`], [`plan.md=${second}`]]);
-  await hosted.restart();
-  await until(async () => ((await readFile(join(room.repository, 'plan.md'), 'utf8')) === 'ONE\ntwo\nthree\nfour\nFIVE, mine\n' ? true : undefined));
-
-  const sent = hosted.house.requests.filter((request) => request.path === '/kit/door/update').map((request) => (request.body as { changes: unknown }).changes);
-  expect(sent).toEqual([[{ op: 'write', path: 'rooms/notebook/plan.md', content: 'one\ntwo\nthree\nfour\nFIVE, mine\n', base: first }]]);
-  expect(room.files.get('plan.md')!.content).toBe('ONE\ntwo\nthree\nfour\nFIVE, mine\n');
-  expect(await readFile(join(room.repository, 'plan.md'), 'utf8')).toBe('ONE\ntwo\nthree\nfour\nFIVE, mine\n');
-});
-
 it('downloads every other Room when one copy an earlier Kit kept cannot be converted yet, names that copy, and exits with a failure', async () => {
   const clock = await clocked();
   const hosted = await hostKit([{}], clock.hosting);
@@ -318,7 +304,7 @@ it('downloads every other Room when one copy an earlier Kit kept cannot be conve
   expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('one, later\n');
 });
 
-it("converts a copy an earlier Kit kept across the moves House made while it was away, so a file unchanged here follows its move, a file changed here takes its change to where House moved it, and its first save sends nothing to a path House moved away", async () => {
+it("converts a copy an earlier Kit kept across the moves House made while it was away, so a file unchanged here follows its move, a file changed here is set aside and stands at its new path in House's text", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
@@ -341,17 +327,16 @@ it("converts a copy an earlier Kit kept across the moves House made while it was
   );
 
   await hosted.restart();
-  await until(() => (existsSync(join(room.repository, 'memo.md')) ? true : undefined));
-  await upload(hosted, room);
+  await until(() => (existsSync(join(room.repository, 'memo.md')) && !existsSync(join(room.repository, 'old')) ? true : undefined));
 
   expect([...room.files.keys()].sort()).toEqual(['draft.md', 'memo.md', 'plan.md']);
-  expect(room.files.get('draft.md')!.content).toBe('ONE\ntwo\nTHREE\n');
-  const sent = hosted.house.requests.filter((request) => request.path === '/kit/door/update').flatMap((request) => (request.body as { changes: { path: string }[] }).changes);
-  expect(sent.map((change) => change.path)).toEqual(['rooms/notebook/draft.md']);
+  expect(room.files.get('draft.md')!.content).toBe('ONE\ntwo\nthree\n');
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
+  expect((await asides(hosted.workspace, 'notebook')).flatMap(({ files }) => Object.entries(files).filter(([path]) => !path.startsWith('.git/')))).toEqual([['old/draft.md', 'one\ntwo\nTHREE\n']]);
   expect(existsSync(join(room.repository, 'old'))).toBe(false);
   expect(await readFile(join(room.repository, 'plan.md'), 'utf8')).toBe('plan\n');
   expect(await readFile(join(room.repository, 'memo.md'), 'utf8')).toBe('memo, later\n');
-  expect(await readFile(join(room.repository, 'draft.md'), 'utf8')).toBe('ONE\ntwo\nTHREE\n');
+  expect(await readFile(join(room.repository, 'draft.md'), 'utf8')).toBe('ONE\ntwo\nthree\n');
 });
 
 it("converts a copy an earlier Kit kept that records a document at a path House's layout no longer admits, reading that revision where House moved it, so the copy follows the move", async () => {
@@ -371,7 +356,6 @@ it("converts a copy an earlier Kit kept that records a document at a path House'
   expect(JSON.parse(await readFile(record, 'utf8'))).not.toHaveProperty('manifests');
   expect(existsSync(join(room.repository, 'settings', 'schema.yaml'))).toBe(false);
   expect(await readFile(join(room.repository, 'settings', 'schema.md'), 'utf8')).toBe('kinds: []\n');
-  expect(await upload(hosted, room)).toEqual({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n', stderr: '' });
 });
 
 it('converts a copy an earlier Kit kept that records as text a file House holds as an attachment, recording that attachment at the revision the record names', async () => {
@@ -387,5 +371,4 @@ it('converts a copy an earlier Kit kept that records as text a file House holds 
   await until(async () => ((JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>).manifests === undefined ? true : undefined));
 
   expect((await manifestOf(room)).files['bank/statement.csv']).toEqual({ revision: statement, sha256: digest(bytes), bytes: bytes.length });
-  expect(await upload(hosted, room)).toEqual({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n', stderr: '' });
 });

@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { cp, lstat, mkdir, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { cp, lstat, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import type { KitSkills } from '@agentshouse/kit-wire';
@@ -10,6 +10,7 @@ import { fetched } from './files.ts';
 import { frontmatter } from './frontmatter.ts';
 import { kitHome, readConfiguration, readEnrolment, readHome, SKILLS_RECORD, writeHome } from './home.ts';
 import { answerDocument, environmentTool } from './mcp.ts';
+import { dropped, emptyDropped, put } from './read-only.ts';
 
 interface Installed {
   version?: string;
@@ -310,16 +311,17 @@ function roomSkillFolders(folder: string, name: string): string[] {
 
 export async function removeRoomSkills(folder: string, names: readonly string[]): Promise<void> {
   if (names.length === 0) return;
-  for (const name of names) for (const path of roomSkillFolders(folder, name)) await rm(path, { recursive: true, force: true });
+  for (const name of names) for (const path of roomSkillFolders(folder, name)) await dropped(path);
   for (const skills of ROOM_SKILL_FOLDERS) {
     for (const path of [join(folder, skills), join(folder, dirname(skills))]) {
-      if (!(await rmdir(path).then(() => true, () => false))) break;
+      if (!(await emptyDropped(path))) break;
     }
   }
 }
 
 export async function placeRoomSkills(
   folder: string,
+  staging: string,
   skills: readonly Skill[],
   written: readonly string[],
   record: (names: string[]) => Promise<void>,
@@ -334,8 +336,9 @@ export async function placeRoomSkills(
   await record(names);
   for (const { name, place } of placed) {
     for (const path of roomSkillFolders(folder, name)) {
-      await mkdir(dirname(path), { recursive: true });
-      await place(path);
+      const staged = `${staging}${randomUUID()}`;
+      await place(staged);
+      await put(staged, path);
     }
   }
   return names;

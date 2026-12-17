@@ -7,7 +7,7 @@ import { stringify } from 'yaml';
 import { until, type Received } from './double.ts';
 import { hostKit, lastCall, opened, type Hosted, type McpCall } from './environment.ts';
 import { uploadTool } from './store.ts';
-import { fileCalls, house, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { fileCalls, house, intoCopy, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const REDRAWN = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66]);
@@ -250,6 +250,7 @@ it('copies and downloads a Room holding attachments with no byte read, recording
 
 it("refuses an upload in House's words when its discovery does not answer the cap, and sends nothing", async () => {
   const { hosted, room } = await copied();
+  await intoCopy(hosted, room);
   await writeFile(join(room.repository, 'plan.md'), 'one\ntwo\n');
   hosted.house.route('POST', '/kit/door/rooms/discover', () => ({
     status: 503,

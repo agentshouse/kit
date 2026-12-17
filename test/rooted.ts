@@ -11,11 +11,11 @@ function mapped(path: unknown): unknown {
   return ROOTS.some((held) => path === held || path.startsWith(`${held}/`)) ? `${root}${path}` : path;
 }
 
-const SINGLE = ['existsSync', 'readFileSync', 'readlinkSync', 'lstat', 'readdir', 'rm', 'rmdir', 'mkdir', 'readFile', 'writeFile', 'stat', 'access'];
-const DOUBLE = ['rename', 'cp'];
+const SINGLE = ['existsSync', 'readFileSync', 'readlinkSync', 'lstat', 'readdir', 'rm', 'rmdir', 'mkdir', 'readFile', 'writeFile', 'stat', 'access', 'chmod', 'unlink'];
+const DOUBLE = ['rename', 'cp', 'link'];
 
 for (const [module, names] of [
-  [fs, ['existsSync', 'readFileSync', 'readlinkSync']],
+  [fs, ['existsSync', 'readFileSync', 'readlinkSync', 'statSync', 'chmodSync']],
   [promises, [...SINGLE.filter((name) => !name.endsWith('Sync')), ...DOUBLE]],
 ] as const) {
   for (const name of names) {

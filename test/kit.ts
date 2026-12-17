@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { Writable } from 'node:stream';
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +18,24 @@ export interface KitRun {
 
 export async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'kit-account-'));
-  onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10 }));
+  onTestFinished(() => cleared(directory));
   return directory;
+}
+
+async function writable(folder: string): Promise<void> {
+  if (((await lstat(folder)).mode & 0o200) === 0) await chmod(folder, 0o755);
+  for (const entry of await readdir(folder, { withFileTypes: true })) if (entry.isDirectory()) await writable(join(folder, entry.name));
+}
+
+export async function unmarked(folder: string): Promise<void> {
+  await writable(folder);
+  for (const file of await filesUnder(folder)) if (((await lstat(file)).mode & 0o200) === 0) await chmod(file, 0o644);
+}
+
+export async function cleared(folder: string): Promise<void> {
+  await chmod(dirname(folder), 0o755).catch(() => undefined);
+  await writable(folder).catch(() => undefined);
+  await rm(folder, { recursive: true, force: true, maxRetries: 10 });
 }
 
 export async function temporaryHome(): Promise<string> {

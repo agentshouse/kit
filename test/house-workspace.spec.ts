@@ -3,8 +3,9 @@ import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, type Hosted } from './environment.ts';
-import { accountOf, runKit, stop, temporaryDirectory } from './kit.ts';
-import { house, manifestOf, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { accountOf, runKit, stop, temporaryDirectory, unmarked } from './kit.ts';
+import { asides } from './refused-writes.ts';
+import { house, manifestOf, manifestPath, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const KIT = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -34,6 +35,7 @@ async function earlierCopy(hosted: Hosted, room: Room, root: string): Promise<st
 async function earlierKit(hosted: Hosted, rooms: Room[], root: string): Promise<void> {
   stop(hosted.kit.pid);
   await hosted.kit.exited;
+  await unmarked(dirname(rooms[0]!.repository));
   for (const room of rooms) await earlierCopy(hosted, room, root);
   if (root !== hosted.workspace) {
     await rename(join(hosted.workspace, 'agents'), join(root, 'agents'));
@@ -52,6 +54,7 @@ async function copied(rooms: Rooms): Promise<{ notes: Room; design: Room }> {
   design.put('brief.md', 'Brief\n');
   await rooms.download([notes, design]);
   await rooms.download([notes]);
+  await unmarked(dirname(notes.repository));
   await writeFile(join(notes.repository, 'a.md'), 'a, changed here\n');
   await writeFile(join(notes.repository, 'new.md'), 'new here\n');
   await writeFile(join(notes.repository, 'c.md'), CONFLICTED);
@@ -80,14 +83,15 @@ it('lays out a fresh install in ~/house, its rooms and agents, and reports the A
   const folder = join(accountOf(hosted.home), 'house');
 
   expect((await readdir(folder)).sort()).toEqual(['agents', 'rooms']);
-  for (const made of [folder, join(folder, 'agents'), join(folder, 'rooms')]) expect((await stat(made)).mode & 0o777).toBe(0o700);
+  for (const made of [folder, join(folder, 'agents')]) expect((await stat(made)).mode & 0o777).toBe(0o700);
+  expect((await stat(join(folder, 'rooms'))).mode & 0o777).toBe(0o500);
   expect(await settings(hosted)).toMatchObject({ workspace: folder });
   expect((await until(() => hosted.reports[0])).agent_base).toBe(join(folder, 'agents'));
   await absent(join(hosted.home, 'agents'));
   await absent(join(hosted.home, 'rooms'));
 });
 
-it("moves an earlier workspace in Kit home to ~/house at its first start, each copy to its Room's handle with its changed, new and conflicted files and manifest, a copy it no longer follows aside, ends for its supervisor and saves the changed and new files at its next connection", async () => {
+it("moves an earlier workspace in Kit home to ~/house at its first start, each copy to its Room's handle with its changed, new and conflicted files and manifest, a copy it no longer follows aside, ends for its supervisor, and sets the changed, new and conflicted files aside at its next start, sending none", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const { notes, design } = await copied(rooms);
@@ -117,12 +121,12 @@ it("moves an earlier workspace in Kit home to ~/house at its first start, each c
   expect(await agentBase(hosted)).toBe(join(hosted.workspace, 'agents'));
 
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual([`${design.ref} (kept)`, 'notebook'].sort());
-  expect(await upload(hosted, notes)).toMatchObject({ status: 1, stderr: `house: ${notes.root}/c.md still holds conflict markers; the next save sends it once its markers go\n` });
-  await until(() => notes.files.get('new.md'));
-  expect(notes.files.get('new.md')?.content).toBe('new here\n');
-  expect(notes.files.get('a.md')?.content).toBe('a, changed here\n');
-  await writeFile(join(notes.repository, 'c.md'), 'c, resolved\n');
-  expect(await upload(hosted, notes)).toMatchObject({ status: 0, stdout: `House accepted 1 file of ${notes.root}.\n` });
+  await until(async () => (await asides(hosted.workspace, 'notebook'))[0]);
+  await until(async () => ((await readFile(join(notes.repository, 'c.md'), 'utf8').catch(() => null)) === 'c\n' ? true : undefined));
+  expect((await asides(hosted.workspace, 'notebook')).map(({ files }) => files)).toEqual([{ 'a.md': 'a, changed here\n', 'c.md': CONFLICTED, 'new.md': 'new here\n' }]);
+  expect((await readdir(notes.repository)).sort()).toEqual(['a.md', 'c.md']);
+  expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('a\n');
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
 });
 
 it('keeps a workspace its person set elsewhere at its path and lays its Local copies out there by handle', async () => {
@@ -206,7 +210,7 @@ it("keeps where they are the folders an Agent's owner chose inside the earlier w
   await hosted.restart();
   expect(await house(hosted, chosenCopy, 'upload')).toMatchObject({
     status: 1,
-    stderr: `house: ${notes.root}/c.md still holds conflict markers; the next save sends it once its markers go\n`,
+    stderr: `house: ${notes.root} is read-only here and Kit sends nothing from it; house write <path> <file> sends one document\n`,
   });
 });
 

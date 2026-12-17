@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until, type Received } from './double.ts';
 import { clocked, HELD_SAVES, hostKit, lastCall, MOVED_CLOCK, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
-import { accountOf, alive, filesUnder, temporaryDirectory } from './kit.ts';
+import { accountOf, alive, cleared, filesUnder, temporaryDirectory, unmarked } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
 import { digest, house, manifestAt as manifestFrom, manifestOf, roomRootReads, serveRooms, upload, type ManifestEntry, type Room, type Rooms } from './rooms.ts';
 
@@ -21,7 +21,6 @@ const HALTED_REMOVAL = ['--import', fileURLToPath(new URL('./halted-removal.ts',
 const NO_SAVE_MS = 4_000;
 const REFUSED_LINKS = ['--import', fileURLToPath(new URL('./refused-links.ts', import.meta.url))];
 const MEGABYTE_AND_ONE = 1_000_001;
-const LIMITED = "limit_reached: you reached today's Write limit; try again at 2026-11-17T00:00:00.000Z";
 const PAST_DEFAULT_SIZE = 10_000_001;
 // Five documents of nine hundred thousand bytes pass the four megabytes one request to House carries, so the Kit stages their batch.
 const LARGE_BATCH = ['1.md', '2.md', '3.md', '4.md', '5.md'];
@@ -245,13 +244,9 @@ it("makes a Session's copy at copies/<name>/<handle> from House's state linking 
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
   notes.upload('kept.jpg', bytes('kept bytes'));
-  notes.upload('changed.jpg', bytes('House bytes'));
-  notes.upload('unbrought.jpg', bytes('never downloaded'));
   notes.instructions = INSTRUCTIONS;
   await rooms.download([notes], '--with-attachments');
-  await rm(join(notes.repository, 'unbrought.jpg'));
-  await writeFile(join(notes.repository, 'changed.jpg'), 'changed here');
-  await writeFile(join(notes.repository, 'a.md'), 'changed here\n');
+  notes.upload('unbrought.jpg', bytes('never downloaded'));
   const copy = copyOf(hosted, 'notebook', 'Plan- Q3 - Q4-');
 
   const session = await opened(hosted, notes, 'Plan: Q3 / Q4.');
@@ -266,9 +261,8 @@ it("makes a Session's copy at copies/<name>/<handle> from House's state linking 
   expect(await readFile(join(copy, 'CLAUDE.md'), 'utf8')).toBe(IMPORTED);
   const manifest = (await manifestAt(hosted, copy)) as { kit: string[]; files: Record<string, { skipped?: true }> };
   expect(manifest.kit).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(Object.keys(manifest.files).sort()).toEqual(['a.md', 'changed.jpg', 'kept.jpg', 'unbrought.jpg']);
-  expect([manifest.files['kept.jpg']!.skipped, manifest.files['changed.jpg']!.skipped, manifest.files['unbrought.jpg']!.skipped]).toEqual([undefined, true, true]);
-  expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('changed here\n');
+  expect(Object.keys(manifest.files).sort()).toEqual(['a.md', 'kept.jpg', 'unbrought.jpg']);
+  expect([manifest.files['kept.jpg']!.skipped, manifest.files['unbrought.jpg']!.skipped]).toEqual([undefined, true]);
 
   await opened(hosted, notes, 'Plan: Q3 / Q4.', 'agent-session-2', 'agent-2');
   expect(await cwdOf(hosted, 'session/new', 1)).toBe(copyOf(hosted, 'notebook', 'Plan- Q3 - Q4- 2'));
@@ -469,7 +463,7 @@ it('downloads into each copy once at a reconnection, which a notice lost to the 
   await shows(join(copy, 'a.md'), 'one\ntwo\nthree, from House\n');
 });
 
-it("sends a batch left pending in a Session's copy only by that copy's next save, never by another Session's or the Room folder's", async () => {
+it("sends a batch left pending in a Session's copy only by that copy's next save, never by another Session's", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}]);
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
@@ -485,7 +479,6 @@ it("sends a batch left pending in a Session's copy only by that copy's next save
 
   hosted.call({ kind: 'message', session_id: 'agent-session-2', agent_id: 'agent-2', text: '@say nothing', first: false });
   await turned(hosted, 2);
-  expect(await upload(hosted, notes)).toMatchObject({ status: 0, stdout: `Nothing to upload: ${notes.root} matches House.\n` });
   expect(await house(hosted, notes.repository, 'download')).toMatchObject({ status: 0 });
   await settle();
   expect(rooms.edits()).toHaveLength(1);
@@ -498,7 +491,7 @@ it("sends a batch left pending in a Session's copy only by that copy's next save
   expect(changesOf(sent!)).toEqual([{ op: 'write', path: 'rooms/notebook/plan.md', content: 'Plant beans\ntwo\n', base: expect.any(String) }]);
   expect(changesOf(newer!)).toEqual([{ op: 'write', path: 'rooms/notebook/plan.md', content: 'Plant beans\ntwo\nthree\n', base: expect.any(String) }]);
   expect(notes.files.get('plan.md')!.content).toBe('Plant beans\ntwo\nthree\n');
-  expect(await prompt(hosted, 2)).toBe(`@sh echo three >> plan.md\nNot saved:\n- rooms/notebook/plan.md: ${LIMITED}`);
+  expect(await prompt(hosted, 2)).toBe('@sh echo three >> plan.md');
   expect(await readFile(join(copy, 'plan.md'), 'utf8')).toBe('Plant beans\ntwo\nthree\n');
 });
 
@@ -587,26 +580,11 @@ it("brings back the whole text House merged where its update answer cuts that te
   expect((saved!.body as { params: { arguments: Record<string, unknown> } }).params.arguments.long).toBe(true);
 });
 
-function reports(hosted: Hosted): Received[] {
-  return hosted.unsaved.filter((received) => received.path === '/kit/turns/not-saved/report');
-}
-
-async function reported(hosted: Hosted, count: number): Promise<Record<string, unknown>[]> {
-  return until(() => (reports(hosted).length >= count ? reports(hosted).map((received) => received.body as Record<string, unknown>) : undefined));
-}
-
-function endedTurn(hosted: Hosted, index: number): string {
-  return (ended(hosted)[index]!.body as { turn: string }).turn;
-}
-
 function operationOf(received: Received): string {
   return (received.body as { params: { _meta: Record<string, string> } }).params._meta['agents.house/agent-operation']!;
 }
 
-const MARKED = { path: 'rooms/notebook/plan.md', markers: true };
-const MARKED_TEXT = 'Not saved:\n- rooms/notebook/plan.md: it holds conflict markers';
-
-it("lands the rest of a save around a file House answers in conflict, leaves the marked file out of the Kit's own saves until its markers go, reports each turn's end that leaves a file unsaved, and ends the next prompt with House's text, a /command taking none", async () => {
+it("lands the rest of a save around a file House answers in conflict and leaves the marked file out of the Kit's own saves until its markers go", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}]);
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
@@ -629,38 +607,19 @@ it("lands the rest of a save around a file House answers in conflict, leaves the
   expect(notes.files.get('a.md')!.content).toBe('one\ntwo\nthree\nfour\n');
   expect(notes.files.get('plan.md')!.content).toBe('Plant peas\n');
   await turned(hosted, 2);
-  expect(await reported(hosted, 1)).toEqual([{ session: 'agent-session-1', turn: endedTurn(hosted, 1), files: [MARKED] }]);
 
-  said(hosted, 'carry on', { recent: 'Earlier: the plan' });
-  const second = await prompt(hosted, 2);
-  expect(second.split('\n').slice(-4)).toEqual(['Earlier: the plan', 'carry on', ...MARKED_TEXT.split('\n')]);
-  await turned(hosted, 3);
-  expect((await reported(hosted, 2))[1]).toEqual({ session: 'agent-session-1', turn: endedTurn(hosted, 2), files: [MARKED] });
-
-  said(hosted, '/compact');
-  expect(await prompt(hosted, 3)).toBe('/compact');
-  await turned(hosted, 4);
-  await reported(hosted, 3);
   said(hosted, "@sh echo five >> a.md && sed -i 's/corn/maize/' plan.md");
-  expect((await prompt(hosted, 4)).endsWith(`\n${MARKED_TEXT}`)).toBe(true);
   const marking = await edited(rooms, 4);
   expect(changesOf(marking[3]!)).toEqual([{ op: 'write', path: 'rooms/notebook/a.md', content: 'one\ntwo\nthree\nfour\nfive\n', base: expect.any(String) }]);
-  await turned(hosted, 5);
-  await reported(hosted, 4);
+  await turned(hosted, 3);
 
   said(hosted, "@sh printf 'Plant peas and corn\\n' > plan.md");
   const resolved = await edited(rooms, 5);
   expect(changesOf(resolved[4]!)).toEqual([{ op: 'write', path: 'rooms/notebook/plan.md', content: 'Plant peas and corn\n', base: peas }]);
-  await turned(hosted, 6);
-  said(hosted, 'landed');
-  expect(await prompt(hosted, 6)).toBe('landed');
   expect(notes.files.get('plan.md')!.content).toBe('Plant peas and corn\n');
-  await turned(hosted, 7);
-  await settle();
-  expect(reports(hosted)).toHaveLength(4);
 });
 
-it("reports a turn's end that leaves a file House refused, which the next prompt names unless it was saved meanwhile, drops the text once no file is left, and reports nothing for a turn's end that leaves none", async () => {
+it("lands the rest of a save around the files House refuses, keeping each refusal in the copy's record and sending a refused file again only while it is there", async () => {
   const { hosted, rooms, notes } = await staged();
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
@@ -685,34 +644,13 @@ it("reports a turn's end that leaves a file House refused, which the next prompt
   ]);
   expect(new Set(edits.map(operationOf)).size).toBe(3);
   expect(notes.files.get('a.md')!.content).toBe('one\ntwo\nthree\nfour\n');
-  expect(await reported(hosted, 1)).toEqual([
-    {
-      session: 'agent-session-1',
-      turn: endedTurn(hosted, 0),
-      files: [
-        { path: 'rooms/notebook/capture/x.md', refused: x },
-        { path: 'rooms/notebook/capture/y.md', refused: y },
-      ],
-    },
-  ]);
-  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies', 'conversations', `agent-session-1.${notes.ref}.json`), 'utf8'))).toMatchObject({
-    refused: { 'capture/x.md': x, 'capture/y.md': y },
-  });
+  const refused = await until(async () => (JSON.parse(await readFile(copyRecordOf(hosted, 1, notes), 'utf8')) as { refused?: unknown }).refused);
+  expect(refused).toEqual({ 'capture/x.md': x, 'capture/y.md': y });
 
   await rm(join(copy, 'capture', 'y.md'));
-  said(hosted, 'and then');
-  expect((await prompt(hosted, 1)).split('\n').slice(-3)).toEqual(['and then', 'Not saved:', `- rooms/notebook/capture/x.md: ${x}`]);
-  await turned(hosted, 2);
-  expect((await reported(hosted, 2))[1]).toEqual({ session: 'agent-session-1', turn: endedTurn(hosted, 1), files: [{ path: 'rooms/notebook/capture/x.md', refused: x }] });
-
-  await rm(join(copy, 'capture', 'x.md'));
-  said(hosted, 'saved meanwhile');
-  expect(await prompt(hosted, 2)).toBe('saved meanwhile');
-  await turned(hosted, 3);
-  said(hosted, '@say nothing left');
-  await turned(hosted, 4);
-  await settle();
-  expect(reports(hosted)).toHaveLength(2);
+  said(hosted, '@sh echo five >> a.md');
+  const [, , , again] = await edited(rooms, 4);
+  expect(changesOf(again!)).toEqual([expect.objectContaining({ path: 'rooms/notebook/a.md' }), { op: 'write', path: 'rooms/notebook/capture/x.md', content: 'held\n' }]);
 });
 
 it("opens a first prompt in a copy with House's lines and nothing after them for a harness that reads the copy's file, the copy's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
@@ -787,7 +725,7 @@ it('moves the copies folder with the workspace and its records, keeping each man
   expect(await hosted.result(refusal)).toEqual({ refused: `${taken} already holds ${join(taken, 'copies')}` });
   expect(await held(taken)).toEqual(['copies']);
   const workspace = join(await temporaryDirectory(), 'workspace');
-  onTestFinished(() => rm(workspace, { recursive: true, force: true }));
+  onTestFinished(() => cleared(workspace));
 
   hosted.call({ input_id: 'settings-move', session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
   expect(await hosted.kit.exited).toBe(1);
@@ -804,7 +742,7 @@ it('moves the copies folder with the workspace and its records, keeping each man
   await turned(hosted, 2);
 });
 
-it("removes on a deletion's kill a copy whose every file matches its manifest and keeps, naming them, copies holding a changed, a new or a deleted file House refused or a conflicted one, each as its download leaves it, while a Session kill removes and names nothing", async () => {
+it("removes on a deletion's kill a copy whose every file matches its manifest and keeps copies holding a changed, a new or a deleted file House refused or a conflicted one, each as its download leaves it, while a Session kill removes nothing", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}, {}, {}, {}, {}]);
   for (const index of [1, 2, 3, 4, 5, 6]) await opened(hosted, notes, `Plan ${index}`, `agent-session-${index}`, `agent-${index}`);
   const copy = (index: number) => copyOf(hosted, 'notebook', `Plan ${index}`);
@@ -822,7 +760,7 @@ it("removes on a deletion's kill a copy whose every file matches its manifest an
   expect(await killed(hosted, 1, true)).toEqual({});
   await absent(copy(1));
   for (const [at, index] of [2, 3, 4, 5].entries()) {
-    expect(await killed(hosted, index, true)).toEqual({ kept: [{ room_ref: notes.ref, path: copy(index) }] });
+    expect(await killed(hosted, index, true)).toEqual({});
     expect(await contents(copy(index))).toEqual(kept[at]);
   }
 });
@@ -843,7 +781,7 @@ it("removes on a deletion's kill a clean copy of a Room no longer reached and on
   await absent(copy(1));
   expect(await killed(hosted, 2, true)).toEqual({});
   await absent(copy(2));
-  expect(await killed(hosted, 3, true)).toEqual({ kept: [{ room_ref: notes.ref, path: copy(3) }] });
+  expect(await killed(hosted, 3, true)).toEqual({});
   expect(await readFile(join(copy(3), 'plan.md'), 'utf8')).toBe('Plant beans\n');
 });
 
@@ -913,6 +851,7 @@ it("moves at its first start on this release each manifest its records name into
     await laidOutEarlier(hosted, notes, 2, 'imp-1', (place) => ({ ...place, run: { copy: 'new' } }));
     await laidOutEarlier(hosted, notes, 3, 'Gone', () => null);
     await laidOutEarlier(hosted, notes, 4, 'Taken', (place) => place);
+    await unmarked(notes.repository);
     await rename(join(hosted.home, 'local-copies', 'rooms', `${notes.ref}.house`), join(notes.repository, '.house'));
     await mkdir(taken, { recursive: true });
     await writeFile(stray, 'stray\n');
@@ -1019,7 +958,6 @@ it("removes a clean copy idle for 24 hours once it makes a new copy and not at a
   for (const index of [1, 2, 3, 4, 5, 6]) expect(await killed(hosted, index)).toEqual({});
   for (const index of [3, 4, 5]) await house(hosted, copy(index), 'download');
   const kept = await Promise.all([3, 4, 5].map((index) => contents(copy(index))));
-  const results = hosted.results.length;
 
   await clock.shift(25 * HOUR);
   const turns = ended(hosted).length;
@@ -1039,7 +977,6 @@ it("removes a clean copy idle for 24 hours once it makes a new copy and not at a
   await absent(join(hosted.workspace, 'copies', 'Plan 1'));
   expect(await held(copy(2))).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'plan.md']);
   for (const [at, index] of [3, 4, 5].entries()) expect(await contents(copy(index))).toEqual(kept[at]);
-  expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toEqual([]);
   told(hosted, 1, '@say again', { harness_session_id: sessions[0] });
 
   expect(await cwdOf(hosted, 'session/resume', 2)).toBe(copy(1));
@@ -1093,19 +1030,17 @@ it('runs the next turn of a Session whose Kit ended halfway through removing its
   expect(notes.files.get('a.md')!.content).toBe('one\ntwo\nthree\n');
 });
 
-it("links into a Session's copy at its making an attachment only another Session's copy holds unchanged, downloading nothing, and leaves one a folder holds changed or at an older revision, and one no folder holds, its manifest entry with no file", async () => {
-  const hosted = await hostKit([{}, {}], { node: HELD_SAVES });
+it("links into a Session's copy at its making an attachment only another Session's copy holds unchanged, downloading nothing, and leaves one a folder holds at an older revision, and one no folder holds, its manifest entry with no file", async () => {
+  const hosted = await hostKit([{}, {}]);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
   notes.upload('kept.jpg', bytes('kept bytes'));
-  notes.upload('changed.jpg', bytes('House bytes'));
   notes.upload('older.jpg', bytes('older bytes'));
   await rooms.download([notes], '--with-attachments');
   notes.upload('older.jpg', bytes('newer bytes'));
   notes.upload('elsewhere.jpg', bytes('elsewhere bytes'));
   notes.upload('unbrought.jpg', bytes('never downloaded'));
-  await writeFile(join(notes.repository, 'changed.jpg'), 'changed here');
   await opened(hosted, notes, 'First');
   const first = copyOf(hosted, 'notebook', 'First');
   const wanted = { path: 'rooms/notebook/elsewhere.jpg', file: join(first, 'elsewhere.jpg') };
@@ -1121,7 +1056,7 @@ it("links into a Session's copy at its making an attachment only another Session
   expect(await readFile(join(second, 'elsewhere.jpg'), 'utf8')).toBe('elsewhere bytes');
   const files = await entriesOf(hosted, second);
   expect([files['kept.jpg']!.skipped, files['elsewhere.jpg']!.skipped]).toEqual([undefined, undefined]);
-  for (const path of ['changed.jpg', 'older.jpg', 'unbrought.jpg']) {
+  for (const path of ['older.jpg', 'unbrought.jpg']) {
     expect(files[path]).toEqual({ revision: notes.revision(path), sha256: digest(notes.binaries.get(path)!.bytes), bytes: notes.binaries.get(path)!.bytes.length, skipped: true });
   }
   expect(fetchedBytes(hosted)).toBe(fetched);
@@ -1161,7 +1096,6 @@ it("removes an idle copy holding only linked attachments and manifest entries as
   for (const index of [1, 2]) await opened(hosted, notes, `Plan ${index}`, `agent-session-${index}`, `agent-${index}`);
   expect((await stat(join(notes.repository, 'photo.jpg'))).nlink).toBe(3);
   expect(await killed(hosted, 1)).toEqual({});
-  const results = hosted.results.length;
 
   await clock.shift(25 * HOUR);
   await opened(hosted, notes, 'Plan 3', 'agent-session-3', 'agent-3');
@@ -1171,49 +1105,18 @@ it("removes an idle copy holding only linked attachments and manifest entries as
   expect(await readFile(join(copy(2), 'photo.jpg'), 'utf8')).toBe('photo bytes');
   expect(await inode(join(copy(2), 'photo.jpg'))).toEqual(await inode(join(notes.repository, 'photo.jpg')));
   expect((await stat(join(notes.repository, 'photo.jpg'))).nlink).toBe(3);
-  expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toEqual([]);
 });
 
-it("removes a copy whose linked attachment another folder wrote in place and uploaded, on its Session's deletion and when idle at the making of a new copy, after its download and notifying nobody, and keeps one holding a change of its own", async () => {
-  const clock = await clocked();
-  const hosted = await hostKit([{}, {}, {}, {}], clock.hosting);
-  const rooms = serveRooms(hosted);
-  const notes = rooms.room('notebook');
-  notes.put('a.md', 'one\n');
-  notes.upload('photo.jpg', bytes('photo bytes'));
-  await rooms.download([notes], '--with-attachments');
-  const copy = (index: number) => copyOf(hosted, 'notebook', `Plan ${index}`);
-  for (const index of [1, 2, 3]) await opened(hosted, notes, `Plan ${index}`, `agent-session-${index}`, `agent-${index}`);
-  rooms.denied.add('agent-session-3');
-  await replaced(join(copy(3), 'photo.jpg'), bytes('own bytes'));
-  await writeFile(join(notes.repository, 'photo.jpg'), 'written in place');
-  expect(await readFile(join(copy(1), 'photo.jpg'), 'utf8')).toBe('written in place');
-  expect(await upload(hosted, notes)).toMatchObject({ status: 0, stdout: `House accepted 1 file of ${notes.root}.\n` });
-  const results = hosted.results.length;
-
-  expect(await killed(hosted, 1, true)).toEqual({});
-  await absent(copy(1));
-  expect(await killed(hosted, 3, true)).toEqual({ kept: [{ room_ref: notes.ref, path: copy(3) }] });
-  expect(await readFile(join(copy(3), 'photo.jpg'), 'utf8')).toBe('own bytes');
-  expect(await killed(hosted, 2)).toEqual({});
-  await clock.shift(25 * HOUR);
-  await opened(hosted, notes, 'Plan 4', 'agent-session-4', 'agent-4');
-  await until(async () => !existsSync(copy(2)));
-
-  expect(hosted.results.slice(results).filter((one) => JSON.stringify(one.body).includes('"kept"'))).toHaveLength(1);
-  expect(await readFile(join(notes.repository, 'photo.jpg'), 'utf8')).toBe('written in place');
-});
-
-it("keeps House's bytes in every other folder when a copy replaces a linked attachment, by a file renamed over it or by a delete and a write, or a person replaces it in the Room's folder, and when a download in the Room's folder brings a new revision, moves or removes one", async () => {
+it("keeps House's bytes in every other folder when a copy replaces a linked attachment, by a file renamed over it or by a delete and a write, and when a download in the Room's folder brings a new revision, moves or removes one", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
-  for (const name of ['renamed', 'rewritten', 'brought', 'moved', 'removed', 'replaced']) notes.upload(`${name}.jpg`, bytes(`${name} bytes`));
+  for (const name of ['renamed', 'rewritten', 'brought', 'moved', 'removed']) notes.upload(`${name}.jpg`, bytes(`${name} bytes`));
   await rooms.download([notes], '--with-attachments');
   const copy = copyOf(hosted, 'notebook', 'Plan');
   await opened(hosted, notes, 'Plan');
-  for (const name of ['renamed', 'rewritten', 'brought', 'moved', 'removed', 'replaced']) {
+  for (const name of ['renamed', 'rewritten', 'brought', 'moved', 'removed']) {
     expect(await inode(join(copy, `${name}.jpg`))).toEqual(await inode(join(notes.repository, `${name}.jpg`)));
   }
   const revisions = Object.fromEntries(['renamed', 'rewritten', 'brought'].map((name) => [name, notes.revision(`${name}.jpg`)]));
@@ -1230,7 +1133,6 @@ it("keeps House's bytes in every other folder when a copy replaces a linked atta
   expect(await readFile(join(notes.repository, 'renamed.jpg'), 'utf8')).toBe('renamed bytes');
   expect(await readFile(join(notes.repository, 'rewritten.jpg'), 'utf8')).toBe('rewritten bytes');
 
-  await replaced(join(notes.repository, 'replaced.jpg'), bytes('replaced here'));
   notes.upload('brought.jpg', bytes('brought, from House'));
   notes.move('moved.jpg', 'archive/moved.jpg');
   notes.remove('removed.jpg');
@@ -1239,17 +1141,16 @@ it("keeps House's bytes in every other folder when a copy replaces a linked atta
   expect(await readFile(join(notes.repository, 'brought.jpg'), 'utf8')).toBe('brought, from House');
   expect(await readFile(join(notes.repository, 'archive/moved.jpg'), 'utf8')).toBe('moved bytes');
   expect(existsSync(join(notes.repository, 'removed.jpg'))).toBe(false);
-  expect(await readFile(join(notes.repository, 'replaced.jpg'), 'utf8')).toBe('replaced here');
-  for (const name of ['brought', 'moved', 'removed', 'replaced']) expect(await readFile(join(copy, `${name}.jpg`), 'utf8')).toBe(`${name} bytes`);
+  for (const name of ['brought', 'moved', 'removed']) expect(await readFile(join(copy, `${name}.jpg`), 'utf8')).toBe(`${name} bytes`);
   expect((await entriesOf(hosted, copy))['brought.jpg']).toEqual({ revision: revisions.brought, sha256: digest('brought bytes'), bytes: 13 });
 });
 
-it("brings a held attachment another writer changed down at its new revision, linked from a folder holding it and otherwise downloaded through info's link and checked, whatever its size, records that revision and names it in the answer, removes no file, keeps one changed here, does the same with a read-only one whatever its file holds, and leaves one the copy does not hold on House", async () => {
+it("brings a held attachment another writer changed down at its new revision, linked from a folder holding it and otherwise downloaded through info's link and checked, whatever its size, records that revision and names it in the answer, removes no file, does the same with a read-only one, and leaves one the copy does not hold on House", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
-  for (const path of ['photo.jpg', 'cover.jpg', 'mine.jpg', 'capture/linked.jpg', 'capture/left.jpg']) notes.upload(path, bytes(`${path} bytes`));
+  for (const path of ['photo.jpg', 'cover.jpg', 'capture/linked.jpg', 'capture/left.jpg']) notes.upload(path, bytes(`${path} bytes`));
   notes.upload('big.bin', Buffer.alloc(PAST_DEFAULT_SIZE, 1));
   await rooms.download([notes], '--with-attachments', '--max-size', '11');
   notes.upload('far.jpg', bytes('far bytes'));
@@ -1261,12 +1162,8 @@ it("brings a held attachment another writer changed down at its new revision, li
   const wanted = { path: 'rooms/notebook/capture/linked.jpg', file: join(copy, 'capture/linked.jpg') };
   expect(await house(hosted, copy, 'download', JSON.stringify(wanted))).toMatchObject({ status: 0 });
   expect(await house(hosted, copy, 'download')).toMatchObject({ status: 0 });
-  const mine = notes.revision('mine.jpg');
-  for (const path of ['cover.jpg', 'mine.jpg', 'capture/left.jpg', 'far.jpg']) notes.upload(path, bytes(`${path}, from House`));
+  for (const path of ['cover.jpg', 'capture/left.jpg', 'far.jpg']) notes.upload(path, bytes(`${path}, from House`));
   notes.upload('big.bin', Buffer.alloc(PAST_DEFAULT_SIZE, 2));
-  await replaced(join(notes.repository, 'mine.jpg'), bytes('mine, drawn here'));
-  await replaced(join(notes.repository, 'capture/linked.jpg'), bytes('scribbled here'));
-  await replaced(join(notes.repository, 'capture/left.jpg'), bytes('scribbled here too'));
   const fetched = storeReads(hosted).length;
 
   expect(await house(hosted, '/', 'download')).toEqual({
@@ -1274,7 +1171,6 @@ it("brings a held attachment another writer changed down at its new revision, li
     stdout: [
       `${notes.root}: 5 files updated from House`,
       `${notes.root}: attachments brought at their new revision: big.bin, capture/left.jpg, capture/linked.jpg, cover.jpg, photo.jpg`,
-      `${notes.root}/mine.jpg: changed here, so House's change was not brought; the next save merges it`,
       '',
     ].join('\n'),
     stderr: '',
@@ -1286,7 +1182,6 @@ it("brings a held attachment another writer changed down at its new revision, li
   expect(await readFile(join(notes.repository, 'cover.jpg'), 'utf8')).toBe('cover.jpg, from House');
   expect(await readFile(join(notes.repository, 'capture/left.jpg'), 'utf8')).toBe('capture/left.jpg, from House');
   expect(digest(await readFile(join(notes.repository, 'big.bin')))).toBe(digest(Buffer.alloc(PAST_DEFAULT_SIZE, 2)));
-  expect(await readFile(join(notes.repository, 'mine.jpg'), 'utf8')).toBe('mine, drawn here');
   expect(existsSync(join(notes.repository, 'far.jpg'))).toBe(false);
   expect(storeReads(hosted).slice(fetched).sort()).toEqual(['big.bin', 'capture/left.jpg', 'cover.jpg'].map((path) => `binary/${notes.ref}/${notes.revision(path)}`).sort());
   const { files } = await manifestOf(notes);
@@ -1294,7 +1189,6 @@ it("brings a held attachment another writer changed down at its new revision, li
   expect(files['capture/left.jpg']).toEqual({ revision: notes.revision('capture/left.jpg'), sha256: digest('capture/left.jpg, from House'), bytes: 28, read_only: true });
   expect(files['big.bin']).toEqual({ revision: notes.revision('big.bin'), sha256: digest(Buffer.alloc(PAST_DEFAULT_SIZE, 2)), bytes: PAST_DEFAULT_SIZE });
   expect(files['photo.jpg']).toEqual({ revision: notes.revision('photo.jpg'), sha256: digest('photo, drawn here'), bytes: 17 });
-  expect(files['mine.jpg']).toEqual({ revision: mine, sha256: digest('mine.jpg bytes'), bytes: 14 });
   expect(files['far.jpg']).toEqual({ revision: notes.revision('far.jpg'), sha256: digest('far.jpg, from House'), bytes: 19, skipped: true });
 });
 

@@ -16,7 +16,7 @@ import {
   type UploadParts,
   type Way,
 } from './files.ts';
-import { DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Updating } from './copies.ts';
+import { ASIDE_PATH, DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Updating } from './copies.ts';
 import { ownerSocket } from './home.ts';
 import { fileDigest } from './manifest.ts';
 import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, UNANSWERED, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
@@ -82,10 +82,10 @@ const WRITE =
   'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
 const UPLOAD_USAGE = `usage: house upload, house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const UPLOAD =
-  "upload: in a Room's Local copy, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
+  "upload: in a Session's copy of a Room, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
 const DOWNLOAD_FORM = `house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}'`;
 const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or ${DOWNLOAD_FORM}, with "path" "rooms/<handle>/<reference>" for a revision`;
-const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once, or, run in a Session's copy, into that copy alone, leaving each file changed here for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a Session's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
+const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once, or, run in a Session's copy, into that copy alone, leaving each file changed in a Session's copy for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a Session's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
 const AGENT_RUN =
   'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
 const MAX_SIZE = `--max-size takes a number of megabytes; ${DOWNLOAD_USAGE}`;
@@ -97,6 +97,7 @@ const SANDBOXED = "your harness's sandbox kept house from House; run house direc
 const REVOKED = 'this Session no longer has House access; nothing to do from here';
 const NOT_LIVE = 'session_not_live';
 const socketPath = process.env.HOUSE_BRIDGE;
+const aside: string[] = [];
 const INSIDE = 'does not run inside a Session or a function run; run it in your own terminal';
 const WAY: Way = {
   ...(socketPath === undefined ? {} : { socketPath }),
@@ -444,8 +445,21 @@ async function house(args: string[]): Promise<string | undefined> {
   return verb === 'room_update' ? changed(verb, given) : called(verb, given);
 }
 
-async function called(name: string, args: Record<string, unknown>, operation?: string): Promise<string> {
-  return toolText(await mcp<ToolResult>('tools/call', { name, arguments: args }, operation));
+async function asideOf(args: Record<string, unknown>): Promise<string[]> {
+  const { line } = JSON.parse(await bridged(ASIDE_PATH, args, socketPath ?? ownerSocket())) as { line: string | null };
+  return line === null ? [] : [line];
+}
+
+async function asideAfter<T>(args: Record<string, unknown>, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } finally {
+    aside.push(...(await asideOf(args).catch(() => [])));
+  }
+}
+
+function called(name: string, args: Record<string, unknown>, operation?: string): Promise<string> {
+  return asideAfter(args, async () => toolText(await mcp<ToolResult>('tools/call', { name, arguments: args }, operation)));
 }
 
 function toolText(result: ToolResult): string {
@@ -465,12 +479,14 @@ async function sentDirectly(updating: Updating): Promise<string> {
 async function changed(name: 'update' | 'room_update', args: Record<string, unknown>): Promise<string> {
   const updating = { message: rpc('tools/call', { name, arguments: args }), cwd: process.cwd() };
   const through = socketPath ?? ((await keptCopyNamed(updating)) ? ownerSocket() : undefined);
-  const answer = JSON.parse(through === undefined ? await sentDirectly(updating) : await bridged(UPDATE_PATH, updating, through)) as {
-    result?: ToolResult;
-    error?: { message: string };
-  };
-  if (answer.error !== undefined) throw new Error(said(answer.error.message));
-  return toolText(answer.result!);
+  return asideAfter(args, async () => {
+    const answer = JSON.parse(through === undefined ? await sentDirectly(updating) : await bridged(UPDATE_PATH, updating, through)) as {
+      result?: ToolResult;
+      error?: { message: string };
+    };
+    if (answer.error !== undefined) throw new Error(said(answer.error.message));
+    return toolText(answer.result!);
+  });
 }
 
 function counted(usage: string, about: string, operands: number, args: string[], verb: (operands: string[]) => Promise<void>): Promise<void> {
@@ -573,12 +589,11 @@ function run(argv: string[]): Promise<string | undefined> {
 const argv = process.argv.slice(2);
 run(argv).then(
   (text) => {
-    if (text === undefined) return;
-    process.stdout.write(`${text}\n`);
-    if (argv[0] === 'shell') process.exitCode = Number(/^exit: (\d+)(?:\n|$)/.exec(text)?.[1] ?? 0);
+    for (const line of [...(text === undefined ? [] : [text]), ...aside]) process.stdout.write(`${line}\n`);
+    if (argv[0] === 'shell' && text !== undefined) process.exitCode = Number(/^exit: (\d+)(?:\n|$)/.exec(text)?.[1] ?? 0);
   },
   (error: unknown) => {
-    process.stderr.write(`house: ${error instanceof Error ? error.message : String(error)}\n`);
+    for (const line of [`house: ${error instanceof Error ? error.message : String(error)}`, ...aside]) process.stderr.write(`${line}\n`);
     process.exitCode = 1;
   },
 );

@@ -1,8 +1,8 @@
-import type { KitBinaryChange, KitNotSavedFile, KitRun, LocalCopyRoom } from '@agentshouse/kit-wire';
+import type { KitBinaryChange, KitRun, LocalCopyRoom } from '@agentshouse/kit-wire';
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
-import { link, mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
+import { link, mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseRoomPath, writeRoomPath } from '@agentshouse/mdmodel';
@@ -12,10 +12,12 @@ import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
 import { sessionsMoved } from './harness-sessions.ts';
 import { linkedFrom, revisionInfo, roomInstructions, versionPath, type FileInfo, type Finished, type RoomInstructions } from './files.ts';
 import { doubled } from './hold.ts';
-import { agentSessionsFolder, copiesFolder, kitHome, readHome, roomFolder, roomsFolder, writeHome } from './home.ts';
+import { agentSessionsFolder, copiesFolder, kitHome, readHome, roomFolder, roomsFolder, workspaceRoot, writeHome } from './home.ts';
 import {
   covered,
   digest,
+  emptied,
+  entriesIn,
   hashed,
   holding,
   keptFile,
@@ -37,9 +39,12 @@ import {
 } from './manifest.ts';
 import { answerDocument, environmentTool, toolAnswer, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
+import { asRoot, dropped, emptyDropped, folderMade, mark, put } from './read-only.ts';
+import { attachRooms, heldAt, heldRooms, keepsCopies, shownAt } from './read-only-mount.ts';
 import { firstLine, namedWait, PlaceRefused, refusalOf, retryable, stopsPush, type Refusal } from './refusals.ts';
 import { codeFolder, listedRef, REPOSITORIES } from './repositories.ts';
 import { SaveTimer } from './saves.ts';
+import { setAside, setAsideTold } from './set-aside.ts';
 import {
   NO_ROOM_SKILLS,
   placeRoomSkills,
@@ -50,7 +55,7 @@ import {
   type RoomSkillsReading,
   type RoomSkillsRecord,
 } from './skills.ts';
-import { keptName, moved as carried, physical, present as found, removeFolder, rerooted, within } from './workspace.ts';
+import { keptName, physical, present as found, removeFolder, rerooted, within } from './workspace.ts';
 
 const ROOMS = 'rooms/';
 const AGENT_SESSIONS = 'conversations/';
@@ -66,6 +71,8 @@ const BATCH_FILES = 1000;
 const BATCH_BYTES = 15_000_000;
 const MEGABYTE = 1_000_000;
 const MINUTE_MS = 60_000;
+const ROOM_PATH_MAX = 4096;
+const ROOM_PATHS = /(?<=')rooms\/[^']+(?=')|(?<=")rooms\/[^"]+(?=")|(?<![\w/])rooms\/[^\s'"`;|&<>()]+/g;
 const KIT_IGNORES = ['.gitignore', '.ignore'];
 const KIT_GIT = ['.git/refs/house/received', '.git/house-chunks', '.git/house-uploads', '.git/house-downloads'];
 const KIT_FILES = ['AGENTS.md', 'CLAUDE.md'];
@@ -74,6 +81,7 @@ const IMPORTED = '@AGENTS.md\n';
 const FOLDERS = 'folders.json';
 const PRIVATE = 'private';
 const UNWRITTEN = 'unwritten';
+const UNKEPT: LocalCopyRoom['level'] = 'open';
 const NOTHING_NEW = 'Nothing new from House.';
 const SCHEMA = 'settings/schema.md';
 const COPY_MOVE = 'copy-move.json';
@@ -86,7 +94,15 @@ const CONVERSION_WAIT_CAP_MS = 60 * MINUTE_MS;
 interface RoomFolder {
   name: string;
   lost?: true;
+  generated?: Record<string, string>;
 }
+
+interface RoomIn {
+  ref: string | null;
+  handle: string;
+}
+
+type Compared = Pick<Manifest, 'files' | 'kit' | 'skills' | 'generated'>;
 
 interface Ran {
   copy: 'none' | 'new' | 'existing';
@@ -129,7 +145,6 @@ interface SessionCopy {
 
 interface Session extends SessionOf {
   name?: string;
-  taking?: string;
   rooms: Record<string, SessionCopy>;
   told?: Record<string, string>;
   instructed?: true;
@@ -151,15 +166,9 @@ export interface KeptRoom {
   folder: string;
 }
 
-export interface KeptCopy {
-  room_ref: string;
-  path: string;
-}
-
 export interface Place {
   directory: string;
   copy: boolean;
-  synced: boolean;
   name: string | null;
   code: string | null;
 }
@@ -181,6 +190,9 @@ interface Sent {
 }
 
 export const UPDATE_PATH = '/copy/update';
+
+export const ASIDE_PATH = '/set-aside';
+const UNSET_ASIDE = 'what stands there could not be set aside';
 
 const FILLED = new Set(['write', 'delete']);
 
@@ -215,7 +227,7 @@ export async function keptCopyNamed({ message, cwd }: Updating): Promise<boolean
     for (const name of (await readdir(folder).catch(() => [])).filter((held) => held.endsWith('.json'))) {
       const copy = JSON.parse(await readFile(join(folder, name), 'utf8').catch(() => 'null')) as Copied | null;
       if (copy === null || copy.unfollowed !== undefined) continue;
-      if (rooms.has(copy.room_handle) || rooms.has(copy.room_ref) || within(physical, await realpath(copy.repository).catch(() => copy.repository))) return true;
+      if (rooms.has(copy.room_handle) || rooms.has(copy.room_ref) || within(physical, await realpath(shownAt(copy.repository)).catch(() => shownAt(copy.repository)))) return true;
     }
   }
   return false;
@@ -293,7 +305,6 @@ interface Copy extends Copied {
   pending?: Pending;
   refused?: Record<string, string>;
   marked?: string[];
-  reported?: Record<string, string>;
 }
 
 interface Recorded {
@@ -540,11 +551,6 @@ function notSaved(root: string, refused: ReadonlyMap<string, string>): string[] 
   return [...refused].sort(([left], [right]) => (left < right ? -1 : 1)).map(([path, reason]) => `${root}/${path}: not saved: ${reason}`);
 }
 
-function notSavedFile(root: string, file: Unsaved): KitNotSavedFile {
-  const path = `${root}/${file.path}`;
-  return file.refused === undefined ? { path, markers: true } : { path, refused: file.refused };
-}
-
 async function stopping<T>(sent: Promise<T>): Promise<T | { refused: Refusal; admits?: number }> {
   try {
     return await sent;
@@ -618,20 +624,24 @@ function stagingPrefix(): string {
   return `.${createHash('sha256').update(kitHome()).digest('hex').slice(0, 16)}-`;
 }
 
-async function sweptIn(folder: string): Promise<void> {
+export async function sweptIn(folder: string): Promise<void> {
   for (const name of await readdir(folder).catch(() => [])) {
-    if (name.startsWith(stagingPrefix())) await rm(join(folder, name), { recursive: true, force: true });
+    if (name.startsWith(stagingPrefix())) await dropped(join(folder, name));
   }
 }
 
-async function staging(): Promise<string> {
-  const folder = join(roomsFolder(), `${stagingPrefix()}work`);
-  await mkdir(folder, { recursive: true });
+function stagedIn(copy: string): string {
+  return within(copy, kitHome()) ? kitHome() : workspaceRoot();
+}
+
+async function staging(copy: string): Promise<string> {
+  const folder = join(stagedIn(copy), `${stagingPrefix()}work`);
+  await mkdir(folder, { recursive: true, mode: 0o700 });
   return `${folder}/`;
 }
 
 async function linked(source: string, target: string, sha256: string): Promise<boolean> {
-  const temporary = `${await staging()}${randomUUID()}`;
+  const temporary = `${await staging(target)}${randomUUID()}`;
   try {
     await link(source, temporary);
   } catch {
@@ -641,8 +651,7 @@ async function linked(source: string, target: string, sha256: string): Promise<b
     await rm(temporary, { force: true });
     return false;
   }
-  await mkdir(dirname(target), { recursive: true });
-  await rename(temporary, target);
+  await put(temporary, target);
   return true;
 }
 
@@ -719,18 +728,77 @@ function leftOut(root: string, left: readonly string[]): string[] {
   return left.map((folder) => `${root}/${folder}: not uploaded, as it holds a Git work tree`);
 }
 
-async function kitFiles(folder: string, text: string): Promise<void> {
+async function kitFiles(folder: string, text: string, stuck: readonly string[] = []): Promise<void> {
   const contents = new Map(text === '' ? [] : [['AGENTS.md', text], ['CLAUDE.md', IMPORTED]]);
-  for (const name of KIT_FILES) {
+  for (const name of KIT_FILES.filter((held) => !stuck.includes(held))) {
     const content = contents.get(name);
     const target = join(folder, name);
-    if (content === undefined) await rm(target, { force: true });
+    if (content === undefined) await dropped(target);
     else if ((await readFile(target, 'utf8').catch(() => null)) !== content) {
-      const temporary = `${await staging()}${randomUUID()}`;
+      const temporary = `${await staging(folder)}${randomUUID()}`;
       await written(temporary, content, 0o444);
-      await rename(temporary, target);
+      await put(temporary, target);
     }
   }
+}
+
+function coversAny(names: readonly string[], path: string): boolean {
+  return names.some((name) => covers(path, name));
+}
+
+function writtenUnhashed({ kit, skills, generated }: Compared, path: string): boolean {
+  if (generated !== undefined) return false;
+  return kit?.includes(path) === true || SKILL_FOLDERS.some((folder) => coversAny((skills?.names ?? []).map((name) => `${folder}/${name}`), path));
+}
+
+async function standing(folder: string, name: string, entry: Manifest['files'][string] | undefined, incoming: string | null): Promise<'absent' | 'same' | 'differs'> {
+  const held = await found(join(folder, name)).catch(() => null);
+  if (held === null) return 'absent';
+  const sha256 = held.isFile() ? (await hashed(join(folder, name)).catch(() => null))?.sha256 : undefined;
+  return sha256 !== undefined && (sha256 === incoming || (entry?.conflicted === undefined && entry?.sha256 === sha256)) ? 'same' : 'differs';
+}
+
+async function compared(folder: string, record: Compared, named: readonly string[] = ['']): Promise<{ held: string[]; strays: string[]; missing: string[]; trees: boolean }> {
+  const held: string[] = [];
+  const strays: string[] = [];
+  let trees = false;
+  for (const from of named) {
+    const { files, others } = await entriesIn(folder, from);
+    strays.push(...others);
+    if (others.length > 0) trees = true;
+    for (const name of files) {
+      const path = name.normalize('NFC');
+      const entry = record.files[path];
+      const sha256 = entry === undefined ? record.generated?.[path] : entry.conflicted ? undefined : entry.sha256;
+      const same = sha256 === undefined ? entry === undefined && writtenUnhashed(record, path) : await holding(folder, name, sha256).catch(() => false);
+      (same ? held : strays).push(name);
+    }
+  }
+  const kept = new Set(held.map((name) => name.normalize('NFC')));
+  const recorded = [...Object.entries(record.files).flatMap(([path, entry]) => (entry.skipped ? [] : [path])), ...Object.keys(record.generated ?? {})];
+  return { held, strays, missing: recorded.filter((path) => coversAny(named, path) && !kept.has(path)), trees };
+}
+
+async function generatedIn(folder: string, record: Compared, names: readonly string[]): Promise<Record<string, string>> {
+  const generated = Object.fromEntries(Object.entries(record.generated ?? {}).filter(([path]) => !coversAny(names, path)));
+  for (const from of names) {
+    for (const name of (await entriesIn(folder, from)).files) generated[name.normalize('NFC')] = (await hashed(join(folder, name)))!.sha256;
+  }
+  return generated;
+}
+
+function roomsNamed(args: unknown, key = '', named = new Map<string, Set<string>>()): Map<string, Set<string>> {
+  if (typeof args === 'string') {
+    const add = (room: string, path = '') => named.set(room, (named.get(room) ?? new Set()).add(path));
+    const words = key === 'command' ? [...args.matchAll(ROOM_PATHS)].map(([word]) => word) : args.length > ROOM_PATH_MAX ? [] : [args];
+    for (const path of words) {
+      const parsed = parseRoomPath(path);
+      if (parsed !== null) add(parsed.handle, parsed.path);
+    }
+    if (key === 'room' || key === 'rooms') add(args);
+  } else if (Array.isArray(args)) for (const item of args) roomsNamed(item, key, named);
+  else if (typeof args === 'object' && args !== null) for (const [name, value] of Object.entries(args)) roomsNamed(value, name, named);
+  return named;
 }
 
 function declaredWritable(path: string, copy: Scope): boolean {
@@ -783,6 +851,21 @@ function without(copy: Copy): Copy {
 
 function earlier(copy: Held): copy is EarlierCopy {
   return 'manifests' in copy;
+}
+
+function roomHeld(copy: Held): Held {
+  if (!copy.key.startsWith(ROOMS) || earlier(copy)) return copy;
+  const { pending: _pending, refused: _refused, marked: _marked, ...held } = copy;
+  return held;
+}
+
+function folderRecord({ generated }: RoomFolder): Compared {
+  return { files: {}, ...(generated === undefined ? { kit: KIT_FILES } : { generated }) };
+}
+
+async function emptiedFolders(folder: string): Promise<boolean> {
+  for (const entry of await readdir(folder, { withFileTypes: true })) if (entry.isDirectory()) await emptiedFolders(join(folder, entry.name));
+  return emptyDropped(folder);
 }
 
 function skillRecord(manifest: Manifest | null): RoomSkillsRecord | typeof UNWRITTEN | null {
@@ -884,7 +967,7 @@ class Applying {
   private left: string[] = [];
   private within: string[] | undefined;
   private readonly binaries: KitBinaryChange[] = [];
-  private readonly gone: string[] = [];
+  private readonly leaving: string[] = [];
 
   private readonly repository: string;
   private readonly manifest: Manifest;
@@ -896,6 +979,7 @@ class Applying {
   private readonly link: Linking;
   private readonly meanwhile: Meanwhile;
   private readonly located: (revision: string) => Promise<string | null>;
+  private readonly aside: ((name: string) => Promise<boolean>) | null;
 
   constructor(
     repository: string,
@@ -908,6 +992,7 @@ class Applying {
     link: Linking,
     meanwhile: Meanwhile,
     located: (revision: string) => Promise<string | null>,
+    aside: ((name: string) => Promise<boolean>) | null,
   ) {
     this.repository = repository;
     this.manifest = manifest;
@@ -919,6 +1004,7 @@ class Applying {
     this.link = link;
     this.meanwhile = meanwhile;
     this.located = located;
+    this.aside = aside;
   }
 
   async start(named?: readonly string[]): Promise<void> {
@@ -950,6 +1036,26 @@ class Applying {
     return !this.meanwhile.named(path) && ((await hashed(join(this.repository, this.nameOf(path))))?.sha256 ?? null) === (this.present.get(path)?.sha256 ?? null);
   }
 
+  private async cleared(path: string, incoming: string | null): Promise<boolean> {
+    if (this.aside === null) return true;
+    const stands = await standing(this.repository, this.nameOf(path), this.manifest.files[path], incoming);
+    if (stands === 'absent') {
+      this.present.delete(path);
+      return true;
+    }
+    if (stands === 'same') return true;
+    if (!(await this.aside(this.nameOf(path)))) {
+      this.report.kept.add(path);
+      return false;
+    }
+    this.present.delete(path);
+    return true;
+  }
+
+  private gone(path: string): boolean {
+    return this.aside !== null && !this.present.has(path) && this.manifest.files[path]?.skipped !== true;
+  }
+
   private async replaced(path: string, content: string): Promise<boolean> {
     const temporary = `${this.staging}${randomUUID()}`;
     await written(temporary, content);
@@ -959,8 +1065,7 @@ class Applying {
     }
     const target = join(this.repository, this.nameOf(path));
     this.touch(path);
-    await mkdir(dirname(target), { recursive: true });
-    await rename(temporary, target);
+    await put(temporary, target);
     this.present.set(path, { name: this.nameOf(path), sha256: digest(content), bytes: Buffer.byteLength(content) });
     return true;
   }
@@ -979,6 +1084,7 @@ class Applying {
 
   private async readOnly(path: string, content: string, revision: string): Promise<void> {
     const sha256 = digest(content);
+    if (!(await this.cleared(path, sha256))) return;
     if (this.present.get(path)?.sha256 !== sha256) await this.put(path, content);
     this.manifest.files[path] = { revision, sha256, bytes: Buffer.byteLength(content), read_only: true };
   }
@@ -991,11 +1097,17 @@ class Applying {
       return;
     }
     const entry = this.manifest.files[path];
-    if (entry !== undefined && !entry.read_only && entry.revision === revision) return;
+    if (entry !== undefined && !entry.read_only && entry.revision === revision && !this.gone(path)) return;
     const sha256 = digest(content);
+    if (!(await this.cleared(path, sha256))) return;
     const kept = { revision, sha256, bytes: Buffer.byteLength(content) };
     const local = this.present.get(path);
     if (local?.sha256 === sha256) {
+      this.manifest.files[path] = kept;
+      return;
+    }
+    if (this.aside !== null) {
+      await this.put(path, content);
       this.manifest.files[path] = kept;
       return;
     }
@@ -1012,12 +1124,12 @@ class Applying {
   }
 
   removal(path: string): void {
-    if (!leaves(this.left, path)) this.gone.push(path);
+    if (!leaves(this.left, path)) this.leaving.push(path);
   }
 
   async finish(): Promise<void> {
     const leaving = new Map<string, string | null>();
-    for (const path of this.gone) {
+    for (const path of this.leaving) {
       const entry = this.manifest.files[path];
       if (entry === undefined || entry.skipped || isDocument(path) || this.present.get(path)?.sha256 !== entry.sha256) continue;
       leaving.set(sameBytes(entry), leaving.has(sameBytes(entry)) ? null : path);
@@ -1030,7 +1142,7 @@ class Applying {
       return from;
     };
     for (const change of this.binaries) await this.attachment(change, movedFrom);
-    for (const path of this.gone) {
+    for (const path of this.leaving) {
       if (taken.has(path)) continue;
       await this.removedHere(path);
       if (this.manifest.files[sidecar(path)]?.read_only) await this.removedHere(sidecar(path));
@@ -1040,7 +1152,8 @@ class Applying {
   private async attachment(change: KitBinaryChange, movedFrom: (change: KitBinaryChange) => string | undefined): Promise<void> {
     const { path, revision, bytes, sha256 } = change;
     const entry = this.manifest.files[path];
-    if (entry !== undefined && entry.revision === revision) return;
+    if (entry !== undefined && entry.revision === revision && !this.gone(path)) return;
+    if (!(await this.cleared(path, sha256))) return;
     const held: Entry = { revision, sha256, bytes, ...(declaredWritable(path, this.scope) ? {} : { read_only: true as const }) };
     const local = this.present.get(path);
     if (local?.sha256 === sha256) {
@@ -1048,7 +1161,7 @@ class Applying {
       return;
     }
     const holds = entry !== undefined && !entry.skipped;
-    if (holds && !entry.read_only && local?.sha256 !== entry.sha256) {
+    if (this.aside === null && holds && !entry.read_only && local?.sha256 !== entry.sha256) {
       this.report.kept.add(path);
       return;
     }
@@ -1061,8 +1174,7 @@ class Applying {
     if (from !== undefined) {
       const target = join(this.repository, this.nameOf(path));
       this.touch(path);
-      await mkdir(dirname(target), { recursive: true });
-      await rename(join(this.repository, this.nameOf(from)), target);
+      await put(join(this.repository, this.nameOf(from)), target);
       await removed(this.repository, this.nameOf(from));
       this.present.set(path, { name: this.nameOf(path), sha256, bytes });
       this.present.delete(from);
@@ -1091,8 +1203,7 @@ class Applying {
         this.report.kept.add(path);
         return;
       }
-      await mkdir(dirname(target), { recursive: true });
-      await rename(file, target);
+      await put(file, target);
     }
     this.present.set(path, { name: this.nameOf(path), sha256, bytes });
     this.manifest.files[path] = held;
@@ -1101,7 +1212,7 @@ class Applying {
 
   private async removedHere(path: string): Promise<void> {
     const entry = this.manifest.files[path];
-    if (entry === undefined) return;
+    if (entry === undefined || !(await this.cleared(path, null))) return;
     const local = this.present.get(path);
     if (entry.skipped || local === undefined) {
       delete this.manifest.files[path];
@@ -1127,8 +1238,7 @@ class Applying {
     const local = this.present.get(path)!;
     const target = join(this.repository, this.nameOf(to));
     this.touch(to);
-    await mkdir(dirname(target), { recursive: true });
-    await rename(join(this.repository, this.nameOf(path)), target);
+    await put(join(this.repository, this.nameOf(path)), target);
     this.present.set(to, { name: this.nameOf(to), sha256: local.sha256, bytes: local.bytes });
     this.manifest.files[to] = { revision: entry.revision, sha256: entry.sha256, bytes: entry.bytes };
     await this.drop(path);
@@ -1152,6 +1262,7 @@ export class LocalCopies {
   private readonly sessions = new Map<string, Session>();
   private readonly making = new Map<string, Promise<string | null>>();
   private readonly leftUnsaved = new Map<string, Unsaved[] | null>();
+  private readonly uncompared = new Set<string>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Set<string>();
@@ -1208,7 +1319,8 @@ export class LocalCopies {
       for (const path of names.map((name) => join(home, records, name))) {
         const text = await readFile(path, 'utf8').catch(() => null);
         if (text === null) continue;
-        const copy = JSON.parse(text) as Held;
+        const copy = roomHeld(JSON.parse(text) as Held);
+        if (copy.key.startsWith(ROOMS)) this.uncompared.add(copy.key);
         this.copies.set(copy.key, 'pending' in copy && copy.pending !== undefined && namesNoRoomPath(copy.pending) ? without(copy) : copy);
         if (!earlier(copy) && (copy.refused !== undefined || copy.marked !== undefined)) this.leftUnsaved.set(copy.key, null);
       }
@@ -1269,7 +1381,7 @@ export class LocalCopies {
     await sessionsMoved(from, to);
     if ((await found(from)) !== null && (await found(to)) === null) {
       await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-      await carried(from, to);
+      await put(from, to);
     }
     for (const copy of [...this.copies.values()]) {
       const next = rerooted(copy, from, to);
@@ -1301,7 +1413,129 @@ export class LocalCopies {
   }
 
   async swept(): Promise<void> {
-    await sweptIn(roomsFolder());
+    for (const folder of new Set([roomsFolder(), workspaceRoot(), kitHome()])) await sweptIn(folder);
+  }
+
+  async guarded(): Promise<void> {
+    if (asRoot()) {
+      await attachRooms((folder) => this.unrecordedAside(folder, () => false));
+    } else {
+      await mkdir(roomsFolder(), { recursive: true, mode: 0o700 });
+      await mark(roomsFolder(), true);
+    }
+  }
+
+  async unrecordedMoved(): Promise<void> {
+    const recorded = new Set([...(keepsCopies() ? this.roomCopies() : []).map((copy) => copy.repository), ...[...this.folders.values()].map(({ name }) => join(heldRooms(), name))]);
+    await this.unrecordedAside(heldRooms(), (path) => recorded.has(path)).catch(logged);
+    if (!keepsCopies()) for (const { key } of this.roomCopies()) this.copies.delete(key);
+  }
+
+  private async unrecordedAside(rooms: string, recorded: (path: string) => boolean): Promise<void> {
+    for (const entry of await readdir(rooms, { withFileTypes: true })) {
+      const path = join(rooms, entry.name);
+      if (!recorded(path)) await this.folderAside(path, entry.isDirectory());
+    }
+  }
+
+  private async folderAside(path: string, folder: boolean): Promise<void> {
+    const handle = basename(path);
+    if (!folder) {
+      await this.asideIn({ ref: null, handle }, dirname(path), [handle]);
+      return;
+    }
+    const { held, strays } = await compared(path, await this.recordAt(path));
+    const stuck = await this.asideIn({ ref: null, handle }, path, strays);
+    for (const name of held) await removed(path, name);
+    if (stuck.length > 0 || !(await emptiedFolders(path))) throw new Error(`${path} holds what Kit could not set aside`);
+  }
+
+  private async recordAt(path: string): Promise<Compared> {
+    const copy = this.roomCopies().find(({ repository }) => repository === path);
+    const manifest = copy === undefined ? null : await readManifest(manifestOf(copy.key)).catch(() => null);
+    if (manifest !== null) return manifest;
+    const folder = [...this.folders.values()].find(({ name }) => name === basename(path));
+    return folder === undefined ? { files: {} } : folderRecord(folder);
+  }
+
+  private async asideIn(room: RoomIn, folder: string, names: readonly string[]): Promise<string[]> {
+    const moved = await setAside(room, folder, names);
+    if (names.length > 0 && !asRoot()) await mark(folder, true);
+    return names.filter((name) => !moved.includes(name));
+  }
+
+  private compares(key: string): boolean {
+    const copy = this.copies.get(key);
+    return copy !== undefined && !earlier(copy) && key.startsWith(ROOMS) && this.keeps(key) && !this.uncompared.has(key);
+  }
+
+  private async compared(key: string, named?: readonly string[]): Promise<{ documents: boolean; generated: boolean }> {
+    const copy = this.copies.get(key) as Copy;
+    const manifest = await readManifest(manifestOf(key)).catch(() => null);
+    if (manifest === null || !(await exists(copy.repository))) return { documents: false, generated: false };
+    const { strays, missing, trees } = await compared(copy.repository, manifest, named);
+    await this.asideIn({ ref: copy.room_ref, handle: copy.room_handle }, copy.repository, strays);
+    const generated = missing.filter(kitsOwn);
+    if (generated.some((path) => !KIT_FILES.includes(path))) await this.unskilled(key, manifest);
+    return { documents: trees || generated.length < missing.length, generated: generated.length > 0 };
+  }
+
+  private async unskilled(key: string, manifest: Manifest): Promise<void> {
+    if (manifest.skills === undefined) return;
+    const { approved: _approved, ...skills } = manifest.skills;
+    manifest.skills = { ...skills, digest: '' };
+    await this.marked(key, manifest);
+  }
+
+  private async refilled(key: string): Promise<void> {
+    const copy = this.copies.get(key) as Copy;
+    try {
+      const report = blankReport();
+      const read = await this.save(await this.reread(copy, this.owner, HELD, report));
+      await this.caughtUp([read], true, this.owner, HELD, new Map([[key, report]]));
+    } catch (error) {
+      this.uncompared.add(key);
+      logged(`${rootOf(copy.room_handle)}: House's text is not back yet: ${houseCause(error)}`);
+    }
+  }
+
+  private async entered(room: string): Promise<void> {
+    const key = `${ROOMS}${room}`;
+    const record = this.folders.get(room);
+    if (this.compares(key)) {
+      await this.exclusive(key, async () => {
+        const { documents, generated } = await this.compared(key);
+        if (documents) await this.refilled(key);
+        const copy = this.copies.get(key)!;
+        const unwritten = generated ? await this.instructed(copy.repository, key, rootOf(copy.room_handle), this.owner) : null;
+        if (unwritten !== null) logged(unwritten);
+      });
+    } else if (!this.copies.has(key) && record !== undefined && record.lost !== true) {
+      await this.exclusive(key, async () => {
+        const folder = join(heldRooms(), record.name);
+        const { strays, missing } = await compared(folder, folderRecord(record));
+        if (strays.length + missing.length === 0) return;
+        const unwritten = await this.instructed(folder, null, rootOf(record.name), this.owner);
+        await this.savedFolders();
+        if (unwritten !== null) logged(unwritten);
+      });
+    }
+  }
+
+  async asideTold(args: unknown): Promise<string | null> {
+    const named = roomsNamed(args);
+    if (named.size === 0) return null;
+    for (const { key, room_handle: handle, room_ref: ref, repository } of this.roomCopies()) {
+      const paths = [...new Set([handle, ref].flatMap((name) => [...(named.get(name) ?? [])]))].filter((path) => path !== '' && !kitsOwn(path));
+      const documents: string[] = [];
+      for (const path of paths) if (!(await found(join(repository, path)).catch(() => null))?.isDirectory()) documents.push(path);
+      if (documents.length === 0 || !this.compares(key)) continue;
+      await this.exclusive(key, async () => {
+        if ((await this.compared(key, documents)).documents) await this.refilled(key);
+      }).catch(logged);
+    }
+    const handleOf = (ref: string) => this.copies.get(`${ROOMS}${ref}`)?.room_handle ?? this.folders.get(ref)?.name;
+    return setAsideTold(({ room_ref: ref, handle }) => [handle, ...(ref === null ? [] : [ref, handleOf(ref)])].some((name) => name !== undefined && named.has(name)));
   }
 
   async connected(): Promise<void> {
@@ -1409,9 +1643,10 @@ export class LocalCopies {
   private async selection(): Promise<LocalCopyRoom[]> {
     const { local_copy: answer } = await this.house.act('local-copies/selection/read', {});
     this.privateRoom = answer.rooms.find((room) => room.room_handle === PRIVATE)?.room_ref ?? null;
-    this.kept = new Set(answer.rooms.flatMap((room) => (room.level === 'keep' ? [room.room_ref] : [])));
+    const rooms = keepsCopies() ? answer.rooms : answer.rooms.map((room) => (room.level === 'keep' ? { ...room, level: UNKEPT } : room));
+    this.kept = new Set(rooms.flatMap((room) => (room.level === 'keep' ? [room.room_ref] : [])));
     this.watchedAll(false);
-    return answer.rooms;
+    return rooms;
   }
 
   private answered<T>(work: () => Promise<T>): Promise<T> {
@@ -1426,7 +1661,7 @@ export class LocalCopies {
     const synced = new Map(rooms.filter((room) => room.level === 'keep').map((room) => [`${ROOMS}${room.room_ref}`, room.room_handle]));
     const asked = notice === null ? synced : new Map([...synced].filter(([key]) => key === `${ROOMS}${notice}`));
     return this.holding([...new Set([...this.roomCopies().map((copy) => copy.key), ...synced.keys()])].sort(), async () => {
-      const chosen = [...(await this.launched()), ...this.workedIn()];
+      const chosen = [...(await this.launched()), ...this.workedIn()].map(heldAt);
       const said: string[] = [];
       const made = new Set<string>();
       let refused = false;
@@ -1463,7 +1698,7 @@ export class LocalCopies {
             if (authority === undefined) throw new Error('House serves nothing of it to copy');
             const wanted = { key, handle, authority };
             const copy = await this.copied(wanted, fetching, this.owner, (whole) => this.materialized(wanted, whole, chosen));
-            said.push(`${rootOf(handle)}: copied to ${copy.repository}`);
+            said.push(`${rootOf(handle)}: copied to ${shownAt(copy.repository)}`);
             made.add(authority.room_ref);
           } catch (error) {
             if (error instanceof NotReady) {
@@ -1511,26 +1746,33 @@ export class LocalCopies {
 
   private async reported(copy: Held, report: Report): Promise<string[]> {
     const root = rootOf(copy.room_handle);
+    const room = copy.key.startsWith(ROOMS);
     const moved = new Set([...report.followed].flat());
     let updated = 0;
     for (const [path, before] of report.touched) if (!moved.has(path) && ((await hashed(join(copy.repository, path)))?.sha256 ?? null) !== before) updated++;
     return [
       ...(updated === 0 ? [] : [`${root}: ${counted(updated, 'file')} updated from House`]),
       ...(report.revised.size === 0 ? [] : [revisedLine(root, [...report.revised].sort())]),
-      ...[...report.kept].sort().map((path) => `${root}/${path}: changed here, so House's change was not brought; ${this.nextOf(copy.key)} merges it`),
-      ...[...report.followed].sort(([left], [right]) => (left < right ? -1 : 1)).map(([path, to]) => `${root}/${path}: changed here, and House moved it to ${root}/${to}, so the change moved there; ${this.nextOf(copy.key)} merges it`),
+      ...[...report.kept].sort().map((path) => (room ? `${root}/${path}: ${UNSET_ASIDE}, so House's change was not brought` : `${root}/${path}: changed here, so House's change was not brought; ${this.nextOf(copy.key)} merges it`)),
+      ...[...report.followed]
+        .sort(([left], [right]) => (left < right ? -1 : 1))
+        .map(([path, to]) =>
+          room
+            ? `${root}/${path}: ${UNSET_ASIDE}, so House's move to ${root}/${to} was not brought`
+            : `${root}/${path}: changed here, and House moved it to ${root}/${to}, so the change moved there; ${this.nextOf(copy.key)} merges it`,
+        ),
     ];
   }
 
   async upload(cwd: string, caller: Caller): Promise<Answered> {
     const key = await this.keyAt(cwd);
     if (key === undefined) return outside(cwd);
+    if (key.startsWith(ROOMS)) return { refused: true, text: `${rootOf(this.copies.get(key)!.room_handle)} is read-only here and Kit sends nothing from it; house write <path> <file> sends one document` };
     const { refused, text } = this.followed.has(key)
       ? await this.saved(key, BY_HAND, caller)
       : await this.exclusive(key, async () => {
           const answer = await this.uploaded(key, caller, true, null);
           await this.noted(key, answer);
-          if (this.reportsOutside(key)) await this.reportedOutside(key);
           return answer;
         });
     return { refused, text };
@@ -1548,10 +1790,6 @@ export class LocalCopies {
       if (place.deleted !== true && place.copy !== undefined && copyKey(agentSession, place.copy.room) === key) return agentSession;
     }
     return null;
-  }
-
-  private reportsOutside(key: string): boolean {
-    return !key.startsWith(SESSIONS) && this.livingAgentSession(key) === null;
   }
 
   private placeHolding(key: string): Placed | undefined {
@@ -1572,12 +1810,8 @@ export class LocalCopies {
     return copy !== undefined && this.follows(key) && (key.startsWith(ROOMS) || this.kept === null || this.kept.has(copy.room_ref));
   }
 
-  private followsAt(directory: string): boolean {
-    const held = this.agentSessionCopyAt(directory) ?? [...this.copies.values()].find((copy) => copy.repository === directory);
-    return held === undefined || this.follows(held.key);
-  }
-
   private nextOf(key: string): string {
+    if (key.startsWith(ROOMS)) return 'the next download';
     return this.followsNow(key) ? 'the next save' : 'the next house upload';
   }
 
@@ -1607,7 +1841,7 @@ export class LocalCopies {
   private watched(key: string, again = false): void {
     const copy = this.copies.get(key);
     const state = this.followed.get(key);
-    if (!this.following || copy === undefined || !this.followsNow(key)) {
+    if (!this.following || copy === undefined || key.startsWith(ROOMS) || !this.followsNow(key)) {
       if (state === undefined) return;
       this.followed.delete(key);
       state.watcher?.close();
@@ -1716,7 +1950,6 @@ export class LocalCopies {
         if (answer.refused && !how.byHand) logged(`${copy.repository}: ${answer.text}`);
         await this.noted(key, answer);
         this.refusedAt(key, state, answer.read);
-        if (this.reportsOutside(key)) await this.reportedOutside(key);
         if (answer.admits !== undefined && answer.admits > Date.now()) state.timer.admitted(answer.admits);
         return answer;
       });
@@ -1742,29 +1975,6 @@ export class LocalCopies {
     await this.exclusive(key, () => this.looked(key, state));
     if (!saving(state)) return;
     await new Promise<void>((ended) => state.waiting.push({ through: state.changes, ended }));
-  }
-
-  private async reportedOutside(key: string, at?: string): Promise<void> {
-    const copy = this.copies.get(key)!;
-    if (earlier(copy)) return;
-    const root = rootOf(copy.room_handle);
-    const held = copy.reported ?? {};
-    const reported: Record<string, string> = {};
-    for (const file of await this.unsavedIn(copy)) {
-      const reason = file.refused ?? '';
-      if (held[file.path] !== reason) {
-        try {
-          await this.house.act('local-copies/not-saved/report', { room_ref: copy.room_ref, ...notSavedFile(root, file), ...(at === undefined ? {} : { copy: at }) });
-        } catch (error) {
-          logged(error);
-          continue;
-        }
-      }
-      reported[file.path] = reason;
-    }
-    if (Object.keys(held).length + Object.keys(reported).length === 0) return;
-    const { reported: _held, ...rest } = this.copies.get(key) as Copy;
-    await this.save(Object.keys(reported).length === 0 ? rest : { ...rest, reported });
   }
 
   private async unsavedIn(copy: Copy): Promise<Unsaved[]> {
@@ -1826,7 +2036,7 @@ export class LocalCopies {
         const room = this.recordedRoom(handle) ?? (await this.selectedRoom(handle));
         const copy = room === null ? undefined : this.copies.get(copyOf(room) ?? '');
         if (copy === undefined) continue;
-        where = copy.repository;
+        where = shownAt(copy.repository);
         if (!this.follows(copy.key)) next = "house download here brings House's text";
         lines.push(...(await this.exclusive(copy.key, () => this.wroteInto(copy.key, handle, message, restored === null ? accepted : null))));
       } catch (error) {
@@ -1883,15 +2093,20 @@ export class LocalCopies {
       const named = parseRoomPath(path);
       return named?.handle === copy.room_handle ? named.path : null;
     };
-    const into: Integrating = { repository: copy.repository, manifest: await readManifest(manifestOf(copy.key)), work: await staging() };
+    const into: Integrating = { repository: copy.repository, manifest: await readManifest(manifestOf(copy.key)), work: await staging(copy.repository) };
     const { files } = into.manifest;
+    const room = copy.key.startsWith(ROOMS);
+    let holed = false;
     const left = await leftIn(copy.repository);
     const lines: string[] = [];
     const pending = (path: string): void => {
-      lines.push(`${root}/${path}: changed here, so House accepted the update and local integration is pending; ${this.nextOf(copy.key)} sends this file as it is`);
+      if (room) lines.push(`${root}/${path}: House accepted the update, but ${UNSET_ASIDE}, so local integration is pending`);
+      else lines.push(`${root}/${path}: changed here, so House accepted the update and local integration is pending; ${this.nextOf(copy.key)} sends this file as it is`);
     };
+    const cleared = async (path: string, incoming: string | null) =>
+      (await standing(copy.repository, path, files[path], incoming)) !== 'differs' || (await this.asideIn({ ref: copy.room_ref, handle: copy.room_handle }, copy.repository, [path])).length === 0;
     const unchanged = async (path: string) =>
-      files[path]!.skipped === true ? !(await exists(join(copy.repository, path))) : await holding(copy.repository, path, files[path]!.sha256);
+      room ? cleared(path, null) : files[path]!.skipped === true ? !(await exists(join(copy.repository, path))) : await holding(copy.repository, path, files[path]!.sha256);
     const sent = (path: string) => {
       const named = changes.filter((change) => change.path === path);
       return named.length === 1 && named[0]!.op === 'write' && typeof named[0]!.content === 'string' ? named[0]!.content : undefined;
@@ -1914,12 +2129,12 @@ export class LocalCopies {
         if (written.ref !== undefined || [path, from].some((one) => one !== null && leaves(left, one))) continue;
         if (from !== null && files[from] !== undefined) {
           if (path === null) await dropped(from);
-          else if (!(await unchanged(from)) || (await exists(join(copy.repository, path)))) pending(from);
+          else if (!(await unchanged(from)) || (room ? !(await cleared(path, null)) : await exists(join(copy.repository, path)))) pending(from);
           else {
             const { revision: _revision, ...entry } = files[from]!;
-            if (entry.skipped !== true) {
-              await mkdir(dirname(join(copy.repository, path)), { recursive: true });
-              await rename(join(copy.repository, from), join(copy.repository, path));
+            if (entry.skipped !== true && room && !(await exists(join(copy.repository, from)))) holed = true;
+            else if (entry.skipped !== true) {
+              await put(join(copy.repository, from), join(copy.repository, path));
               await removed(copy.repository, from);
             }
             delete files[from];
@@ -1936,18 +2151,27 @@ export class LocalCopies {
         const entry = files[path];
         if (entry === undefined ? !isDocument(path) : entry.read_only === true || entry.skipped === true) continue;
         const text = await this.textOf(written, sent(written.path));
-        if (await integratedFile(into, path, path, entry?.sha256 ?? null, written.revision, text)) changed = true;
+        if (room) {
+          if (!(await cleared(path, digest(text)))) {
+            pending(path);
+            continue;
+          }
+          await placed(into.work, join(copy.repository, path), text);
+          files[path] = { revision: written.revision, sha256: digest(text), bytes: Buffer.byteLength(text) };
+          changed = true;
+        } else if (await integratedFile(into, path, path, entry?.sha256 ?? null, written.revision, text)) changed = true;
         else pending(path);
       }
     } finally {
       if (changed) await writeManifest(manifestOf(copy.key), into.manifest);
     }
+    if (holed) await this.refilled(copy.key);
     return lines;
   }
 
   private async keyAt(cwd: string): Promise<string | undefined> {
     const held = new Map<string, string>();
-    for (const copy of this.copies.values()) held.set(await realpath(copy.repository).catch(() => copy.repository), copy.key);
+    for (const copy of this.copies.values()) held.set(await realpath(shownAt(copy.repository)).catch(() => shownAt(copy.repository)), copy.key);
     for (let folder = await realpath(cwd).catch(() => cwd); ; folder = dirname(folder)) {
       const key = held.get(folder);
       if (key !== undefined) return key;
@@ -1985,8 +2209,9 @@ export class LocalCopies {
   private async placedCopy(agentSession: string, opening: Opening, caller: Caller, launch: string, code: string | undefined): Promise<Place> {
     const name = opening.run?.name ?? opening.name;
     const run: Ran | undefined = opening.run === undefined ? undefined : { copy: 'new', ...(code === undefined ? {} : { code }), follows: true };
-    const place = (directory: string, copy: boolean): Place => ({ directory, copy, synced: this.followsAt(directory), name, code: null });
+    const place = (directory: string, copy: boolean): Place => ({ directory, copy, name, code: null });
     const reached = opening.room_ref === null ? null : await this.reachedRoom(opening.room_ref);
+    if (reached !== null) await this.entered(reached.room_ref).catch(logged);
     if (reached === null) {
       await this.session(agentSession, launch, run, name);
       return place(launch, false);
@@ -2010,9 +2235,10 @@ export class LocalCopies {
   private async placedAgain(agentSession: string, caller: Caller, launch: string): Promise<Place> {
     const held = this.places.get(agentSession) ?? {};
     const directory = held.session ?? launch;
-    const place = (copy: boolean): Place => ({ directory, copy, synced: this.followsAt(directory), name: null, code: this.places.get(agentSession)?.run?.code ?? null });
+    const place = (copy: boolean): Place => ({ directory, copy, name: null, code: this.places.get(agentSession)?.run?.code ?? null });
     if (held.copy?.path === directory) {
       const { room } = held.copy;
+      await this.entered(room).catch(logged);
       await this.ensured(agentSession, room, directory, caller, () => this.reachedRoom(room));
       return place(true);
     }
@@ -2040,35 +2266,31 @@ export class LocalCopies {
     await this.exclusive(PLACES, () => this.used(agentSession, false));
   }
 
-  async deleted(agentSession: string): Promise<KeptCopy[]> {
+  async deleted(agentSession: string): Promise<void> {
     const reckon = this.reckoning();
     const session = this.places.get(agentSession)?.session;
-    const kept = await this.deletedPlace(agentSession, reckon);
+    await this.deletedPlace(agentSession, reckon);
     const owner = session === undefined ? null : (this.agentSessionCopyAt(session)?.agentSession ?? null);
-    if (owner !== null && owner !== agentSession && this.places.get(owner)?.deleted === true) kept.push(...(await this.deletedPlace(owner, reckon)));
-    return kept;
+    if (owner !== null && owner !== agentSession && this.places.get(owner)?.deleted === true) await this.deletedPlace(owner, reckon);
   }
 
-  private async deletedPlace(agentSession: string, reckon: Reckoning): Promise<KeptCopy[]> {
+  private async deletedPlace(agentSession: string, reckon: Reckoning): Promise<void> {
     const copy = this.places.get(agentSession)?.copy;
     const shared = copy !== undefined && this.workedInBeside(agentSession, copy.path);
-    const kept: KeptCopy[] = [];
     if (copy !== undefined && !shared) {
       const { room, path } = copy;
       const key = copyKey(agentSession, room);
-      const removed = await this.exclusive(key, async () => {
+      await this.exclusive(key, async () => {
         if (this.places.get(agentSession)?.removed !== true) {
           await reckon(key);
           if (await this.holdsWork(key, path)) {
             const held = this.copies.get(key);
             if (held !== undefined && !this.follows(key)) await this.save({ ...held, unfollowed: 'said' });
-            return false;
+            return;
           }
         }
         await this.removedHeld(agentSession, room, path);
-        return true;
       });
-      if (!removed) kept.push({ room_ref: room, path });
     }
     await this.exclusive(PLACES, async () => {
       const place = this.places.get(agentSession);
@@ -2079,7 +2301,6 @@ export class LocalCopies {
       await rm(placeOf(agentSession), { force: true });
       this.places.delete(agentSession);
     });
-    return kept;
   }
 
   private workedIn(): string[] {
@@ -2103,10 +2324,7 @@ export class LocalCopies {
     if (copy === undefined || earlier(copy) || !madeUnderCopies(copy.repository)) return;
     if (holders.some(([, session, room]) => session.rooms[room]!.written > unwritten) || !(await exists(copy.repository))) return;
     await reckon(key);
-    if (await this.holdsWork(key, copy.repository)) {
-      await this.reportedOutside(key, copy.repository);
-      return;
-    }
+    if (await this.holdsWork(key, copy.repository)) return;
     await this.forgotten(key);
     await rm(copy.repository, { recursive: true, force: true });
     await removeFolder(dirname(copy.repository));
@@ -2292,26 +2510,6 @@ export class LocalCopies {
     return { refused: false, text: unwritten ?? NOTHING_NEW };
   }
 
-  async ended(directory: string): Promise<KitNotSavedFile[] | null> {
-    const held = this.agentSessionCopyAt(directory);
-    if (held === null || !this.copies.has(held.key)) return null;
-    await this.settled(held.key);
-    return this.exclusive(held.key, () => this.unsavedAt(held.key));
-  }
-
-  async unsaved(directory: string): Promise<string[]> {
-    const held = this.agentSessionCopyAt(directory);
-    if (held === null || !this.copies.has(held.key)) return [];
-    return this.exclusive(held.key, async () => (await this.unsavedAt(held.key)).map((file) => file.path));
-  }
-
-  private async unsavedAt(key: string): Promise<KitNotSavedFile[]> {
-    const copy = this.copies.get(key)!;
-    if (earlier(copy)) return [];
-    const root = rootOf(copy.room_handle);
-    return (await this.unsavedIn(copy)).map((file) => notSavedFile(root, file));
-  }
-
   private roomCopies(): Held[] {
     return [...this.copies.values()].filter((copy) => copy.key.startsWith(ROOMS));
   }
@@ -2378,7 +2576,7 @@ export class LocalCopies {
 
   async keptRooms(): Promise<KeptRoom[]> {
     const kept = this.roomCopies().filter((copy) => this.followsNow(copy.key));
-    return Promise.all(kept.map(async (copy) => ({ ref: copy.room_ref, handle: copy.room_handle, folder: await physical(copy.repository) })));
+    return Promise.all(kept.map(async (copy) => ({ ref: copy.room_ref, handle: copy.room_handle, folder: await physical(shownAt(copy.repository)) })));
   }
 
   ownCopy(agentSession: string): OwnCopy | null {
@@ -2451,14 +2649,16 @@ export class LocalCopies {
 
   private sessionNamed(of: SessionOf): Promise<string> {
     const id = sessionId(of);
-    return this.exclusive(`${HARNESS_SESSIONS}/${id}`, async () => {
-      const { name, taking = operationId() } = this.sessions.get(id) ?? {};
-      if (name !== undefined) return name;
-      await this.sessionSaved(id, (session) => ({ ...session, taking }), of);
-      const request = { harness: of.harness, operation_id: taking };
-      const taken = await retrying(() => this.house.act('local-copies/harness-session-names/take', request));
-      await this.sessionSaved(id, ({ taking: _taking, ...session }) => ({ ...session, name: taken.name }));
-      return taken.name;
+    return this.exclusive(HARNESS_SESSIONS, async () => {
+      const named = this.sessions.get(id)?.name;
+      if (named !== undefined) return named;
+      const taken = new Set([...this.sessions.values()].map((session) => session.name));
+      for (let count = 1; ; count++) {
+        const name = `${of.harness}-${count}`;
+        if (taken.has(name) || (await found(join(copiesFolder(), name))) !== null) continue;
+        await this.sessionSaved(id, (session) => ({ ...session, name }), of);
+        return name;
+      }
     });
   }
 
@@ -2570,9 +2770,16 @@ export class LocalCopies {
 
   private async written(folder: string, key: string | null, root: string, caller: Caller, reading: RoomSkillsReading): Promise<string | null> {
     const { text: read, approved } = await caller.instructions(root);
-    const text = linkedFrom(`${root}/AGENTS.md`, folder, read);
+    const text = linkedFrom(`${root}/AGENTS.md`, shownAt(folder), read);
     if (key === null) {
-      await kitFiles(folder, text);
+      const [ref, record] = [...this.folders].find(([, { name }]) => join(heldRooms(), name) === folder) ?? [];
+      if (ref === undefined || record === undefined) {
+        await kitFiles(folder, text);
+        return null;
+      }
+      const stuck = await this.generatedAside({ ref, handle: record.name }, folder, folderRecord(record));
+      await kitFiles(folder, text, stuck);
+      this.folders.set(ref, { ...record, generated: await generatedIn(folder, { files: {} }, KIT_FILES.filter((name) => !stuck.includes(name))) });
       return null;
     }
     const manifest = await readManifest(manifestOf(key));
@@ -2607,7 +2814,13 @@ export class LocalCopies {
       await record([], set.digest);
       return;
     }
-    await record(await placeRoomSkills(folder, set.skills, held?.names ?? [], (names) => record(names, '')), set.digest);
+    const room = key.startsWith(ROOMS) ? (this.copies.get(key) as Copy) : null;
+    if (room !== null && (await this.generatedAside({ ref: room.room_ref, handle: room.room_handle }, folder, manifest, SKILL_FOLDERS)).length > 0) {
+      throw new Error('what stands beside them could not be set aside');
+    }
+    const names = await placeRoomSkills(folder, await staging(folder), set.skills, held?.names ?? [], (placing) => record(placing, ''));
+    if (room !== null) manifest.generated = await generatedIn(folder, manifest, SKILL_FOLDERS);
+    await record(names, set.digest);
   }
 
   reskilled(): Promise<void> {
@@ -2724,16 +2937,24 @@ export class LocalCopies {
   }
 
   private chunksFolder(): string {
-    return join(roomsFolder(), `${stagingPrefix()}${randomUUID()}`);
+    return join(stagedIn(heldRooms()), `${stagingPrefix()}${randomUUID()}`);
   }
 
-  private async setAside(path: string, chosen: readonly string[]): Promise<void> {
-    if ((await found(path)) === null) return;
+  private async vacated(path: string, chosen: readonly string[], own?: string): Promise<void> {
+    const standing = await found(path);
+    if (standing === null) return;
     leftForAgents(path, chosen);
+    const recorded = [...this.copies.values()].some((copy) => copy.key !== own && within(copy.repository, path)) || [...this.folders.values()].some(({ name }) => join(heldRooms(), name) === path);
+    if (!recorded && within(path, heldRooms())) {
+      const [handle, ...inside] = path.slice(heldRooms().length + 1).split('/');
+      if (inside.length === 0) await this.folderAside(path, standing.isDirectory());
+      else if ((await this.asideIn({ ref: null, handle: handle! }, join(heldRooms(), handle!), [inside.join('/')])).length > 0) throw new Error(`${path} could not be set aside`);
+      return;
+    }
     const kept = await keptName(path);
-    await rename(path, kept);
+    await put(path, kept);
     for (const copy of [...this.copies.values()]) if (within(copy.repository, path)) await this.save(rerooted(copy, path, kept));
-    const named = [...this.folders].filter(([, folder]) => join(roomsFolder(), folder.name) === path);
+    const named = [...this.folders].filter(([, folder]) => join(heldRooms(), folder.name) === path);
     for (const [ref, folder] of named) this.folders.set(ref, { ...folder, name: basename(kept) });
     if (named.length > 0) await this.savedFolders();
   }
@@ -2744,16 +2965,17 @@ export class LocalCopies {
 
   private async heldFolder(ref: string, handle: string, chosen: readonly string[]): Promise<string | null> {
     const record = this.folders.get(ref);
-    const held = record === undefined ? null : join(roomsFolder(), record.name);
-    if (held === null || !(await found(held))?.isDirectory()) return null;
-    const target = roomFolder(handle);
+    const held = record === undefined ? null : join(heldRooms(), record.name);
+    if (record === undefined || held === null || !(await found(held))?.isDirectory()) return null;
+    const { lost: _lost, ...kept } = record;
+    const target = heldAt(roomFolder(handle));
     if (held === target || chosen.some((launch) => within(launch, held))) {
-      this.folders.set(ref, { name: basename(held) });
+      this.folders.set(ref, kept);
       return held;
     }
-    await this.setAside(target, chosen);
-    await rename(held, target);
-    this.folders.set(ref, { name: handle });
+    await this.vacated(target, chosen);
+    await put(held, target);
+    this.folders.set(ref, { ...kept, name: handle });
     await this.savedFolders();
     return target;
   }
@@ -2762,8 +2984,8 @@ export class LocalCopies {
     const names = await readdir(staged);
     for (const name of names) if ((await found(join(folder, name))) !== null) leftForAgents(join(folder, name), chosen);
     for (const name of names) {
-      await this.setAside(join(folder, name), chosen);
-      await rename(join(staged, name), join(folder, name));
+      await this.vacated(join(folder, name), chosen);
+      await put(join(staged, name), join(folder, name));
     }
     await removeFolder(staged);
   }
@@ -2786,8 +3008,9 @@ export class LocalCopies {
     }
     for (const [ref, folder] of [...this.folders]) {
       if (reached.has(ref) || folder.lost) continue;
-      await kitFiles(join(roomsFolder(), folder.name), '');
-      this.folders.set(ref, { ...folder, lost: true });
+      const at = join(heldRooms(), folder.name);
+      await kitFiles(at, '', await this.generatedAside({ ref, handle: folder.name }, at, folderRecord(folder), KIT_FILES));
+      this.folders.set(ref, { ...folder, lost: true, generated: {} });
     }
     const due: { root: string; folder: string; key: string | null }[] = [];
     for (const [ref, handle] of reached) {
@@ -2807,9 +3030,9 @@ export class LocalCopies {
           if (rewrites(ref)) due.push({ root: rootOf(handle), folder: held, key: null });
           continue;
         }
-        const target = roomFolder(handle);
-        await this.setAside(target, chosen);
-        await mkdir(target, { recursive: true, mode: 0o700 });
+        const target = heldAt(roomFolder(handle));
+        await this.vacated(target, chosen);
+        await folderMade(target, 0o700);
         this.folders.set(ref, { name: handle });
         due.push({ root: rootOf(handle), folder: target, key: null });
       } catch (error) {
@@ -2829,25 +3052,41 @@ export class LocalCopies {
         unread.set(cause, [...(unread.get(cause) ?? []), root]);
       }
     }, INSTRUCTIONS_AT_ONCE);
+    await this.savedFolders();
     for (const [cause, roots] of unread) lines.push(`${roots.sort().join(', ')}: AGENTS.md kept as it was: ${cause}`);
     return [...lines, ...unskilled.sort()];
   }
 
+  private async generatedAside(room: RoomIn, folder: string, record: Compared, named?: readonly string[]): Promise<string[]> {
+    return this.asideIn(room, folder, (await compared(folder, record, named)).strays);
+  }
+
   private async kitMarked(folder: string, key: string, text: string, manifest: Manifest): Promise<void> {
+    const room = key.startsWith(ROOMS) ? (this.copies.get(key) as Copy) : null;
+    const stuck = room === null ? [] : await this.generatedAside({ ref: room.room_ref, handle: room.room_handle }, folder, manifest, KIT_FILES);
     if (text === '' && manifest.kit === undefined) return;
-    await kitFiles(folder, text);
+    const before = JSON.stringify([manifest.kit, manifest.generated]);
+    await kitFiles(folder, text, stuck);
     if (text === '') delete manifest.kit;
-    else if (manifest.kit === undefined) manifest.kit = [...KIT_FILES];
-    else return;
-    await this.marked(key, manifest);
+    else manifest.kit = [...KIT_FILES];
+    if (room !== null) manifest.generated = await this.generatedNow(folder, manifest, KIT_FILES.filter((name) => !stuck.includes(name)));
+    if (JSON.stringify([manifest.kit, manifest.generated]) !== before) await this.marked(key, manifest);
+  }
+
+  private async generatedNow(folder: string, manifest: Manifest, names: readonly string[]): Promise<Record<string, string>> {
+    const unhashed = manifest.generated === undefined ? SKILL_FOLDERS.flatMap((skills) => (manifest.skills?.names ?? []).map((name) => `${skills}/${name}`)) : [];
+    return generatedIn(folder, manifest, [...names, ...unhashed]);
   }
 
   private async left(folder: string, key: string, manifest: Manifest): Promise<void> {
     if (manifest.kit === undefined && manifest.skills === undefined) return;
-    if (manifest.kit !== undefined) await kitFiles(folder, '');
-    await removeRoomSkills(folder, manifest.skills?.names ?? []);
+    const room = key.startsWith(ROOMS) ? (this.copies.get(key) as Copy) : null;
+    const stuck = room === null ? [] : await this.generatedAside({ ref: room.room_ref, handle: room.room_handle }, folder, manifest, [...KIT_FILES, ...SKILL_FOLDERS]);
+    if (manifest.kit !== undefined) await kitFiles(folder, '', stuck);
+    if (!stuck.some((name) => !KIT_FILES.includes(name))) await removeRoomSkills(folder, manifest.skills?.names ?? []);
     delete manifest.kit;
     delete manifest.skills;
+    if (room !== null) manifest.generated = {};
     await this.marked(key, manifest);
   }
 
@@ -2870,11 +3109,11 @@ export class LocalCopies {
       let target: string;
       if (copy !== undefined && copy.unfollowed === undefined) {
         target = join(rooms, copy.room_handle);
-        await this.setAside(target, kept);
+        await this.vacated(target, kept);
       } else {
         target = await keptName(join(rooms, basename(source)));
       }
-      await carried(source, target);
+      await put(source, target);
       if (copy !== undefined) await this.save(rerooted(copy, source, target));
     }
     await sweptIn(earlier);
@@ -2884,22 +3123,29 @@ export class LocalCopies {
   }
 
   private async renamed<T extends Held>(copy: T, chosen: readonly string[]): Promise<T> {
-    const folder = roomFolder(copy.room_handle);
-    if (dirname(copy.repository) !== roomsFolder() || basename(copy.repository) === copy.room_handle) return copy;
+    const folder = heldAt(roomFolder(copy.room_handle));
+    if (dirname(copy.repository) !== heldRooms() || basename(copy.repository) === copy.room_handle) return copy;
     if (chosen.some((launch) => within(launch, copy.repository))) return copy;
-    await this.setAside(folder, chosen);
-    await rename(copy.repository, folder);
+    await this.vacated(folder, chosen);
+    await put(copy.repository, folder);
     return this.save(rerooted(copy, copy.repository, folder));
   }
 
   private async materialized(wanted: Wanted, whole: (directory: string) => Promise<Whole>, chosen: readonly string[]): Promise<Copy> {
     const { handle, authority } = wanted;
     const held = await this.heldFolder(authority.room_ref, handle, chosen);
-    const repository = held ?? roomFolder(handle);
-    if (held === null) await this.setAside(repository, chosen);
-    const placing = (folder: string) => (held === null ? rename(folder, repository) : this.placedIn(folder, repository, chosen));
+    const repository = held ?? heldAt(roomFolder(handle));
+    if (held === null) await this.vacated(repository, chosen, `${ROOMS}${authority.room_ref}`);
+    const placing = (folder: string) => (held === null ? put(folder, repository) : this.placedIn(folder, repository, chosen));
     const saved = await this.madeIn(wanted, repository, whole, placing, async () => false);
-    if (this.folders.delete(authority.room_ref)) await this.savedFolders();
+    const record = this.folders.get(authority.room_ref);
+    if (record === undefined) return saved;
+    if (held !== null) {
+      const manifest = await readManifest(manifestOf(saved.key));
+      await this.marked(saved.key, { ...folderRecord(record), ...manifest, kit: KIT_FILES });
+    }
+    this.folders.delete(authority.room_ref);
+    await this.savedFolders();
     return saved;
   }
 
@@ -2910,7 +3156,7 @@ export class LocalCopies {
     placing: (folder: string) => Promise<void>,
     link: Linking,
   ): Promise<Copy> {
-    const folder = join(roomsFolder(), `${stagingPrefix()}${randomUUID()}`);
+    const folder = join(stagedIn(repository), `${stagingPrefix()}${randomUUID()}`);
     const chunks = this.chunksFolder();
     const scope = { write: authority.operations.write, protected: authority.protected_paths };
     const manifest: Manifest = { room_ref: authority.room_ref, files: {} };
@@ -2918,7 +3164,7 @@ export class LocalCopies {
     let copy: Copy;
     try {
       const read = await whole(chunks);
-      const work = await staging();
+      const work = await staging(repository);
       for await (const entry of read.entries) {
         const writable = declaredWritable(entry.path, scope) ? {} : { read_only: true as const };
         if (!('content' in entry)) {
@@ -3011,6 +3257,7 @@ export class LocalCopies {
         const at = await caller.located(copy.room_handle, revision);
         return at === null ? null : parseRoomPath(at)!.path;
       },
+      copy.key.startsWith(ROOMS) ? async (name) => (await this.asideIn({ ref: copy.room_ref, handle: copy.room_handle }, copy.repository, [name])).length === 0 : null,
     );
   }
 
@@ -3026,7 +3273,7 @@ export class LocalCopies {
     try {
       const read = await this.chunked(root, copy.room_ref, directory);
       const manifest = await readManifest(manifestOf(copy.key));
-      const work = await staging();
+      const work = await staging(copy.repository);
       const applying = this.applying(copy, manifest, scope, work, report, fetching, caller);
       await applying.start();
       try {
@@ -3098,6 +3345,20 @@ export class LocalCopies {
     }
     for (const group of grouped(unchanged, bounds.max_prefixes)) await this.caughtUp(group, false, caller, fetching, reports, unready);
     for (const group of grouped(read, bounds.max_prefixes)) await this.caughtUp(group, true, caller, fetching, reports, unready);
+    for (const { key, room_ref: ref } of copies) {
+      if (!this.uncompared.has(key) || unready.includes(ref)) continue;
+      if ((await this.compared(key)).documents) {
+        try {
+          const filled = await this.save(await this.reread(this.copies.get(key) as Copy, caller, fetching, reports.get(key)!));
+          await this.caughtUp([filled], true, caller, fetching, reports);
+        } catch (error) {
+          if (!(error instanceof NotReady)) throw error;
+          unready.push(...error.rooms);
+          continue;
+        }
+      }
+      this.uncompared.delete(key);
+    }
     for (const copy of copies) {
       if (!unready.includes(copy.room_ref)) await this.attached(this.copies.get(copy.key) as Copy, caller, fetching, reports.get(copy.key)!);
     }
@@ -3118,7 +3379,7 @@ export class LocalCopies {
     const wanted = fetching.attachments ? skipped.filter(([path, entry]) => !present.has(path) && entry.bytes <= fetching.maxSize * MEGABYTE) : [];
     if (adopted.length + wanted.length === 0) return;
     const root = rootOf(copy.room_handle);
-    const work = await staging();
+    const work = await staging(copy.repository);
     const link = this.linking(copy.room_ref, copy.key);
     for (const [path, { skipped: _skipped, ...entry }] of wanted) {
       const target = join(copy.repository, path);
@@ -3128,8 +3389,7 @@ export class LocalCopies {
           if (held === null) throw new Error(`House holds no attachment at ${root}/${path}`);
           return held;
         });
-        await mkdir(dirname(target), { recursive: true });
-        await rename(file, target);
+        await put(file, target);
       }
       if (!report.touched.has(path)) report.touched.set(path, null);
       manifest.files[path] = entry;
@@ -3191,7 +3451,7 @@ export class LocalCopies {
 
   private async incorporated(copy: Copy, view: Enumerated, caller: Caller, fetching: Fetching, report: Report): Promise<Copy> {
     const manifest = await readManifest(manifestOf(copy.key));
-    const work = await staging();
+    const work = await staging(copy.repository);
     const applying = this.applying(copy, manifest, copy, work, report, fetching, caller);
     await applying.start(view.changes.map((change) => change.path));
     try {
@@ -3227,7 +3487,7 @@ export class LocalCopies {
     const directory = this.chunksFolder();
     const recorded = recordedFiles(held);
     const manifest: Manifest = { room_ref: copy.room_ref, files: {} };
-    const work = await staging();
+    const work = await staging(copy.repository);
     try {
       const read = await this.chunked(root, copy.room_ref, directory);
       const { present, left } = await scanned(copy.repository);
@@ -3306,8 +3566,8 @@ export class LocalCopies {
         if (await this.deletedByHouse(held, `${root}/${path}`, path, local.sha256)) await removed(copy.repository, local.name);
       }
       for (const path of held.read_only) if (manifest.files[path] === undefined && !leaves(left, path)) await removed(copy.repository, path);
-      for (const name of [...KIT_IGNORES, ...KIT_GIT]) await rm(join(copy.repository, name), { recursive: true, force: true });
-      await rmdir(join(copy.repository, '.git', 'refs', 'house')).catch(() => undefined);
+      for (const name of [...KIT_IGNORES, ...KIT_GIT]) await dropped(join(copy.repository, name));
+      await emptyDropped(join(copy.repository, '.git', 'refs', 'house'));
       await writeManifest(manifestOf(copy.key), manifest);
     } catch (error) {
       if (error instanceof NotReady) throw error;
@@ -3550,7 +3810,7 @@ export class LocalCopies {
     const parts = new Map(pending.changes.filter((change): change is Part => change.op === 'upload').map((part) => [part.sha256, part]));
     const staged = new Set(pending.staged ?? []);
     const failed = new Map<string, string | Changed>();
-    const work = await staging();
+    const work = await staging(copy.repository);
     let saving = Promise.resolve();
     await eachAtOnce(named, async (upload) => {
       const part = parts.get(upload.sha256)!;
@@ -3598,7 +3858,7 @@ export class LocalCopies {
     const root = rootOf(copy.room_handle);
     const manifest = await readManifest(manifestOf(copy.key));
     const { present } = await scanned(copy.repository);
-    const work = await staging();
+    const work = await staging(copy.repository);
     const lines: string[] = [];
     const again: Batch = { changes: [], read: {} };
     const next = this.nextOf(copy.key);
@@ -3719,7 +3979,7 @@ export class LocalCopies {
   private async integrated(copy: Copy, accepted: Written[]): Promise<Settled> {
     const pending = copy.pending!;
     const root = rootOf(copy.room_handle);
-    const into: Integrating = { repository: copy.repository, manifest: await readManifest(manifestOf(copy.key)), work: await staging() };
+    const into: Integrating = { repository: copy.repository, manifest: await readManifest(manifestOf(copy.key)), work: await staging(copy.repository) };
     const { manifest } = into;
     const answered = new Map(accepted.filter((written) => written.revision !== null && written.proposal === undefined).map((written) => [relative(written.path), written]));
     const proposed = new Map(accepted.flatMap((written) => (written.proposal === undefined ? [] : [[relative(written.path), written] as const])));

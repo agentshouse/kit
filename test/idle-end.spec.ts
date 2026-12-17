@@ -315,7 +315,7 @@ it("waits while a save of the process's copy is due or runs, ends it once that s
   hosted.call({ kind: 'open', room_ref: notes.ref, name: 'Plan' });
   await hosted.result(lastCall());
   await said(hosted, '@sh mkdir -p capture && echo held > capture/x.md');
-  await until(() => hosted.unsaved.find((received) => received.path === '/kit/turns/not-saved/report'), SAVED_MS);
+  await until(() => hosted.kit.stderr().includes('rooms/notebook/capture/x.md: not saved: '), SAVED_MS);
   const { pid, params } = (await sessions(hosted)).at(-1)!;
   const release = Promise.withResolvers<void>();
   const update = hosted.tools.update!;

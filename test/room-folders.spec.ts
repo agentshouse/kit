@@ -1,10 +1,11 @@
-import { chmod, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
-import { accountOf, temporaryHome } from './kit.ts';
-import { house, manifestOf, manifestPath, roomRootReads, serveRooms, upload, type Room } from './rooms.ts';
+import { accountOf, temporaryHome, unmarked } from './kit.ts';
+import { asides } from './refused-writes.ts';
+import { house, manifestOf, manifestPath, roomRootReads, serveRooms, type Room } from './rooms.ts';
 
 const FIRST = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\n';
 const SECOND = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\nPut new tasks on the map.\n';
@@ -31,7 +32,7 @@ function chunked(hosted: Hosted, room: Room): unknown[] {
   return hosted.house.requests.filter((request) => request.path.startsWith('/kit/door/') && JSON.stringify(request.body).includes(room.root));
 }
 
-it("writes a copied Room's AGENTS.md and CLAUDE.md read-only, rewrites a hand-edited AGENTS.md, uploads neither, deletes both with their manifest entries once the Environment no longer reaches the Room, and reads that copy no more once Kit home holds no manifest of it", async () => {
+it("writes a copied Room's AGENTS.md and CLAUDE.md read-only, deletes both with their manifest entries once the Environment no longer reaches the Room, and reads that copy no more once Kit home holds no manifest of it", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -47,16 +48,6 @@ it("writes a copied Room's AGENTS.md and CLAUDE.md read-only, rewrites a hand-ed
   expect(await readOnly(join(notes.repository, 'CLAUDE.md'))).toBe(true);
   expect(await manifestOf(notes)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
   expect(Object.keys((await manifestOf(notes)).files)).toEqual(['a.md']);
-
-  await chmod(join(notes.repository, 'AGENTS.md'), 0o644);
-  await writeFile(join(notes.repository, 'AGENTS.md'), 'my own words\n');
-  await rm(join(notes.repository, 'CLAUDE.md'), { force: true });
-  expect(await upload(hosted, notes)).toMatchObject({ status: 0, stdout: `Nothing to upload: ${notes.root} matches House.\n` });
-  expect(rooms.edits()).toEqual([]);
-  expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(FIRST);
-  expect(await readOnly(join(notes.repository, 'AGENTS.md'))).toBe(true);
-  expect(await readFile(join(notes.repository, 'CLAUDE.md'), 'utf8')).toBe(IMPORTED);
 
   expect(await rooms.download([])).toMatchObject({ status: 0, stdout: `${notes.root}: no longer followed; kept as it is\n` });
 
@@ -133,10 +124,6 @@ it("makes the folder of a Room held at the Open level holding the two files alon
   expect(await held(folderOf(hosted, 'garden-club'))).toEqual([]);
   expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
 
-  await writeFile(join(folderOf(hosted, 'garden-club'), 'AGENTS.md'), 'my own words\n');
-  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-  expect(await readFile(join(folderOf(hosted, 'garden-club'), 'AGENTS.md'), 'utf8')).toBe('my own words\n');
-
   rooms.open = [garden, notes];
   expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
@@ -155,6 +142,7 @@ it("copies a Room raised from the Open to the Keep level into its folder beside 
   garden.instructions = FIRST;
   rooms.open = [garden];
   await rooms.download([]);
+  await unmarked(chosen);
   await mkdir(join(chosen, '.claude'));
   await writeFile(join(chosen, '.claude', 'settings.local.json'), '{}\n');
   await writeFile(join(chosen, 'plan.md'), 'my plan\n');
@@ -162,9 +150,9 @@ it("copies a Room raised from the Open to the Keep level into its folder beside 
 
   expect(await rooms.download([garden])).toMatchObject({ status: 0, stdout: `${garden.root}: copied to ${chosen}\n` });
 
-  expect(await held(chosen)).toEqual(['.claude', 'AGENTS.md', 'CLAUDE.md', 'plan.md', 'plan.md (kept)']);
+  expect(await held(chosen)).toEqual(['.claude', 'AGENTS.md', 'CLAUDE.md', 'plan.md']);
   expect(await readFile(join(chosen, 'plan.md'), 'utf8')).toBe('Plant beans\n');
-  expect(await readFile(join(chosen, 'plan.md (kept)'), 'utf8')).toBe('my plan\n');
+  expect((await asides(hosted.workspace, 'garden')).map(({ files }) => files)).toEqual([{ 'plan.md': 'my plan\n' }]);
   expect(await readFile(join(chosen, '.claude', 'settings.local.json'), 'utf8')).toBe('{}\n');
   expect(await readFile(join(chosen, 'AGENTS.md'), 'utf8')).toBe(FIRST);
   expect(await manifestOf(garden)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
@@ -182,6 +170,7 @@ it("leaves a raised Room's folder as it was where a document of the Room takes t
   garden.instructions = FIRST;
   rooms.open = [garden];
   await rooms.download([]);
+  await unmarked(folderOf(hosted, 'garden'));
   await mkdir(chosen, { recursive: true });
   rooms.open = [];
   const refused = { status: 1, stderr: `house: ${garden.root}: ${join(folderOf(hosted, 'garden'), 'docs')} holds a folder an Agent works in, so Kit leaves it as it is\n` };

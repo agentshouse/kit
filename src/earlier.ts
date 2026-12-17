@@ -10,7 +10,8 @@ import { awaitsTakeover, desktopPrefix, earlierHome, earlierPrefix, oneFolder } 
 import { placedLink } from './placement.ts';
 import { defineSupervisor, launchAgent, linger, manage, reloadLaunchAgent, required, systemd, userUnit } from './supervisor.ts';
 import { placeServedRelease } from './update.ts';
-import { followRoot, merged, removeFolder } from './workspace.ts';
+import { merged } from './read-only.ts';
+import { followRoot, removeFolder } from './workspace.ts';
 
 type Kind = 'desktop' | 'server' | 'container' | 'windows';
 

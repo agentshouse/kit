@@ -4,9 +4,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { hostKit, type Hosted } from './environment.ts';
+import { HELD_SAVES, hostKit, type Hosted } from './environment.ts';
 import { temporaryHome } from './kit.ts';
-import { house, manifestOf, manifestPath, serveRooms, upload, type ManifestEntry, type Room } from './rooms.ts';
+import { house, intoCopy, manifestOf, manifestPath, serveRooms, upload, type ManifestEntry, type Room } from './rooms.ts';
 
 const COLLECTING = fileURLToPath(new URL('./collecting.ts', import.meta.url));
 const FORMER_BUNDLE_BYTES = 512 * 1024 * 1024;
@@ -111,11 +111,7 @@ it('copies a Room House answers too old at position zero from its chunks straigh
   const { files } = await manifestOf(room);
   expect(files['archive/old.md']!.read_only).toBe(true);
   expect(files['plans/photo.jpg']).toMatchObject({ bytes: 10, skipped: true });
-  expect((await readdir(dirname(room.repository))).filter((name) => name.startsWith('.') && !name.endsWith('work'))).toEqual([]);
-
-  await writeFile(join(room.repository, 'plans/q4.md'), 'Ship it, edited\n');
-  expect(await upload(hosted, room)).toMatchObject({ status: 0 });
-  expect(room.files.get('plans/q4.md')!.content).toBe('Ship it, edited\n');
+  expect((await readdir(hosted.workspace)).filter((name) => name.startsWith('.') && !name.endsWith('work'))).toEqual([]);
 });
 
 it("places the Space schema a Room's chunk list names as its model, which no chunk holds", async () => {
@@ -164,12 +160,13 @@ it('keeps every chunk body through a garbage collection that runs between its an
 });
 
 it("reads what changed since the chunk list's position through the enumeration, so a download after an upload keeps what the upload sent", async () => {
-  const hosted = await hostKit();
+  const hosted = await hostKit([{}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('a.md', 'a\n');
   room.put('b.md', 'b\n');
   await rooms.download([room]);
+  await intoCopy(hosted, room);
   await writeFile(join(room.repository, 'a.md'), 'a, uploaded\n');
   room.build();
   const built = room.position;
@@ -177,7 +174,7 @@ it("reads what changed since the chunk list's position through the enumeration, 
   rooms.expired.add(room.ref);
   const asked = enumerated(hosted).length;
 
-  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await house(hosted, room.repository, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   expect(enumerated(hosted).slice(asked).at(1)).toEqual({ prefixes: [room.root], positions: [at(room, built)] });
   expect(await readFile(join(room.repository, 'a.md'), 'utf8')).toBe('a, uploaded\n');
@@ -284,13 +281,12 @@ it('asks at a notice only about the Room it names, while another Room it waits f
   expect(tracked(second)).toEqual(['b.md']);
 });
 
-it('keeps what a held Room shows while House answers it not ready, and takes it from chunks keeping what changed here once it is built', async () => {
+it('keeps what a held Room shows while House answers it not ready, and takes it from chunks once it is built', async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('a.md', 'a\n');
   await rooms.download([room]);
-  await writeFile(join(room.repository, 'a.md'), 'a, local\n');
   room.put('b.md', 'b, from House\n');
   rooms.carriedDocuments = 0;
   rooms.notReady.set(room.ref, 1);
@@ -302,7 +298,6 @@ it('keeps what a held Room shows while House answers it not ready, and takes it 
   await until(() => existsSync(join(room.repository, 'b.md')));
   await until(async () => JSON.parse(await readFile(record(hosted, room), 'utf8')).position === String(room.position));
   expect(await readFile(join(room.repository, 'b.md'), 'utf8')).toBe('b, from House\n');
-  expect(await readFile(join(room.repository, 'a.md'), 'utf8')).toBe('a, local\n');
   expect(listed(hosted)).toHaveLength(2);
 });
 
@@ -411,15 +406,14 @@ it("sweeps the staging its Kit left when stopped during a copy as it starts agai
   const room = rooms.room('large');
   room.put('a.md', 'a\n');
   rooms.expired.add(room.ref);
-  const copies = join(workspace, 'rooms');
-  const staged = async () => (await readdir(copies).catch(() => [])).filter((name) => name.startsWith('.'));
+  const staged = async () => (await readdir(workspace)).filter((name) => name.startsWith('.'));
   const release = hosted.store.holdReads();
 
   const stopped = rooms.download([room]).catch(() => undefined);
   await until(() => hosted.store.reading >= 1);
   const kits = await staged();
   expect(kits.length).toBeGreaterThan(0);
-  await mkdir(join(copies, '.another-kit'));
+  await mkdir(join(workspace, '.another-kit'));
   release();
   await hosted.restart();
   await stopped;
@@ -440,6 +434,7 @@ it('removes what a copy staged when its chunks cannot be read', async () => {
   expect((await rooms.download([room])).status).toBe(1);
 
   expect(await readdir(join(workspace, 'rooms'))).toEqual([]);
+  expect((await readdir(workspace)).filter((name) => name.startsWith('.') && !name.endsWith('work'))).toEqual([]);
 });
 
 it('asks the list again when a chunk address expired, and downloads only the chunks it lacks', async () => {
@@ -483,7 +478,7 @@ it("refuses a chunk that did not arrive whole or whose text cannot be read, and 
   expect((await house(hosted, '/', 'download')).status).toBe(1);
   expect(await manifestOf(room)).toEqual(before);
   expect(await readFile(join(room.repository, 'a.md'), 'utf8')).toBe('a\n');
-  expect((await readdir(dirname(room.repository))).filter((name) => name.startsWith('.') && !name.endsWith('work'))).toEqual([]);
+  expect((await readdir(hosted.workspace)).filter((name) => name.startsWith('.') && !name.endsWith('work'))).toEqual([]);
 
   rooms.unparsedChunks = false;
   expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0 });

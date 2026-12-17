@@ -3,8 +3,8 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { HELD_SAVES, hostKit, type Hosted } from './environment.ts';
-import { digest, house, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { HELD_SAVES, hostKit, type Hosted, type McpCall } from './environment.ts';
+import { digest, house, intoCopy, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const TYPES = '---\nfolders:\n  tasks/: task\ntask:\n  properties:\n    name: { type: string }\n    status: { type: string, title: Status }\n    owner: { type: string, title: Owner }\n---\n';
@@ -36,6 +36,7 @@ async function copied(setup: (room: Room) => void = () => {}): Promise<{ hosted:
   room.put('old.md', 'old\n');
   setup(room);
   expect(await rooms.download([room])).toMatchObject({ status: 0 });
+  await intoCopy(hosted, room);
   return { hosted, rooms, room };
 }
 
@@ -420,7 +421,7 @@ it('sends an upload a handle rename met between building and sending once more u
   expect(second).toEqual({ ...first, changes: [{ ...first!.changes[0], path: 'rooms/renamed/plan.md' }] });
   expect(room.batches).toHaveLength(1);
   expect(room.files.get('plan.md')!.content).toBe('one\ntwo\nthree\nfour\n');
-  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'renamed' });
+  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/conversations', `agent-session-1.${room.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'renamed' });
 });
 
 it("takes a renamed Room's handle from the refusal's current_path alone, so a refusal whose words name a path but whose detail names none ends the upload with House's line and sends nothing again", async () => {
@@ -432,7 +433,7 @@ it("takes a renamed Room's handle from the refusal's current_path alone, so a re
   expect(await upload(hosted, room)).toMatchObject({ status: 1, stderr: expect.stringContaining(line) });
 
   expect(batches(hosted)).toHaveLength(1);
-  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'notebook' });
+  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/conversations', `agent-session-1.${room.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'notebook' });
 });
 
 it("drops at its start a batch a release before Room paths kept, which names no Room path, and builds it again from the copy, so it lands once under Room paths", async () => {
@@ -440,7 +441,7 @@ it("drops at its start a batch a release before Room paths kept, which names no 
   rooms.writeUnits = 0;
   await writeFile(join(room.repository, 'plan.md'), 'one\ntwo\nthree\nfour\n');
   expect(await upload(hosted, room)).toMatchObject({ status: 1 });
-  const record = join(hosted.home, 'local-copies/rooms', `${room.ref}.json`);
+  const record = join(hosted.home, 'local-copies/conversations', `agent-session-1.${room.ref}.json`);
   const [kept] = batches(hosted);
   expect(JSON.parse(await readFile(record, 'utf8'))).toMatchObject({ pending: { operation_id: kept!.operation_id } });
   rooms.writeUnits = Infinity;
@@ -453,9 +454,10 @@ it("drops at its start a batch a release before Room paths kept, which names no 
   await until(() => (room.files.get('plan.md')!.content === 'one\ntwo\nthree\nfour\n' ? true : undefined));
 
   expect(await upload(hosted, room)).toEqual({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n', stderr: '' });
-  const [, ...again] = batches(hosted);
-  expect(again.map((batch) => batch.changes.map((change) => change.path))).toEqual([['rooms/notebook/plan.md']]);
-  expect(again[0]!.operation_id).not.toBe(kept!.operation_id);
+  expect(batches(hosted)).toHaveLength(1);
+  const again = rooms.edits().map((received) => (received.body as McpCall).params);
+  expect(again.map((params) => (params.arguments!.changes as { path: string }[]).map((change) => change.path))).toEqual([['rooms/notebook/plan.md']]);
+  expect(again[0]!._meta['agents.house/agent-operation']).not.toBe(kept!.operation_id);
   expect(room.batches).toHaveLength(1);
 });
 
@@ -483,7 +485,7 @@ it("carries any file name through the copy, reads a decomposed form of a held na
   expect(names.map((name) => room.files.get(`Old notes/${name}`)?.content)).toEqual(names.map((name) => `${name}\nedited\n`));
   expect(batches(hosted)[0]!.changes.every((change) => change.op === 'write')).toBe(true);
   expect(await upload(hosted, room)).toMatchObject({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n' });
-  expect(await rooms.download([room])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await house(hosted, room.repository, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   await writeFile(join(room.repository, 'Readme.md'), 'Read me too\n');
   expect(await upload(hosted, room)).toEqual({

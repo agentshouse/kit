@@ -65,11 +65,11 @@ function bigFile(name: string, bytes: number): string {
   return `head -c ${bytes} /dev/zero | tr '\\000' '\\001' > ${name}`;
 }
 
-it("uploads a Room's folder from a Session process and a Session's copy under the Kit credential naming the Session that runs it, never as the Environment's own upload, and takes no --owner there", async () => {
+it("uploads a Session's copy from a Session process under the Kit credential naming the Session that runs it, never as the Environment's own upload, and takes no --owner there", async () => {
   const { hosted, rooms, room, deny } = await copied([{}, { harness: 'claude-agent-acp' }]);
   deny('agent-session-2');
 
-  const first = await shell(hosted, `cd ${room.repository} && echo two >> plan.md && house upload`);
+  const first = await shell(hosted, 'echo two >> plan.md && house upload');
   const second = await shell(hosted, 'cd ./. && echo three >> plan.md && house upload', 'agent-session-2', 'agent-2');
   const owner = await shell(hosted, 'house upload --owner', 'agent-session-2', 'agent-2');
 

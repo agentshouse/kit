@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { until, type Received } from './double.ts';
-import { hostKit, lastCall, type Hosted, type McpCall } from './environment.ts';
+import { HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type McpCall } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
-import { digest, fileCalls, house, manifestAt, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { digest, fileCalls, house, intoCopy, manifestAt, manifestOf, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
 
 const FAST_TIMEOUTS = fileURLToPath(new URL('./fast-timeouts.ts', import.meta.url));
 
@@ -74,8 +74,8 @@ async function openedIn(hosted: Hosted, room: Room, name: string): Promise<strin
   return join(hosted.workspace, 'copies', name, room.handle);
 }
 
-async function copied(setup: (room: Room) => void = () => {}, node?: string[]): Promise<{ hosted: Hosted; rooms: Rooms; room: Room }> {
-  const hosted = await hostKit([{}], node === undefined ? {} : { node });
+async function copied(setup: (room: Room) => void = () => {}, hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; room: Room }> {
+  const hosted = await hostKit([{}], hosting);
   const rooms = serveRooms(hosted);
   const room = rooms.room('notebook');
   room.put('ROOM.md', 'The notes Room\n');
@@ -85,8 +85,14 @@ async function copied(setup: (room: Room) => void = () => {}, node?: string[]): 
   return { hosted, rooms, room };
 }
 
+async function inCopy(setup?: (room: Room) => void, hosting: Hosting = { node: HELD_SAVES }): Promise<{ hosted: Hosted; rooms: Rooms; room: Room }> {
+  const made = await copied(setup, hosting);
+  await intoCopy(made.hosted, made.room);
+  return made;
+}
+
 it('uploads documents and attachments once as the owner, each attachment staged in its parts, and the Room and the manifest hold every file', async () => {
-  const { hosted, rooms, room } = await copied();
+  const { hosted, rooms, room } = await inCopy();
   rooms.authoredFileBytes = 64;
   const plan = room.revision('plan.md');
   const log = 'a'.repeat(65);
@@ -112,7 +118,7 @@ it('uploads documents and attachments once as the owner, each attachment staged 
     expect(files[path]).toEqual({ revision: room.binaries.get(path)!.revision, sha256: digest(bytes), bytes: bytes.length });
   }
   expect(puts(hosted).filter(([, status]) => status === 200)).toHaveLength(9 + 4 + 2 + 2);
-  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await house(hosted, room.repository, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
   expect(await upload(hosted, room)).toEqual({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n', stderr: '' });
   expect(fileCalls(hosted)).toEqual([]);
 });
@@ -184,7 +190,7 @@ it("uploads nothing, no delete and no bytes, from a Session's copy holding one a
 });
 
 it('sends a changed attachment against its revision whatever its new bytes and deletes a removed one, in one upload', async () => {
-  const { hosted, room } = await copied();
+  const { hosted, room } = await inCopy();
   await placed(room, { 'cover.jpg': JPEG, 'report.pdf': PDF, 'data.bin': RECORDING });
   expect((await upload(hosted, room)).status).toBe(0);
   const revisions = Object.fromEntries(['cover.jpg', 'report.pdf', 'data.bin'].map((path) => [path, room.binaries.get(path)!.revision]));
@@ -203,7 +209,7 @@ it('sends a changed attachment against its revision whatever its new bytes and d
 });
 
 it('uploads each .md file as document text and every other file as an attachment whatever its bytes, asking Discovery only when a .md file arrives, and refuses a .md file past the cap or holding no text before any House mutation', async () => {
-  const { hosted, rooms, room } = await copied();
+  const { hosted, rooms, room } = await inCopy();
   const discovered = () => hosted.house.requests.filter((request) => request.path === '/kit/door/rooms/discover').length;
   const text = { 'data.json': '{"one": 1}\n', 'notes.txt': 'plain words\n', 'src/main.ts': 'export const one = 1;\n' };
   await placed(room, text);
@@ -232,7 +238,7 @@ it('uploads each .md file as document text and every other file as an attachment
 });
 
 it('stops an upload the Write limit refuses, naming each attachment it has not sent with its reason, and house upload again sends only those and lands once', async () => {
-  const { hosted, rooms, room } = await copied();
+  const { hosted, rooms, room } = await inCopy();
   rooms.writeUnits = 2;
   await placed(room, { 'a.jpg': JPEG, 'b.pdf': PDF, 'c.bin': RECORDING, 'plan.md': 'one\ntwo\n' });
 
@@ -288,12 +294,12 @@ it("stops a Session's upload the open-uploads cap refuses without sending it aga
 });
 
 it("ends an upload House refuses past the owner's storage as final, keeping no pending batch, so the next upload is a new one", async () => {
-  const { hosted, rooms, room } = await copied();
+  const { hosted, rooms, room } = await inCopy();
   rooms.refusesBatches = [STORAGE];
   await placed(room, { 'photo.jpg': JPEG });
 
   const refused = await upload(hosted, room);
-  const pending = JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${room.ref}.json`), 'utf8')).pending;
+  const pending = JSON.parse(await readFile(join(hosted.home, 'local-copies/conversations', `agent-session-1.${room.ref}.json`), 'utf8')).pending;
   const uploaded = await upload(hosted, room);
 
   expect(refused).toEqual({ status: 1, stdout: '', stderr: `house: ${STORED}\n` });
@@ -306,7 +312,7 @@ it("ends an upload House refuses past the owner's storage as final, keeping no p
 });
 
 it('lands more attachments than House opens at once in turns under one operation, sending at most ten to the store at once', async () => {
-  const { hosted, rooms, room } = await copied();
+  const { hosted, rooms, room } = await inCopy();
   rooms.openUploads = 1;
   await placed(room, { 'a.jpg': JPEG, 'b.pdf': PDF, 'c.bin': RECORDING });
   expect(await upload(hosted, room)).toEqual({ status: 0, stdout: 'House accepted 3 files of rooms/notebook.\n', stderr: '' });
@@ -328,7 +334,10 @@ it('lands more attachments than House opens at once in turns under one operation
 });
 
 it('keeps an upload a failed transfer stops and resumes it at the connection after the Kit restarts under its operation, sending only the part the store lacks', async () => {
-  const { hosted, room } = await copied(undefined, ['--import', FAST_TIMEOUTS]);
+  const hosting: Hosting = {};
+  const { hosted, rooms, room } = await inCopy(undefined, hosting);
+  hosting.node = ['--import', FAST_TIMEOUTS];
+  await hosted.restart();
   hosted.store.failing.add(2);
   await placed(room, { 'photo.jpg': JPEG });
 
@@ -349,7 +358,7 @@ it('keeps an upload a failed transfer stops and resumes it at the connection aft
     ].join('\n'),
   });
   expect(resumed).toEqual({ status: 0, stdout: 'Nothing to upload: rooms/notebook matches House.\n', stderr: '' });
-  expect(new Set(batches(hosted).map((batch) => batch.operation_id)).size).toBe(1);
+  expect(new Set([...batches(hosted).map((batch) => batch.operation_id), ...rooms.edits().map(operationOf)]).size).toBe(1);
   const sent = puts(hosted);
   expect(sent.filter(([index]) => index === 1)).toEqual([[1, 200]]);
   expect(sent.at(-1)).toEqual([2, 200]);
@@ -358,7 +367,7 @@ it('keeps an upload a failed transfer stops and resumes it at the connection aft
 });
 
 it('drops an upload whose attachment changed after it read it, before House holds any of it, and the next upload sends the file as it is now', async () => {
-  const { hosted, rooms, room } = await copied();
+  const { hosted, rooms, room } = await inCopy();
   await placed(room, { 'photo.jpg': JPEG });
   let changed = false;
   rooms.beforeEdit = () => {
@@ -381,7 +390,7 @@ it('drops an upload whose attachment changed after it read it, before House hold
 });
 
 it('uploads one removed and one added attachment of equal bytes as a move, and removes and adds attachments when more than one path holds those bytes', async () => {
-  const { hosted, room } = await copied();
+  const { hosted, room } = await inCopy();
   await placed(room, { 'a.jpg': JPEG, 'b.jpg': JPEG, 'report.pdf': PDF });
   expect((await upload(hosted, room)).status).toBe(0);
   const revisions = Object.fromEntries(['a.jpg', 'b.jpg', 'report.pdf'].map((path) => [path, room.binaries.get(path)!.revision]));
@@ -405,7 +414,7 @@ it('uploads one removed and one added attachment of equal bytes as a move, and r
 });
 
 it("takes House's current revision as the base of an attachment another writer replaced or stored first, says how to keep House's instead, and the next upload sends it with every other change", async () => {
-  const { hosted, room } = await copied();
+  const { hosted, room } = await inCopy();
   await placed(room, { 'photo.jpg': JPEG });
   expect((await upload(hosted, room)).status).toBe(0);
   const theirs = room.upload('photo.jpg', RECORDING);
@@ -437,7 +446,7 @@ it("takes House's current revision as the base of an attachment another writer r
 });
 
 it("needs nothing more uploaded once the advised house download brings House's attachment over the one this copy changed", async () => {
-  const { hosted, room } = await copied();
+  const { hosted, room } = await inCopy();
   await placed(room, { 'photo.jpg': JPEG });
   expect((await upload(hosted, room)).status).toBe(0);
   room.upload('photo.jpg', RECORDING);

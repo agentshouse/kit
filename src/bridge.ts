@@ -10,7 +10,7 @@ import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import type { Staged } from './binaries.ts';
 import { loginPath } from './harnesses.ts';
-import { changedPaths, DEFAULT_MAX_SIZE, mergedLines, updateAnswer, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
+import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, mergedLines, updateAnswer, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath, type Finished } from './files.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
@@ -281,6 +281,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
       const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, cwd } = JSON.parse(text) as { attachments?: boolean; max_size?: number; cwd: string };
       return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize }, cwd)) };
     }
+    if (path === ASIDE_PATH) return { status: 200, text: JSON.stringify({ line: await copies.asideTold(JSON.parse(text)) }) };
     if (path === UPDATE_PATH) return written(label, copies, holder.agentSession, JSON.parse(text) as Updating);
     if (path !== '/') return { status: 404, text: '' };
     return forward(text);

@@ -20,6 +20,34 @@ services:
       - 'if [ ! node_modules/.package-lock.json -nt package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund --loglevel=error || exit 1; fi; exec "$$@"'
       - kit-test
     command: ["npm", "test"]
+  root:
+    image: mirror.gcr.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    init: true
+    user: "0:0"
+    working_dir: /kit
+    cpus: 4
+    mem_limit: 4g
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor=unconfined
+    volumes:
+      - .:/kit:ro
+    environment:
+      HOME: /root
+    command: ["npx", "vitest", "run", "--configLoader", "native", "--config", "vitest.root.config.ts", "test/read-only-mount.root.spec.ts"]
+  root-refused:
+    image: mirror.gcr.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
+    init: true
+    user: "0:0"
+    working_dir: /kit
+    cpus: 4
+    mem_limit: 4g
+    volumes:
+      - .:/kit:ro
+    environment:
+      HOME: /root
+    command: ["npx", "vitest", "run", "--configLoader", "native", "--config", "vitest.root.config.ts", "test/read-only-mount-refused.root.spec.ts"]
   windows:
     image: mcr.microsoft.com/powershell@sha256:62300a213a9293916333df2b014cd3a8f22fb0b0b65f2bb446aaf436bcf8c868
     network_mode: none

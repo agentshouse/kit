@@ -8,9 +8,9 @@ import { Agents } from './agents.ts';
 import { house } from './api.ts';
 import { agentSessionCaller, environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
-import { DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
+import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
-import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordPlannedRestart, roomsFolder, takePlannedRestart } from './home.ts';
+import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordPlannedRestart, takePlannedRestart } from './home.ts';
 import { Calls } from './calls.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { moveEarlier } from './earlier.ts';
@@ -57,6 +57,10 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
       }
       const text = await received(request);
       let answered: Answered | Applied | SessionAnswer;
+      if (request.url === ASIDE_PATH) {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ line: await copies.asideTold(JSON.parse(text)) }));
+        return;
+      }
       if (request.url === '/resident') {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ pid: process.pid, release: KIT_RELEASE }));
         return;
@@ -112,7 +116,6 @@ function connected(): Promise<void> {
 async function started(): Promise<void> {
   await connected();
   await mkdir(agentBase(), { recursive: true, mode: 0o700 });
-  await mkdir(roomsFolder(), { recursive: true, mode: 0o700 });
   await rm(join(kitHome(), 'shim'), { recursive: true, force: true });
   await rm(join(kitHome(), 'transcription'), { recursive: true, force: true });
   await installShim(codexLauncher(), 'codex-main');
@@ -176,6 +179,10 @@ export async function resident(): Promise<void> {
     else void running.stop(() => restart(ended));
   };
   await copies.swept();
+  await copies.guarded().then(() => copies.unrecordedMoved()).catch((error: unknown) => {
+    report(error);
+    process.exit(1);
+  });
   let connection: Connection | null = null;
   const waits = new RunWaits(
     (oneWayCall) => connection?.send(oneWayCall) ?? false,

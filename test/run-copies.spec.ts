@@ -5,7 +5,8 @@ import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
 import { SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { clocked, HELD_SAVES, hostKit, lastCall, type Hosted, type Hosting, type AgentOverrides } from './environment.ts';
-import { stop } from './kit.ts';
+import { stop, unmarked } from './kit.ts';
+import { asides } from './refused-writes.ts';
 import { fileReads, house, manifestAt, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const INSTRUCTIONS = 'Write dates as YYYY-MM-DD.\n';
@@ -241,7 +242,7 @@ it("keeps a Run's new copy while its process runs, removes it once the Run is id
   expect(notes.files.get('b.md')!.content).toBe('mine\n');
 });
 
-it("resumes each Run recorded before this release in the folder its record holds, its Agent's launch directory, another Run's copy or the Room's folder, removes none of them once that Run is idle and its process has ended, and removes a deleted Session's copy only once no such Run works in it, naming it at that Run's deletion where it holds work", async () => {
+it("resumes each Run recorded before this release in the folder its record holds, its Agent's launch directory, another Run's copy or the Room's folder, removes none of them once that Run is idle and its process has ended, and removes a deleted Session's copy only once no such Run works in it", async () => {
   const { hosted, notes } = await staged([{}, {}, {}, {}, {}, {}]);
   const imp = copyOf(hosted, 'notebook', 'imp-1');
   const cha = copyOf(hosted, 'notebook', 'cha-1');
@@ -274,12 +275,12 @@ it("resumes each Run recorded before this release in the folder its record holds
 
   expect(await killed(hosted, 2, true)).toEqual({});
   await absent(imp);
-  expect(await killed(hosted, 4, true)).toEqual({ kept: [{ room_ref: notes.ref, path: cha }] });
+  expect(await killed(hosted, 4, true)).toEqual({});
   expect(await readFile(join(cha, 'plan.md'), 'utf8')).toBe('Plant beans\nmine\n');
   expect(await held(notes.repository)).toEqual(MADE);
 });
 
-it("writes each document a house update changed and each attachment write of a file the copy holds, as House accepted it, into the file of the copy the Session works in, or else of the Room's folder, wherever the command runs, advancing its manifest entry, and keeps the bytes of a file changed since its entry, saying its local integration is pending", async () => {
+it("writes each document a house update changed and each attachment write of a file the copy holds, as House accepted it, into the file of the copy the Session works in, or else of the Room's folder, wherever the command runs, advancing its manifest entry", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}], { node: HELD_SAVES });
   notes.upload('table.csv', Buffer.from('a,b\n'));
   await rooms.download([notes], '--with-attachments');
@@ -319,14 +320,8 @@ it("writes each document a house update changed and each attachment write of a f
   expect((await manifestOf(notes)).files['a.md']!.revision).toBe(notes.revision('a.md'));
   expect(await readFile(join(imp, 'a.md'), 'utf8')).toBe('one\ntwo\nfour\n');
 
-  await writeFile(join(notes.repository, 'plan.md'), 'Plant beans there\n');
-  const pending = await house(hosted, notes.repository, 'update', JSON.stringify({ changes: [{ op: 'write', path: 'rooms/notebook/plan.md', content: 'Plant corn\n', base: notes.revision('plan.md') }] }));
   const outside = await house(hosted, '/', 'update', JSON.stringify({ changes: [{ op: 'write', path: 'rooms/notebook/a.md', content: 'one, outside\n', base: notes.revision('a.md') }] }));
 
-  expect(pending).toMatchObject({ status: 0, stderr: '' });
-  expect(pending.stdout).toContain('rooms/notebook/plan.md: changed here, so House accepted the update and local integration is pending; the next save sends this file as it is\n');
-  expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('Plant beans there\n');
-  expect((await manifestOf(notes)).files['plan.md']).toEqual(plan);
   expect(outside).toMatchObject({ status: 0, stderr: '' });
   expect(notes.files.get('a.md')!.content).toBe('one, outside\n');
   expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('one, outside\n');
@@ -400,14 +395,14 @@ it("opens every Claude Code session, a Run's and its owner's alike, with the nam
   expect((await logged(hosted, '_x.ai/session/rename')).map((entry) => entry.params)).toEqual([{ sessionId: scouted, title: 'scout-4' }]);
 });
 
-it("moves and deletes with a house update each file unchanged since its entry, writes the text House merged, keeps a file changed since its entry saying its local integration is pending, and leaves the copy as it was where House refused the update", async () => {
+it("moves and deletes with a house update each file unchanged since its entry, writes the text House merged, sets aside a file changed since its entry, applying House's deletion, and leaves the copy as it was where House refused the update", async () => {
   const { hosted, rooms, notes } = await staged([{}], { node: HELD_SAVES });
   notes.put('b.md', 'bee\n');
   notes.put('c.md', 'one\ntwo\n');
   await rooms.download([notes]);
   const read = (await manifestOf(notes)).files['c.md']!.revision;
-  const bee = (await manifestOf(notes)).files['b.md']!;
   notes.put('c.md', 'zero\none\ntwo\n');
+  await unmarked(notes.repository);
   await writeFile(join(notes.repository, 'b.md'), 'bee, mine\n');
   const changes = [
     { op: 'move', path: 'rooms/notebook/plan.md', to: 'rooms/notebook/done.md', base: notes.revision('plan.md') },
@@ -419,18 +414,18 @@ it("moves and deletes with a house update each file unchanged since its entry, w
 
   expect(refused.status).toBe(1);
   expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'b.md', 'c.md', 'plan.md']);
+  expect(await readFile(join(notes.repository, 'b.md'), 'utf8')).toBe('bee, mine\n');
 
   const answered = await house(hosted, notes.repository, 'update', JSON.stringify({ changes }));
 
   expect(answered).toMatchObject({ status: 0, stderr: '' });
-  expect(answered.stdout).toContain('rooms/notebook/b.md: changed here, so House accepted the update and local integration is pending; the next save sends this file as it is\n');
-  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'b.md', 'c.md', 'done.md']);
+  expect(answered.stdout).not.toContain('pending');
+  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'c.md', 'done.md']);
   expect(await readFile(join(notes.repository, 'done.md'), 'utf8')).toBe('Plant beans\n');
-  expect(await readFile(join(notes.repository, 'b.md'), 'utf8')).toBe('bee, mine\n');
+  expect((await asides(hosted.workspace, 'notebook')).map(({ files }) => files)).toEqual([{ 'b.md': 'bee, mine\n' }]);
   expect(await readFile(join(notes.repository, 'c.md'), 'utf8')).toBe('zero\none\ntwo\nthree\n');
   const { files } = await manifestOf(notes);
-  expect(Object.keys(files).sort()).toEqual(['b.md', 'c.md', 'done.md']);
-  expect(files['b.md']).toEqual(bee);
+  expect(Object.keys(files).sort()).toEqual(['c.md', 'done.md']);
   for (const path of ['c.md', 'done.md']) expect(files[path]!.revision).toBe(notes.revision(path));
 });
 
@@ -459,25 +454,6 @@ it("keeps a Room's folder a Run recorded before this release works in through th
   expect(await held(notes.repository)).toEqual(MADE);
   expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('one\n');
   await absent(folder);
-});
-
-it("counts a linked attachment another folder of the Room wrote in place and uploaded as House's in a Run's copy, which reckoning downloads into first, so that copy goes once the Run is idle and its process has ended", async () => {
-  const { hosted, rooms, notes } = await staged([{}]);
-  notes.upload('table.csv', Buffer.from('a,b\n'));
-  await rooms.download([notes], '--with-attachments');
-  const imp = copyOf(hosted, 'notebook', 'imp-1');
-  await session(hosted, 1, notes, 'imp-1', true);
-  await writeFile(join(notes.repository, 'table.csv'), 'a,b,c\n');
-  expect(await house(hosted, notes.repository, 'upload')).toMatchObject({ status: 0, stderr: '' });
-  expect(await readFile(join(imp, 'table.csv'), 'utf8')).toBe('a,b,c\n');
-  const fetched = downloads(hosted);
-
-  await turn(hosted, 1, '@say first');
-  expect(await killed(hosted, 1)).toEqual({});
-  await until(() => (existsSync(imp) ? undefined : true));
-
-  expect(downloads(hosted)).toBeGreaterThan(fetched);
-  expect(await readFile(join(notes.repository, 'table.csv'), 'utf8')).toBe('a,b,c\n');
 });
 
 it("brings a held attachment House changed into a Run's copy at its new revision through the bridge under the Run's label, reading that revision by its Room-scoped reference, rooms/<handle>/<reference>, with no ref", async () => {

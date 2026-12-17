@@ -110,6 +110,14 @@ export function roomsFolder(): string {
   return join(workspaceRoot(), ROOMS);
 }
 
+export function ownRooms(): string {
+  return join(kitHome(), ROOMS);
+}
+
+export function setAsideFolder(): string {
+  return join(workspaceRoot(), 'set-aside');
+}
+
 export function roomFolder(handle: string): string {
   return join(workspaceRoot(), writeRoomPath({ handle, path: '' }));
 }

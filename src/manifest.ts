@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, rename, rm, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { dropped, emptyDropped, put } from './read-only.ts';
 import type { RoomSkillsRecord } from './skills.ts';
+import { present } from './workspace.ts';
 
 export const MANIFEST = '.house';
 
@@ -24,6 +26,7 @@ export interface Manifest {
   files: Record<string, Entry>;
   kit?: string[];
   skills?: RoomSkillsRecord;
+  generated?: Record<string, string>;
 }
 
 export interface Present {
@@ -85,15 +88,15 @@ export async function synced(file: string): Promise<void> {
 export async function placed(staging: string, target: string, content: Buffer | string): Promise<void> {
   const temporary = `${staging}${randomUUID()}`;
   await written(temporary, content);
-  await mkdir(dirname(target), { recursive: true });
-  await rename(temporary, target);
+  await put(temporary, target);
 }
 
 export async function writeManifest(file: string, manifest: Manifest): Promise<void> {
   const files = Object.fromEntries(Object.entries(manifest.files).sort(([left], [right]) => (left < right ? -1 : 1)));
   const kit = manifest.kit === undefined ? {} : { kit: manifest.kit };
   const skills = manifest.skills === undefined ? {} : { skills: manifest.skills };
-  await keptFile(file, `${JSON.stringify({ room_ref: manifest.room_ref, files, ...kit, ...skills })}\n`);
+  const generated = manifest.generated === undefined ? {} : { generated: manifest.generated };
+  await keptFile(file, `${JSON.stringify({ room_ref: manifest.room_ref, files, ...kit, ...skills, ...generated })}\n`);
 }
 
 export async function keptFile(file: string, content: string): Promise<void> {
@@ -104,9 +107,13 @@ export async function keptFile(file: string, content: string): Promise<void> {
 }
 
 export async function removed(repository: string, name: string): Promise<void> {
-  await rm(join(repository, name), { force: true });
+  await dropped(join(repository, name));
+  await emptied(repository, name);
+}
+
+export async function emptied(repository: string, name: string): Promise<void> {
   for (let folder = dirname(name); folder !== '.'; folder = dirname(folder)) {
-    if (!(await rmdir(join(repository, folder)).then(() => true, () => false))) return;
+    if (!(await emptyDropped(join(repository, folder)))) return;
   }
 }
 
@@ -150,6 +157,29 @@ export async function scanned(repository: string): Promise<Scan> {
     if (file !== null) present.set(name.normalize('NFC'), { name, ...file });
   });
   return { present, left };
+}
+
+export async function entriesIn(repository: string, from = ''): Promise<{ files: string[]; others: string[] }> {
+  const files: string[] = [];
+  const others: string[] = [];
+  const walk = async (name: string): Promise<void> => {
+    const entries = await readdir(join(repository, name), { withFileTypes: true });
+    if (name !== '' && entries.some((entry) => entry.name === GIT)) {
+      others.push(name);
+      return;
+    }
+    for (const entry of entries) {
+      const held = name === '' ? entry.name : `${name}/${entry.name}`;
+      if (entry.isDirectory() && held !== GIT) await walk(held);
+      else if (entry.isFile()) files.push(held);
+      else others.push(held);
+    }
+  };
+  const found = from === '' ? null : await present(join(repository, from));
+  if (from === '' || found?.isDirectory()) await walk(from);
+  else if (found?.isFile()) files.push(from);
+  else if (found !== null) others.push(from);
+  return { files, others };
 }
 
 export async function workTreeOn(repository: string, name: string): Promise<string | null> {

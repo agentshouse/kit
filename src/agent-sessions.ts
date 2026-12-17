@@ -9,7 +9,6 @@ import {
   type ResumeSessionRequest,
   type SessionConfigOption,
 } from '@agentclientprotocol/sdk';
-import { KIT_NOT_SAVED_FILES_MAX } from '@agentshouse/kit-wire';
 import type {
   DesiredAgentRoute,
   KitActAnswer,
@@ -196,7 +195,7 @@ function unopened(route: LaunchRoute, reason: string): (error: unknown) => strin
 
 type Starting = NonNullable<KitOneWayCallOf<'starting'>['step']>;
 
-type TurnAct = 'processes/end' | 'turns/start' | 'turns/activity/report' | 'turns/end' | 'turns/images/declare' | 'turns/not-saved/report' | 'agent_update.session_ask';
+type TurnAct = 'processes/end' | 'turns/start' | 'turns/activity/report' | 'turns/end' | 'turns/images/declare' | 'agent_update.session_ask';
 
 // A start-up step is shown only once it has lasted a second, so a quick start shows none of them.
 const STARTING_SHOWN_AFTER_MS = 1_000;
@@ -416,7 +415,6 @@ class AgentSession {
   untold = false;
   shown: ReturnType<typeof setTimeout> | null = null;
   place: Place | null = null;
-  unsaved: { directory: string; text: string; paths: string[] } | null = null;
   activity: Activity = IDLE;
   reported: string | null = JSON.stringify(IDLE);
   restedAt = 0;
@@ -618,9 +616,8 @@ export class AgentSessions {
       await agentSession.sending;
       if (--agentSession.kills === 0) agentSession.killed = new AbortController();
       if (call.deleted === true) {
-        const kept = await this.kit.copies.deleted(agentSession.id);
-        const result: KitCallResult = kept.length === 0 ? {} : { kept };
-        return { result: Promise.resolve(result) };
+        await this.kit.copies.deleted(agentSession.id);
+        return { result: Promise.resolve({}) };
       }
     }
     if (call.kind === 'option') await this.option(agentSession, call);
@@ -840,46 +837,10 @@ export class AgentSessions {
       return;
     }
     this.starts(agentSession, null);
-    const line = call.text.startsWith('/') ? null : await this.unsavedText(agentSession);
-    const said: ContentBlock[] = line === null ? [] : [{ type: 'text', text: line }];
-    const turn = this.prompt(agentSession, [...prompt, ...waiting.content, ...said], call.message_id, () =>
+    const turn = this.prompt(agentSession, [...prompt, ...waiting.content], call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );
     void turn.reported.then(() => waiting.settle(result));
-  }
-
-  private async unsavedText(agentSession: AgentSession): Promise<string | null> {
-    const unsaved = agentSession.unsaved;
-    agentSession.unsaved = null;
-    if (unsaved === null) return null;
-    const still = new Set(await this.kit.copies.unsaved(unsaved.directory));
-    const [said, ...lines] = unsaved.text.split('\n');
-    const kept = unsaved.paths.flatMap((path, index) => (still.has(path) && lines[index] !== undefined ? [lines[index]] : []));
-    return kept.length === 0 ? null : [said, ...kept].join('\n');
-  }
-
-  private notSaved(agentSession: AgentSession, turn: Turn): void {
-    const running = agentSession.running;
-    const place = agentSession.place;
-    if (running === null || running.killed || running.adapter.connection.signal.aborted || place === null || !place.copy || !place.synced) return;
-    this.reporting++;
-    void this.kit.copies
-      .ended(place.directory)
-      .then(async (files) => {
-        if (files === null) return;
-        if (files.length === 0) {
-          agentSession.unsaved = null;
-          return;
-        }
-        const reported = files.slice(0, KIT_NOT_SAVED_FILES_MAX);
-        const { text } = await this.deliver(agentSession, 'turns/not-saved/report', { ...turnOf(agentSession, turn), files: reported });
-        agentSession.unsaved = { directory: place.directory, text, paths: reported.map((file) => file.path) };
-      })
-      .catch(logged)
-      .finally(() => {
-        this.reporting--;
-        this.changed(agentSession);
-      });
   }
 
   private starts(agentSession: AgentSession, step: Starting | null): void {
@@ -1309,7 +1270,6 @@ export class AgentSessions {
     }));
     void this.deliver(agentSession, 'turns/end', body).catch(logged);
     if (agentSession.place?.copy === true) this.kit.copies.turnEnded(agentSession.place.directory).catch(logged);
-    this.notSaved(agentSession, turn);
     this.next(agentSession);
     this.changed(agentSession);
   }
