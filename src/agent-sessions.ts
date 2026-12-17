@@ -1331,9 +1331,11 @@ export class AgentSessions {
   }
 
   private errored(agentSession: AgentSession, turn: Turn, errored: Errored, retired: Running | null): void {
-    const again = errored.again && !turn.stopped && turn.tries < TRIES && agentSession.kills === 0 && !this.stopping;
+    const killed = agentSession.kills > 0;
+    const again = errored.again && !turn.stopped && turn.tries < TRIES && !killed && !this.stopping;
     if (!again) {
       if (retired !== null) this.process(agentSession, false);
+      if (killed) return this.end(agentSession, turn, { failure: 'killed', cause: KILLED });
       this.end(agentSession, turn, turn.stopped ? null : errored, turn.stopped ? null : errored.notice);
       return;
     }

@@ -1,9 +1,10 @@
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Part, Turn } from '@agentshouse/session-content';
 import { expect, it, onTestFinished } from 'vitest';
 import { idOf, settle, until, type Received } from './double.ts';
-import { emit, hostKit, lastCall, textPart, type Hosted, type RouteOverrides } from './environment.ts';
+import { emit, hostKit, lastCall, textPart, type Hosted, type Hosting, type RouteOverrides } from './environment.ts';
 
 const CONTINUE = 'The AI answered with an error. Continue where you stopped.';
 
@@ -13,8 +14,10 @@ const CODEX = 'codex-acp';
 
 const GROK = 'grok-build';
 
-async function opened(kind: string, route: RouteOverrides = {}, fields: Record<string, unknown> = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ kind, ...route }]);
+const HELD_KILLS: Hosting = { node: ['--import', fileURLToPath(new URL('./held-kills.ts', import.meta.url))] };
+
+async function opened(kind: string, route: RouteOverrides = {}, fields: Record<string, unknown> = {}, hosting: Hosting = {}): Promise<Hosted> {
+  const hosted = await hostKit([{ kind, ...route }], hosting);
   hosted.call({ kind: 'open', ...fields });
   await hosted.result(lastCall());
   return hosted;
@@ -187,6 +190,25 @@ it('ends a turn whose Session is killed while the process starts again after a r
   const [end] = await ends(hosted, 1);
   expect(saved(end!)).toEqual({ parts: [textPart('before')], failed: 'killed' });
   await released(hosted, 'hold-resume');
+  await settle();
+  expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['@say before']);
+});
+
+it('ends a turn whose Session is killed while the harness still holds the answer that fails its prompt as killed once that answer comes, and asks nothing', async () => {
+  const hosted = await opened(CLAUDE, {}, {}, HELD_KILLS);
+  await failing(hosted, '@sessionfailure overloaded Claude is temporarily overloaded.', 1);
+  await held(hosted, 'hold-failure');
+  await held(hosted, 'held-kills');
+  hosted.call({ kind: 'message', text: '@say before', first: false });
+  await logged(hosted, (entry) => entry.failing !== undefined);
+
+  hosted.call({ kind: 'kill' });
+  await settle();
+  await released(hosted, 'hold-failure');
+
+  const [end] = await ends(hosted, 1);
+  expect(saved(end!)).toEqual({ parts: [textPart('before')], failed: 'killed' });
+  await released(hosted, 'held-kills');
   await settle();
   expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['@say before']);
 });
@@ -463,6 +485,24 @@ it('ends a turn Claude Code started by itself whose Session is killed as killed,
 
   const [, end] = await ends(hosted, 2);
   expect(worked(end!)).toEqual({ parts: [textPart('before')], failed: 'killed' });
+  await settle();
+  expect(await asked(hosted)).toEqual([]);
+});
+
+it('ends a turn Claude Code started by itself whose error comes after its Session is killed as killed, and asks nothing', async () => {
+  const hosted = await opened(CLAUDE, {}, {}, HELD_KILLS);
+  await held(hosted, 'held-kills');
+  hosted.call({ kind: 'message', text: itself(`${RUNNING}; @say before; @gate erring; @erred overloaded ${SAID}`), first: false });
+  await until(() => started(hosted)[1]);
+  await settle();
+
+  hosted.call({ kind: 'kill' });
+  await settle();
+  await held(hosted, 'erring');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before')], failed: 'killed' });
+  await released(hosted, 'held-kills');
   await settle();
   expect(await asked(hosted)).toEqual([]);
 });
