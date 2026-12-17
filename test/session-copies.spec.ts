@@ -5,7 +5,7 @@ import { cp, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } fro
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SESSION_META_KEY } from '@agentshouse/kit-wire';
-import { agentInstructions, GUIDE, listSkills } from '@agentshouse/skills';
+import { agentInstructions, listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { settle, until, type Received } from './double.ts';
@@ -263,7 +263,7 @@ it.each([
   ['Codex', 'codex', (path: string) => ['Bash', { command: `cat ${path}` }] as const],
   ['Grok', 'grok', (path: string) => ['read_file', { target_file: path }] as const],
 ] as const)(
-  "tells a person's own %s session House's lines, ending with the where-work-goes page, once, at its first call into a Room's folder before the copy's notice, and none at its next call, its first call into another Room, a call after a Kit restart or a call of a session House started",
+  "tells a person's own %s session House's lines once, at its first call into a Room's folder before the copy's notice, and none at its next call, its first call into another Room, a call after a Kit restart or a call of a session House started",
   async (_name, harness, reading) => {
     const stage = await staged();
     const { hosted, rooms, notes, design } = stage;
@@ -274,14 +274,12 @@ it.each([
       const [tool, input] = reading(path);
       return (await hooked(stage, tool, input, { harness, ...event }))?.additionalContext;
     };
-    const page = GUIDE.find(({ path }) => path === 'where-work-goes')!.text.trimEnd();
 
     const { event } = await opened(stage, notes, 'Plan');
     const started = { ...event, session: randomUUID() };
     expect(await told(join(notes.repository, 'plan.md'), started)).toBeUndefined();
     expect(await told(join(design.repository, 'brief.md'), started)).toBe(notice(design, join(hosted.workspace, 'copies', 'Plan', design.handle)));
 
-    expect(HOUSE.endsWith(`\n${page}`)).toBe(true);
     expect(await told(join(notes.repository, 'plan.md'))).toBe(`${HOUSE}\n\n${notice(notes, copyOf(stage, notes, `${harness}-4`))}`);
     expect(await told(join(notes.repository, 'beds', 'north.md'))).toBeUndefined();
     expect(await told(join(design.repository, 'brief.md'))).toBe(notice(design, copyOf(stage, design, `${harness}-4`)));

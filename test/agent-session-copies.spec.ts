@@ -1,5 +1,5 @@
 import { SESSION_META_KEY } from '@agentshouse/kit-wire';
-import { agentInstructions, GUIDE } from '@agentshouse/skills';
+import { agentInstructions } from '@agentshouse/skills';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -715,12 +715,11 @@ it("reports a turn's end that leaves a file House refused, which the next prompt
   expect(reports(hosted)).toHaveLength(2);
 });
 
-it("opens a first prompt in a copy with House's lines, ending with the where-work-goes page, and nothing after them for a harness that reads the copy's file, the copy's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
+it("opens a first prompt in a copy with House's lines and nothing after them for a harness that reads the copy's file, the copy's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
   const routes = [{}, { kind: 'claude-agent-acp' }, { kind: 'grok-build' }];
   const { hosted, notes } = await staged(routes);
   hosted.tools.shell = () => shelled(OWN_RULES);
   const house = agentInstructions().join('\n');
-  expect(house.endsWith(`\n${GUIDE.find((page) => page.path === 'where-work-goes')!.text.trimEnd()}`)).toBe(true);
 
   for (const [index] of routes.entries()) {
     const agentSession = `agent-session-${index + 1}`;
