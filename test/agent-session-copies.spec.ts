@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { clocked, hostKit, lastCall, MOVED_CLOCK, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
+import { clocked, HELD_SAVES, hostKit, lastCall, MOVED_CLOCK, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
 import { accountOf, alive, filesUnder, temporaryDirectory } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
 import { digest, house, manifestAt as manifestFrom, manifestOf, roomRootReads, serveRooms, upload, type ManifestEntry, type Room, type Rooms } from './rooms.ts';
@@ -240,7 +240,7 @@ async function staged(routes: AgentOverrides[] = [{}], hosting: Hosting = {}): P
 }
 
 it("makes a Session's copy at copies/<name>/<handle> from House's state linking each attachment the Room's folder holds unchanged, keeping its manifest in Kit home, numbers a second copy of one name, keeps its path through renames, makes it again where a person deleted it and makes nothing under conversations/", async () => {
-  const hosted = await hostKit([{}, { harness: 'claude-agent-acp' }]);
+  const hosted = await hostKit([{}, { harness: 'claude-agent-acp' }], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
@@ -1094,7 +1094,7 @@ it('runs the next turn of a Session whose Kit ended halfway through removing its
 });
 
 it("links into a Session's copy at its making an attachment only another Session's copy holds unchanged, downloading nothing, and leaves one a folder holds changed or at an older revision, and one no folder holds, its manifest entry with no file", async () => {
-  const hosted = await hostKit([{}, {}]);
+  const hosted = await hostKit([{}, {}], { node: HELD_SAVES });
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('a.md', 'one\n');
