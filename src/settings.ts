@@ -3,7 +3,6 @@ import { constants } from 'node:fs';
 import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { house } from './api.ts';
-import { agentSessionCaller } from './bridge.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { LocalCopies, sweptIn } from './copies.ts';
 import {
@@ -47,9 +46,9 @@ interface Move {
   kept?: string[];
 }
 
-const FOLDERS = ['agents', 'rooms', 'conversations', 'copies', 'set-aside'] as const;
+const FOLDERS = ['agents', 'rooms', 'set-aside'] as const;
 const RECORDS = join('local-copies', 'rooms');
-const FOLLOWED = [RECORDS, ...['conversations', 'places', 'sessions', 'cli-sessions', 'set-aside'].map((records) => join('local-copies', records))];
+const FOLLOWED = [RECORDS, ...['places', 'set-aside'].map((records) => join('local-copies', records))];
 const MOVE = 'workspace-move.json';
 const WORKING = 'an Agent is working; change the workspace once its turn ends';
 const UNCHOSEN = "Kit is logged out, so it cannot tell which Agents' folders their owners chose";
@@ -272,7 +271,7 @@ async function appliedHere(change: SettingsChange): Promise<Applied> {
   const lock = await holdOwner();
   try {
     await resumeWorkspaceMove();
-    const copies = new LocalCopies(house, launchDirectories, { caller: agentSessionCaller, changed: () => undefined, made: () => undefined });
+    const copies = new LocalCopies(house, launchDirectories);
     await copies.load();
     await moveIntoHouse(copies);
     return await applySettings(change, IDLE, copies);

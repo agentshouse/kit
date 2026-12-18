@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { HELD_SAVES, hostKit, type Hosted } from './environment.ts';
+import { hostKit, type Hosted } from './environment.ts';
 import { temporaryHome } from './kit.ts';
-import { house, intoCopy, manifestOf, manifestPath, serveRooms, upload, type ManifestEntry, type Room } from './rooms.ts';
+import { house, manifestOf, manifestPath, serveRooms, type ManifestEntry, type Room } from './rooms.ts';
 
 const COLLECTING = fileURLToPath(new URL('./collecting.ts', import.meta.url));
 const FORMER_BUNDLE_BYTES = 512 * 1024 * 1024;
@@ -157,29 +157,6 @@ it('keeps every chunk body through a garbage collection that runs between its an
   expect(await rooms.download([room])).toMatchObject({ stderr: '', status: 0 });
 
   expect(tracked(room)).toHaveLength(40);
-});
-
-it("reads what changed since the chunk list's position through the enumeration, so a download after an upload keeps what the upload sent", async () => {
-  const hosted = await hostKit([{}], { node: HELD_SAVES });
-  const rooms = serveRooms(hosted);
-  const room = rooms.room('notebook');
-  room.put('a.md', 'a\n');
-  room.put('b.md', 'b\n');
-  await rooms.download([room]);
-  await intoCopy(hosted, room);
-  await writeFile(join(room.repository, 'a.md'), 'a, uploaded\n');
-  room.build();
-  const built = room.position;
-  expect(await upload(hosted, room)).toMatchObject({ status: 0 });
-  rooms.expired.add(room.ref);
-  const asked = enumerated(hosted).length;
-
-  expect(await house(hosted, room.repository, 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-
-  expect(enumerated(hosted).slice(asked).at(1)).toEqual({ prefixes: [room.root], positions: [at(room, built)] });
-  expect(await readFile(join(room.repository, 'a.md'), 'utf8')).toBe('a, uploaded\n');
-  expect((await manifestOf(room)).files['a.md']!.revision).toBe(room.revision('a.md'));
-  expect(chunkReads(hosted)).toHaveLength(1);
 });
 
 it("brings a new copy to what changed since the chunk list's position", async () => {

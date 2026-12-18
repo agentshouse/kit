@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Agents } from './agents.ts';
 import { house } from './api.ts';
-import { agentSessionCaller, environmentWrite, received } from './bridge.ts';
+import { environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
@@ -14,17 +14,15 @@ import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordP
 import { Calls } from './calls.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { moveEarlier } from './earlier.ts';
-import { IdleCopies } from './idle-copies.ts';
 import { foldKitIntoHouse } from './one-command.ts';
-import { placeHook } from './hook.ts';
 import { holdOwner } from './owner.ts';
 import { killDescendants } from './kill.ts';
 import { endedWaits, RunWaits } from './run-waits.ts';
 import { removeInputs, Scripts } from './scripts.ts';
 import { applySettings, enrolledRoutes, launchDirectories, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
 import { installShim } from './shell.ts';
-import { routed, SESSION_CALL_PATH, type SessionAnswer, type SessionCall } from './sessions.ts';
 import { SignIns } from './sign-in.ts';
+import { readOnlyStep, reportReadOnlyStep } from './read-only-step.ts';
 import { placeSkills } from './skills.ts';
 import { boundLog, keepSupervisor } from './supervisor.ts';
 import { holdConnection, type Connection } from './connection.ts';
@@ -48,7 +46,7 @@ interface Settling {
   answered(applied: Applied): void;
 }
 
-async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWaits, settling: Settling, connected: () => boolean): Promise<void> {
+async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWaits, settling: Settling): Promise<void> {
   const server = createServer(async (request, response) => {
     try {
       if (request.url === WAIT_PATH) {
@@ -56,7 +54,7 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         return;
       }
       const text = await received(request);
-      let answered: Answered | Applied | SessionAnswer;
+      let answered: Answered | Applied;
       if (request.url === ASIDE_PATH) {
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ line: await copies.asideTold(JSON.parse(text)) }));
         return;
@@ -66,18 +64,12 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         return;
       }
       if (request.url === '/copy/download') {
-        const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, cwd } = JSON.parse(text) as { attachments?: boolean; max_size?: number; cwd: string };
-        answered = await copies.download(copies.owner, { attachments, maxSize }, cwd);
+        const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE } = JSON.parse(text) as { attachments?: boolean; max_size?: number };
+        answered = await copies.download(copies.owner, { attachments, maxSize });
       } else if (request.url === UPDATE_PATH) {
         const written = await environmentWrite(copies, JSON.parse(text) as Updating);
         response.writeHead(written.status, { 'content-type': 'application/json' }).end(written.text);
         return;
-      } else if (request.url === '/copy/upload') {
-        const { cwd } = JSON.parse(text) as { cwd: string };
-        answered = await copies.upload(cwd, copies.owner);
-      } else if (request.url === SESSION_CALL_PATH) {
-        const { agentSession: _agentSession, ...call } = JSON.parse(text) as SessionCall;
-        answered = await routed(copies, call, { connected, listening: () => !response.destroyed });
       } else if (request.url === '/settings') {
         const applied = await settling.settle(JSON.parse(text) as SettingsChange);
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(applied), () => settling.answered(applied));
@@ -119,7 +111,6 @@ async function started(): Promise<void> {
   await rm(join(kitHome(), 'shim'), { recursive: true, force: true });
   await rm(join(kitHome(), 'transcription'), { recursive: true, force: true });
   await installShim(codexLauncher(), 'codex-main');
-  await placeHook();
 }
 
 export async function resident(): Promise<void> {
@@ -133,26 +124,20 @@ export async function resident(): Promise<void> {
   const forgotten = await forgetRecordedRelay();
   if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
-  const copies = new LocalCopies(house, launchDirectories, {
-    caller: agentSessionCaller,
-    changed: () => {
-      agentSessions.timeIdleEnds();
-      changed();
-    },
-    made: () => idleCopies.look(),
-  });
+  const copies = new LocalCopies(house, launchDirectories);
   await copies.load();
   const moved = await moveIntoHouse(copies);
   if (moved !== null) restart(moved);
+  await readOnlyStep();
+  await copies.load();
   const planned = takePlannedRestart();
   let running: { agentSessions: AgentSessions; agents: Agents; calls: Calls; stop(then: () => void): Promise<void> } | null = null;
   let settings: Promise<unknown> = Promise.resolve();
   const settle = (change: SettingsChange): Promise<Applied> => {
     const applied = settings.then(() =>
       applySettings(change, {
-        working: () => running !== null && (running.agentSessions.turnRuns() || running.calls.busy() || copies.savesRun()),
+        working: () => running !== null && (running.agentSessions.turnRuns() || running.calls.busy()),
         end: () => {
-          copies.halted();
           running?.agentSessions.stopped();
           killDescendants();
         },
@@ -188,7 +173,7 @@ export async function resident(): Promise<void> {
     (oneWayCall) => connection?.send(oneWayCall) ?? false,
     async (refs, current) => (await house.deliver('runs/find', { refs }, current)).runs,
   );
-  await serveOwner(lock, copies, waits, { settle, answered }, () => connection?.open() ?? false);
+  await serveOwner(lock, copies, waits, { settle, answered });
   await started().catch((error: unknown) => {
     report(error);
     process.exit(1);
@@ -208,7 +193,7 @@ export async function resident(): Promise<void> {
     then();
   };
   const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
-  const idle = () => !working() && idleCopies.idle();
+  const idle = () => !working();
   const changed = () => {
     if (!idle()) {
       reported = false;
@@ -228,10 +213,8 @@ export async function resident(): Promise<void> {
     calls,
     waits,
     send: (oneWayCall) => connection?.send(oneWayCall) ?? false,
-    connected: () => connection?.open() ?? false,
     changed,
   });
-  const idleCopies = new IdleCopies(copies, (directory) => agentSessions.runsIn(directory), (agentSession) => agentSessions.holdsProcess(agentSession), changed);
   const signIns = new SignIns(house, agents, calls);
   const update = new KitUpdate(calls);
   takeUnservedRelease((release) => logged(update.takeRefused(release)));
@@ -266,6 +249,7 @@ export async function resident(): Promise<void> {
       scripts.connected();
       changed();
       logged(copies.connected());
+      reportReadOnlyStep(house);
       void placeSkills();
     },
     closed: () => scripts.disconnected(),

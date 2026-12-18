@@ -2,6 +2,7 @@ import { agentInstructions } from '@agentshouse/skills';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Bridge } from './bridge.ts';
+import { houseFolder, workspaceRoot } from './home.ts';
 
 const UNREADABLE = /^(?:\S+: )?(?:path_not_found|room_not_found|operation_denied)\b/;
 const FAILED = /^exit: [1-9]\d*$/;
@@ -30,11 +31,18 @@ export async function shellDocument(bridge: Pick<Bridge, 'tool'>, path: string):
   return document;
 }
 
-export function houseInstructions(): string {
-  return agentInstructions().join('\n');
+export function houseLines(): string[] {
+  const root = workspaceRoot();
+  return agentInstructions(root === houseFolder() ? undefined : root);
 }
 
-export async function copyInstructions(copy: string, reads: boolean): Promise<string> {
-  const read = reads ? '' : await readFile(join(copy, 'AGENTS.md'), 'utf8').catch(() => '');
-  return [houseInstructions(), read.replace(/\n$/, '')].filter((part) => part !== '').join('\n\n');
+export function houseInstructions(): string {
+  return houseLines().join('\n');
+}
+
+export async function folderInstructions(folder: string, reads: boolean): Promise<string> {
+  const house = houseInstructions();
+  const read = reads ? '' : await readFile(join(folder, 'AGENTS.md'), 'utf8').catch(() => '');
+  const rest = read.startsWith(`${house}\n`) ? read.slice(house.length + 1) : read;
+  return [house, rest.trim()].filter((part) => part !== '').join('\n\n');
 }

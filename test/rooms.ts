@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { stringify } from 'yaml';
 import type { Answer, Received } from './double.ts';
-import { lastCall, ProtocolRefusal, type Hosted, type ToolResult } from './environment.ts';
+import { ProtocolRefusal, type Hosted, type ToolResult } from './environment.ts';
 import { accountOf, cleared, stop } from './kit.ts';
 import { uploadTool, type Store } from './store.ts';
 
@@ -271,7 +271,6 @@ export class Room {
 
   readonly workspace: string;
   readonly home: string;
-  copy: string | null = null;
 
   constructor(handle: string, workspace: string, home: string) {
     this.handle = handle;
@@ -284,7 +283,7 @@ export class Room {
   }
 
   get repository(): string {
-    return this.copy ?? join(this.workspace, 'rooms', this.handle);
+    return join(this.workspace, 'rooms', this.handle);
   }
 
   rehandle(handle: string): void {
@@ -1077,16 +1076,6 @@ export function fileReads(hosted: Hosted, from: number): [unknown, unknown][] {
     .map((params) => [params._meta?.[SESSION_META_KEY], params.arguments]);
 }
 
-export async function intoCopy(hosted: Hosted, room: Room): Promise<void> {
-  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: room.ref, name: 'Plan' });
-  await hosted.result(lastCall());
-  room.copy = join(hosted.workspace, 'copies', 'Plan', room.handle);
-}
-
-export function upload(hosted: Hosted, room: Room, ...flags: string[]): Promise<HouseRun> {
-  return house(hosted, room.repository, 'upload', ...flags);
-}
-
 export interface ManifestEntry {
   revision: string;
   sha256: string;
@@ -1104,11 +1093,9 @@ export interface Manifest {
 }
 
 export function manifestPath(home: string, folder: string): string {
-  for (const records of ['rooms', 'conversations', 'sessions']) {
-    const held = join(home, 'local-copies', records);
-    for (const name of existsSync(held) ? readdirSync(held).filter((one) => one.endsWith('.json')) : []) {
-      if ((JSON.parse(readFileSync(join(held, name), 'utf8')) as { repository?: string }).repository === folder) return join(held, `${name.slice(0, -'.json'.length)}.house`);
-    }
+  const held = join(home, 'local-copies', 'rooms');
+  for (const name of existsSync(held) ? readdirSync(held).filter((one) => one.endsWith('.json')) : []) {
+    if ((JSON.parse(readFileSync(join(held, name), 'utf8')) as { repository?: string }).repository === folder) return join(held, `${name.slice(0, -'.json'.length)}.house`);
   }
   throw new Error(`Kit records no copy at ${folder}`);
 }

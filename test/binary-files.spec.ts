@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { until, type Received } from './double.ts';
-import { hostKit, lastCall, opened, type Hosted, type McpCall } from './environment.ts';
+import { hostKit, opened, type Hosted, type McpCall } from './environment.ts';
 import { uploadTool } from './store.ts';
-import { fileCalls, house, intoCopy, manifestPath, serveRooms, upload, type Room, type Rooms } from './rooms.ts';
+import { fileCalls, house, manifestPath, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const REDRAWN = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66]);
@@ -51,10 +51,6 @@ async function copyState(hosted: Hosted, room: Room): Promise<string[]> {
     await readFile(manifestPath(hosted.home, room.repository), 'utf8'),
     (await readdir(room.repository, { recursive: true })).sort().join('\n'),
   ];
-}
-
-function batches(hosted: Hosted): unknown[] {
-  return hosted.house.requests.filter((request) => request.path === '/kit/door/update').map((request) => request.body);
 }
 
 function storeCalls(hosted: Hosted): unknown[][] {
@@ -246,22 +242,6 @@ it('copies and downloads a Room holding attachments with no byte read, recording
   }
   expect(hosted.store.requests).toEqual([]);
   expect(fileCalls(hosted)).toEqual([]);
-});
-
-it("refuses an upload in House's words when its discovery does not answer the cap, and sends nothing", async () => {
-  const { hosted, room } = await copied();
-  await intoCopy(hosted, room);
-  await writeFile(join(room.repository, 'plan.md'), 'one\ntwo\n');
-  hosted.house.route('POST', '/kit/door/rooms/discover', () => ({
-    status: 503,
-    body: { error: { code: 'house_unavailable', message: 'house_unavailable: House is unavailable; upload again shortly', retryable: true } },
-  }));
-
-  const uploaded = await upload(hosted, room);
-
-  expect(uploaded).toEqual({ status: 1, stdout: '', stderr: 'house: house_unavailable: House is unavailable; upload again shortly\n' });
-  expect(batches(hosted)).toEqual([]);
-  expect(room.files.get('plan.md')!.content).toBe('one\n');
 });
 
 it('appends a record as text linking a file it uploaded, and passes an attachments argument to House unread', async () => {

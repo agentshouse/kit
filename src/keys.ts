@@ -86,14 +86,14 @@ interface TomlEdit {
   kept?: true;
 }
 
-interface Header {
+export interface Header {
   at: number;
   path: string[];
 }
 
 const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 
-function header(line: string, at: number): Header | null {
+export function header(line: string, at: number): Header | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith('[')) return null;
   let value: unknown;

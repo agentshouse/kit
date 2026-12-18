@@ -27,8 +27,6 @@ export class PlaceRefused extends Error {}
 
 const HEAD = /^([a-z][a-z0-9_-]*): \S/;
 
-const PUSH_STOPS = new Set(['limit_reached', 'cap_reached']);
-
 function detailOf(text: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -62,14 +60,6 @@ function spoken(text: string): Refusal | null {
   const line = said.indexOf('\n');
   const detail = line === -1 ? {} : detailOf(said.slice(line + 1));
   return { code: head[1]!, text: said, conflicts: conflictsOf(detail), detail };
-}
-
-export function stopsPush(refusal: Refusal | null): boolean {
-  return refusal !== null && PUSH_STOPS.has(refusal.code) && refusal.retryable === true;
-}
-
-export function firstLine(refusal: Refusal): string {
-  return refusal.text.split('\n')[0]!;
 }
 
 export const REFUSAL_HEADER = 'x-house-refusal';

@@ -22,13 +22,12 @@ const FAST_TIMEOUTS = fileURLToPath(new URL('./fast-timeouts.ts', import.meta.ur
 const USAGE = "usage: house <tool> ['<arguments as JSON>'], or house <tool> - to read them from stdin; house help <tool>: its arguments or its ops; house help <tool> <op>: an op's arguments";
 const ARGUMENTS = 'the arguments are one JSON object, in single quotes or on stdin after -';
 const LONG = '`true` raises the limit of a cut answer from 2 KB to 100 KB.';
-const UPLOAD =
-  "upload: in a Session's copy of a Room, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
+const UPLOAD = 'upload: sends one local file to the Room path it names, or with no "file" prints the link where your User picks the files for that folder';
 const WRITE =
   'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
-const UPLOAD_USAGE = `usage: house upload, house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
+const UPLOAD_USAGE = `usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const DOWNLOAD =
-  "download: brings House's changes into every Room's Local copy at once, or, run in a Session's copy, into that copy alone, leaving each file changed in a Session's copy for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a Session's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
+  "download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
 const KIT_VERBS = [
   'login: connects this computer to House as an Environment, by a link you confirm or a login code',
   'logout: disconnects this computer and stops the Kit process',
@@ -481,7 +480,7 @@ it("never sends a call unlabelled when the Session's bridge it names is gone", a
   expect(house.requests).toEqual([]);
 });
 
-it("refuses house upload where the Session's bridge it names is gone, never sending it as the Environment's own upload", async () => {
+it("refuses house download where the Session's bridge it names is gone, never sending it to the Environment's own Kit", async () => {
   const home = await temporaryHome();
   vi.stubEnv('HOME', accountOf(home));
   const owner = ownerSocket();
@@ -495,7 +494,7 @@ it("refuses house upload where the Session's bridge it names is gone, never send
   await once(listener, 'listening');
   onTestFinished(() => new Promise<void>((resolve) => listener.close(() => resolve())));
 
-  const ran = await runHouse(home, ['upload'], join(home, 'bridges', 'gone.sock'));
+  const ran = await runHouse(home, ['download'], join(home, 'bridges', 'gone.sock'));
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: 'house: this House connection is closed; nothing to do from here\n' });
   expect(opened).toEqual([]);
@@ -860,6 +859,28 @@ it.each([
   const ran = await runHouse(home, argv, agentSession ? join(home, 'bridge.sock') : undefined);
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: `house: unexpected argument ${unexpected}; ${usage}\n` });
+  expect(opened).toEqual([]);
+});
+
+it.each([false, true])('refuses house upload with no JSON object with its usage, in a Session %s, before it opens a Kit connection', async (agentSession) => {
+  const home = await temporaryHome();
+  vi.stubEnv('HOME', accountOf(home));
+  const owner = ownerSocket();
+  vi.unstubAllEnvs();
+  const opened: string[] = [];
+  for (const socket of [owner, join(home, 'bridge.sock')]) {
+    const listener = createServer((connection) => {
+      opened.push(socket);
+      connection.destroy();
+    });
+    listener.listen(socket);
+    await once(listener, 'listening');
+    onTestFinished(() => new Promise<void>((resolve) => listener.close(() => resolve())));
+  }
+
+  const ran = await runHouse(home, ['upload'], agentSession ? join(home, 'bridge.sock') : undefined);
+
+  expect(ran).toEqual({ status: 1, stdout: '', stderr: `house: ${UPLOAD_USAGE}\n` });
   expect(opened).toEqual([]);
 });
 

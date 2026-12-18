@@ -37,6 +37,10 @@ async function standing(folder: string): Promise<'read-only' | 'writable' | null
   return found[5]!.split(',').includes('ro') ? 'read-only' : 'writable';
 }
 
+export async function attachedHere(folder: string): Promise<boolean> {
+  return (await standing(folder).catch(() => null)) !== null;
+}
+
 async function detached(folder: string): Promise<void> {
   if ((await standing(folder)) !== null) await ran('umount', ['--lazy', folder]);
 }

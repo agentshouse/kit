@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { updatesRun } from './harness.ts';
-import { codexTrust } from './codex-trust.ts';
 import { DEVICE_LOGINS } from './device-login.ts';
 import { idOf, settle, until, without } from './double.ts';
 import { hostKit, lastCall, userBin, type Hosted, type Hosting } from './environment.ts';
@@ -412,7 +411,6 @@ const CLAUDE_SETTINGS = {
   env: { DISABLE_TELEMETRY: '1', ANTHROPIC_AUTH_TOKEN: 'stand-in-earlier-token', ANTHROPIC_BASE_URL: 'https://earlier.example/api' },
   permissions: { allow: ['Bash(ls:*)'] },
 };
-const HOOKED = { hooks: { PreToolUse: [{ matcher: expect.any(String), hooks: [{ type: 'command', command: expect.stringContaining('launchers/hook'), timeout: expect.any(Number) }] }] } };
 
 const CODEX_CONFIG = ['# kept as it was', 'model = "gpt-5.5"', '', '[mcp_servers.docs]', 'command = "docs-mcp"', ''].join('\n');
 
@@ -427,7 +425,6 @@ it('writes the API key a sign-in by key collects as the bearer token for the end
   expect(holds).toEqual([{ subject: call, body: keyCeremony('Claude Code') }]);
   expect(JSON.parse(await readFile(settings(accountOf(hosted.home)), 'utf8'))).toEqual({
     ...CLAUDE_SETTINGS,
-    ...HOOKED,
     env: { DISABLE_TELEMETRY: '1', ANTHROPIC_AUTH_TOKEN: STAND_IN_KEY, ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: ENDPOINT },
   });
   expect(reportBeforeResult(hosted, call)).toMatchObject({
@@ -444,7 +441,6 @@ it('writes a key with an empty endpoint into Claude Code’s user settings for C
 
   expect(JSON.parse(await readFile(settings(accountOf(hosted.home)), 'utf8'))).toEqual({
     ...CLAUDE_SETTINGS,
-    ...HOOKED,
     env: { DISABLE_TELEMETRY: '1', ANTHROPIC_API_KEY: STAND_IN_KEY },
   });
   const report = reportBeforeResult(hosted, call) as { agents: Record<string, unknown>[] };
@@ -467,8 +463,6 @@ it('writes the endpoint and the key a sign-in by key collects into a Codex model
       '',
       '[mcp_servers.docs]',
       'command = "docs-mcp"',
-      '',
-      ...codexTrust(join(accountOf(hosted.home), '.codex', 'hooks.json'), 0),
       '',
       '[model_providers."openrouter.ai"]',
       'name = "openrouter.ai"',
@@ -499,7 +493,7 @@ it("saves a key with an empty endpoint through Codex's own login by key, selects
   expect(await hosted.result(call)).toEqual({});
 
   const account = accountOf(hosted.home);
-  expect(await readFile(config(account), 'utf8')).toBe([...earlier.slice(1), ...codexTrust(join(account, '.codex', 'hooks.json'), 0), ''].join('\n'));
+  expect(await readFile(config(account), 'utf8')).toBe(earlier.slice(1).join('\n'));
   expect(JSON.parse(await readFile(join(account, '.codex', 'auth.json'), 'utf8'))).toEqual({ auth_mode: 'apikey', OPENAI_API_KEY: STAND_IN_KEY });
   expect((await logins(hosted)).map((entry) => entry.argv)).toEqual([['login', '--with-api-key']]);
   const report = reportBeforeResult(hosted, call) as { agents: Record<string, unknown>[] };
@@ -624,7 +618,7 @@ it('ends a sign-in by key whose Codex settings name its provider in a way it can
 
   expect(await hosted.result(call)).toEqual({});
 
-  expect(await readFile(config(accountOf(hosted.home)), 'utf8')).toBe([inline, ...codexTrust(join(accountOf(hosted.home), '.codex', 'hooks.json'), 0), ''].join('\n'));
+  expect(await readFile(config(accountOf(hosted.home)), 'utf8')).toBe(inline);
   await until(() => hosted.kit.stderr().includes('config.toml could not take the key without changing its other settings'));
   await keptNowhere(hosted);
 });
@@ -634,7 +628,6 @@ it('ends a sign-in by key whose endpoint is no web address with that cause, writ
 
   expect(await hosted.result(call)).toEqual({});
 
-  const codex = join(accountOf(hosted.home), '.codex');
-  expect(await readFile(join(codex, 'config.toml'), 'utf8')).toBe(`${codexTrust(join(codex, 'hooks.json'), 0).join('\n')}\n`);
+  expect(await readFile(join(accountOf(hosted.home), '.codex', 'config.toml'), 'utf8').catch(() => null)).toBeNull();
   await until(() => hosted.kit.stderr().includes('kit: the codex-acp sign-in failed: the endpoint is no http or https address'));
 });

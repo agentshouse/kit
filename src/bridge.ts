@@ -8,18 +8,16 @@ import { delimiter, dirname, join } from 'node:path';
 import { FUNCTION_RUN_META_KEY, SESSION_GIT_HEADER, SESSION_META_KEY } from '@agentshouse/kit-wire';
 import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
-import type { Staged } from './binaries.ts';
 import { loginPath } from './harnesses.ts';
-import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, mergedLines, updateAnswer, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
-import { roomInstructions, revisionInfo, versionPath, type Finished } from './files.ts';
+import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, mergedLines, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
+import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
 import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
-import { namedWait, REFUSAL_HEADER, refusalOf, retryable, stopsPush, type Refusal } from './refusals.ts';
+import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
 import { relayed } from './relay.ts';
 import type { RunWaits } from './run-waits.ts';
-import { routed, SESSION_CALL_PATH, type SessionCall } from './sessions.ts';
 import { WAIT_PATH } from './agent-run.ts';
 
 export interface Bridge {
@@ -87,11 +85,10 @@ function pendingSeconds(forwarded: Forwarded): number | null {
   return typeof seconds === 'number' ? seconds : null;
 }
 
-function resendAfter(forwarded: Forwarded | null, attempt: number, pushing: boolean): number | null {
+function resendAfter(forwarded: Forwarded | null, attempt: number): number | null {
   if (forwarded === null) return resendDelay(null, attempt);
   if (forwarded.status === 401) return null;
   if (forwarded.status !== 200) {
-    if (pushing && stopsPush(refusalOf(forwarded.text))) return null;
     return retryable(forwarded.text) === false ? null : (namedWait(forwarded.text) ?? resendDelay(null, attempt));
   }
   const seconds = pendingSeconds(forwarded);
@@ -108,29 +105,24 @@ function agentSessionHolder(agentSessionId: string, path: string | null): Holder
   };
 }
 
-export async function openBridge(copies: LocalCopies, waits: RunWaits, agentSessionId: string, connected: () => boolean): Promise<Bridge> {
-  return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, [dirname(process.execPath), await loginPath()].join(delimiter)), connected);
+export async function openBridge(copies: LocalCopies, waits: RunWaits, agentSessionId: string): Promise<Bridge> {
+  return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, [dirname(process.execPath), await loginPath()].join(delimiter)));
 }
 
 export function openRunBridge(copies: LocalCopies, waits: RunWaits, run: string): Promise<Bridge> {
-  return bridgeFor(copies, waits, { key: `function-run:${run}`, agentSession: null, named: { [FUNCTION_RUN_META_KEY]: run }, git: {}, path: null }, null);
-}
-
-export async function agentSessionCaller(agentSessionId: string): Promise<Caller> {
-  const { house: origin, credential } = (await readEnrolment())!;
-  return labelled(agentSessionHolder(agentSessionId, null), origin, credential, null).caller;
+  return bridgeFor(copies, waits, { key: `function-run:${run}`, agentSession: null, named: { [FUNCTION_RUN_META_KEY]: run }, git: {}, path: null });
 }
 
 export async function environmentWrite(copies: LocalCopies | null, updating: Updating): Promise<Forwarded> {
   const enrolment = await readEnrolment();
   if (enrolment === null) throw new Error(UNCONNECTED);
-  return written(labelled(ENVIRONMENT, enrolment.house, enrolment.credential, null), copies, null, updating);
+  return written(labelled(ENVIRONMENT, enrolment.house, enrolment.credential, null), copies, updating);
 }
 
-async function written({ write }: Labelled, copies: LocalCopies | null, agentSession: string | null, { message, cwd }: Updating): Promise<Forwarded> {
-  const based = copies === null ? message : await copies.based(agentSession, cwd, message);
+async function written({ write }: Labelled, copies: LocalCopies | null, { message }: Updating): Promise<Forwarded> {
+  const based = copies === null ? message : await copies.based(message);
   const forwarded = await write(based);
-  const answer = copies === null ? forwarded : await copies.updated(agentSession, cwd, based, forwarded);
+  const answer = copies === null ? forwarded : await copies.updated(based, forwarded);
   return withLines(answer, mergedLines(based, forwarded));
 }
 
@@ -147,14 +139,14 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
   const sent = (message: Message, operation: string | null): Promise<Forwarded> =>
     callHouse(origin, credential, message, { operation, named, ...(closed === null ? {} : { signal: closed }) });
 
-  const send = async (message: Message, operation: string | null, pushing = false): Promise<Forwarded> => {
+  const send = async (message: Message, operation: string | null): Promise<Forwarded> => {
     if (operation === null) return sent(message, null);
     for (let attempt = 0; ; attempt++) {
       const forwarded = await sent(message, operation).catch((error: unknown) => {
         if (closed === null || closed.aborted) throw error;
         return null;
       });
-      const after = resendAfter(forwarded, attempt, pushing);
+      const after = resendAfter(forwarded, attempt);
       if (after === null) return forwarded!;
       // A Tool call House did not settle is sent again after the wait House names for a refused or a pending one, else on the jittered curve.
       await delay(after, undefined, closed === null ? undefined : { signal: closed });
@@ -186,7 +178,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
       });
       const unanswered = forwarded === null || (forwarded.status >= 500 && refusalOf(forwarded.text) === null);
       uncertain ||= unanswered;
-      const after = closed === null ? (unanswered ? UNANSWERED_WAITS_MS[attempt] : undefined) : resendAfter(forwarded, attempt, false);
+      const after = closed === null ? (unanswered ? UNANSWERED_WAITS_MS[attempt] : undefined) : resendAfter(forwarded, attempt);
       if (after === undefined || after === null) {
         if (forwarded === null) throw new Error(UNANSWERED);
         return forwarded;
@@ -237,26 +229,6 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
 
   const caller: Caller = {
     key: holder.key,
-    submit: async (operation, changes, held, retain) => {
-      const inline = ownCall('update', { changes });
-      let upload = held;
-      if (upload === undefined && Buffer.byteLength(mcpBody(inline, { operation, named })) > MCP_REQUEST_BYTES) {
-        const prepared = await staged(operation, changes);
-        if ('refused' in prepared) return prepared;
-        upload = prepared;
-        await retain(upload);
-      }
-      return updateAnswer(
-        await send(upload === undefined ? inline : ownCall('update', { paths: changedPaths(changes), upload }), operation, true),
-      );
-    },
-    finish: async (upload, path, partSha256) => {
-      const answer = toolAnswer(
-        await send(ownCall('upload', { upload, path, part_sha256: partSha256 }), operationId(), true),
-      );
-      if ('refused' in answer) throw new Error(answer.refused.text);
-      return parse(answer.text) as Finished<Staged>;
-    },
     revision: (handle, revision) => revisionInfo(info, handle, revision),
     located: (handle, revision) => versionPath(info, handle, revision),
     instructions: (root) => roomInstructions(info, root),
@@ -264,7 +236,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
   return { caller, forward, write };
 }
 
-async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, connected: (() => boolean) | null): Promise<Bridge> {
+async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): Promise<Bridge> {
   const { path } = holder;
   const { house: origin, credential } = (await readEnrolment())!;
 
@@ -273,16 +245,12 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
   const { caller, forward } = label;
 
   const local = async (path: string, text: string): Promise<Forwarded> => {
-    if (path === '/copy/upload') {
-      const { cwd } = JSON.parse(text) as { cwd: string };
-      return { status: 200, text: JSON.stringify(await copies.upload(cwd, caller)) };
-    }
     if (path === '/copy/download') {
-      const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, cwd } = JSON.parse(text) as { attachments?: boolean; max_size?: number; cwd: string };
-      return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize }, cwd)) };
+      const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE } = JSON.parse(text) as { attachments?: boolean; max_size?: number };
+      return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize })) };
     }
     if (path === ASIDE_PATH) return { status: 200, text: JSON.stringify({ line: await copies.asideTold(JSON.parse(text)) }) };
-    if (path === UPDATE_PATH) return written(label, copies, holder.agentSession, JSON.parse(text) as Updating);
+    if (path === UPDATE_PATH) return written(label, copies, JSON.parse(text) as Updating);
     if (path !== '/') return { status: 404, text: '' };
     return forward(text);
   };
@@ -299,13 +267,6 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
         await waits.serve(holder.agentSession, request, response);
         return;
       }
-      if (path === SESSION_CALL_PATH) {
-        const call = JSON.parse(await received(request)) as SessionCall;
-        const { agentSession } = holder;
-        const answer = agentSession === null || connected === null ? {} : await routed(copies, { ...call, agentSession }, { connected, listening: () => !response.destroyed });
-        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(answer));
-        return;
-      }
       const answered = await local(path, await received(request));
       response.writeHead(answered.status, { 'content-type': 'application/json' }).end(answered.text);
     } catch (error) {
@@ -313,7 +274,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, c
         response.writeHead(error.status, { 'content-type': 'application/json' }).end(error.text);
         return;
       }
-      const verb = request.url === '/copy/upload' || request.url === '/copy/download' || request.url === UPDATE_PATH;
+      const verb = request.url === '/copy/download' || request.url === UPDATE_PATH;
       response.writeHead(502).end(verb && error instanceof Error ? error.message : UNREACHABLE);
     }
   });

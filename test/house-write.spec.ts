@@ -2,7 +2,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { HELD_SAVES, hostKit, lastCall, type Hosted, type McpCall } from './environment.ts';
+import { hostKit, lastCall, type Hosted, type McpCall } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
 import { house, houseThrough, manifestAt, manifestOf, serveRooms, type HouseRun, type Room, type Rooms } from './rooms.ts';
 
@@ -19,7 +19,7 @@ interface Stage {
 }
 
 async function staged(): Promise<Stage> {
-  const hosted = await hostKit([{}], { node: HELD_SAVES });
+  const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('plan.md', 'one\ntwo\nthree\n');
@@ -36,11 +36,11 @@ async function drafted({ drafts }: Stage, name: string, content: string | Buffer
   return join(drafts, name);
 }
 
-async function sessionIn({ hosted }: Stage, room: Room): Promise<{ bridge: string; copy: string }> {
+async function sessionIn({ hosted }: Stage, room: Room): Promise<{ bridge: string; folder: string }> {
   hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: room.ref, name: 'house-1' });
   expect(await hosted.result(lastCall())).toHaveProperty('harness_session_id');
   const started = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'initialize'));
-  return { bridge: (started.env as Record<string, string>).HOUSE_BRIDGE!, copy: join(hosted.workspace, 'copies', 'house-1', room.handle) };
+  return { bridge: (started.env as Record<string, string>).HOUSE_BRIDGE!, folder: room.repository };
 }
 
 function updating(changes: Record<string, unknown>[]): string {
@@ -217,7 +217,7 @@ it('says that a text House merged differs from what was sent, the file holding t
 it('refuses a write at once while House is out of reach, in a Session and outside one, and sends nothing of it once House answers again', async () => {
   const stage = await staged();
   const { hosted, notes } = stage;
-  const { bridge, copy } = await sessionIn(stage, notes);
+  const { bridge, folder } = await sessionIn(stage, notes);
   const draft = await drafted(stage, 'plan.md', 'one\n');
   const change = updating([{ op: 'write', path: 'rooms/notebook/plan.md', file: draft }]);
   const calls = hosted.mcp.length;
@@ -238,17 +238,17 @@ it('refuses a write at once while House is out of reach, in a Session and outsid
   const named = hosted.mcp.slice(calls).map((received) => (received.body as McpCall).params.name);
   expect(named).toContain('search');
   expect(named).not.toContain('update');
-  for (const folder of [notes.repository, copy]) expect(await text(folder, 'plan.md')).toBe('one\ntwo\nthree\n');
+  expect(await text(folder, 'plan.md')).toBe('one\ntwo\nthree\n');
 }, 90_000);
 
 it('asks again, under the same operation, for an answer lost after House took the write, in a Session and outside one, and the document is written once', async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;
-  const { bridge, copy } = await sessionIn(stage, notes);
+  const { bridge, folder } = await sessionIn(stage, notes);
 
-  for (const [through, folder] of [[undefined, notes.repository], [bridge, copy]] as const) {
+  for (const through of [undefined, bridge]) {
     const [calls, written] = [rooms.edits().length, notes.batches.length];
-    const draft = await drafted(stage, 'plan.md', `written in ${folder}\n`);
+    const draft = await drafted(stage, 'plan.md', `written ${through === undefined ? 'outside' : 'in'} a Session\n`);
     rooms.dropsEdits = 1;
 
     expect(await houseThrough(hosted, through, '/', 'write', 'rooms/notebook/plan.md', draft)).toMatchObject({ status: 0, stderr: '' });
@@ -257,9 +257,8 @@ it('asks again, under the same operation, for an answer lost after House took th
     expect(resent).toHaveLength(2);
     expect(resent[1]).toBe(resent[0]);
     expect(notes.batches).toHaveLength(written + 1);
-    expect(await text(folder, 'plan.md')).toBe(`written in ${folder}\n`);
+    expect(await text(folder, 'plan.md')).toBe(`written ${through === undefined ? 'outside' : 'in'} a Session\n`);
     await rooms.download([notes]);
-    await houseThrough(hosted, bridge, copy, 'download');
   }
 });
 
@@ -309,7 +308,7 @@ it("fills in no revision in a Room held at the Read level, prints House's refusa
 it("holds a document in the Room's folder when the room_update whose restore brings it back returns", async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;
-  const { bridge, copy } = await sessionIn(stage, notes);
+  const { bridge, folder } = await sessionIn(stage, notes);
   const [old, plan, cover] = ['old.md', 'plan.md', 'cover.jpg'].map((path) => notes.archive(path));
   await rooms.download([notes]);
   expect(await readdir(notes.repository)).not.toContain('old.md');
@@ -322,16 +321,16 @@ it("holds a document in the Room's folder when the room_update whose restore bri
   expect((await manifestOf(notes)).files['cover.jpg']).toMatchObject({ revision: notes.revision('cover.jpg'), skipped: true });
 
   const again = notes.archive('old.md');
-  expect(await houseThrough(hosted, bridge, copy, 'download')).toMatchObject({ status: 0 });
-  expect(await readdir(copy)).not.toContain('old.md');
-  expect(await houseThrough(hosted, bridge, copy, 'room_update', JSON.stringify({ op: 'restore', room: 'notebook', ref: again }))).toMatchObject({ status: 0, stderr: '' });
-  expect(await text(copy, 'old.md')).toBe('old\n');
+  expect(await houseThrough(hosted, bridge, folder, 'download')).toMatchObject({ status: 0 });
+  expect(await readdir(folder)).not.toContain('old.md');
+  expect(await houseThrough(hosted, bridge, folder, 'room_update', JSON.stringify({ op: 'restore', room: 'notebook', ref: again }))).toMatchObject({ status: 0, stderr: '' });
+  expect(await text(folder, 'old.md')).toBe('old\n');
 });
 
-it("takes each document's revision from its own Room's record and writes each Room's file for a batch over two Rooms, from a Session working in a copy of one of them and from a folder outside every Room", async () => {
+it("takes each document's revision from its own Room's record and writes each Room's file for a batch over two Rooms, from a Session working in one of them and from a folder outside every Room", async () => {
   const stage = await staged();
   const { hosted, rooms, notes, design } = stage;
-  const { bridge, copy } = await sessionIn(stage, notes);
+  const { bridge, folder } = await sessionIn(stage, notes);
   const batch = (said: string) =>
     updating([
       { op: 'write', path: 'rooms/notebook/plan.md', content: `plan, ${said}\n` },
@@ -345,14 +344,14 @@ it("takes each document's revision from its own Room's record and writes each Ro
   expect(bases(0)).toEqual(before);
   expect(await text(notes.repository, 'plan.md')).toBe('plan, outside\n');
   expect(await text(design.repository, 'brief.md')).toBe('brief, outside\n');
-  expect(await houseThrough(hosted, bridge, copy, 'download')).toMatchObject({ status: 0 });
+  expect(await houseThrough(hosted, bridge, folder, 'download')).toMatchObject({ status: 0 });
   const between = [notes.revision('plan.md'), design.revision('brief.md')];
 
   expect(await houseThrough(hosted, bridge, '/', 'update', batch('in a Session'))).toMatchObject({ status: 0, stderr: '' });
 
   expect(bases(1)).toEqual(between);
-  expect(await text(copy, 'plan.md')).toBe('plan, in a Session\n');
-  expect((await manifestAt(hosted.home, copy)).files['plan.md']!.revision).toBe(notes.revision('plan.md'));
+  expect(await text(folder, 'plan.md')).toBe('plan, in a Session\n');
+  expect((await manifestAt(hosted.home, folder)).files['plan.md']!.revision).toBe(notes.revision('plan.md'));
   expect(await text(design.repository, 'brief.md')).toBe('brief, in a Session\n');
   expect((await manifestOf(design)).files['brief.md']!.revision).toBe(design.revision('brief.md'));
 });
@@ -360,12 +359,12 @@ it("takes each document's revision from its own Room's record and writes each Ro
 it("replaces a held document of another Room than the Session's and, from a folder outside every Room, one of any Room, with house write", async () => {
   const stage = await staged();
   const { hosted, rooms, notes, design, drafts } = stage;
-  const { bridge, copy } = await sessionIn(stage, notes);
+  const { bridge, folder } = await sessionIn(stage, notes);
   const first = await drafted(stage, 'first.md', 'first\n');
   const second = await drafted(stage, 'second.md', 'second\n');
   const held = design.revision('brief.md');
 
-  expect(await houseThrough(hosted, bridge, copy, 'write', 'rooms/design/brief.md', first)).toMatchObject({ status: 0, stderr: '' });
+  expect(await houseThrough(hosted, bridge, folder, 'write', 'rooms/design/brief.md', first)).toMatchObject({ status: 0, stderr: '' });
   expect(await text(design.repository, 'brief.md')).toBe('first\n');
   const between = design.revision('brief.md');
   expect(await house(hosted, drafts, 'write', 'rooms/design/brief.md', second)).toMatchObject({ status: 0, stderr: '' });
@@ -377,7 +376,7 @@ it("replaces a held document of another Room than the Session's and, from a fold
 it("sends a Session's batch above 4 MB, whose texts come from files, as one staged batch", async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;
-  const { bridge, copy } = await sessionIn(stage, notes);
+  const { bridge, folder } = await sessionIn(stage, notes);
   const plan = notes.revision('plan.md');
   const line = 'a line of a long document\n';
   const long = line.repeat(Math.ceil(1_500_000 / line.length));
@@ -411,7 +410,7 @@ it("sends a Session's batch above 4 MB, whose texts come from files, as one stag
     upload: expect.objectContaining({ bytes: rooms.uploaded[0]!.length }),
   });
   expect(notes.batches).toHaveLength(1);
-  for (const name of ['one', 'two', 'plan']) expect(await text(copy, `${name}.md`)).toBe(`${name}\n${long}`);
+  for (const name of ['one', 'two', 'plan']) expect(await text(folder, `${name}.md`)).toBe(`${name}\n${long}`);
 });
 
 it("sends nothing to a Room whose files Kit keeps while Kit is stopped, and says how to start it, and writes straight to House in a Room Kit keeps no files of", async () => {

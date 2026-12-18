@@ -1,14 +1,14 @@
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { listSkills } from '@agentshouse/skills';
+import { agentInstructions, listSkills } from '@agentshouse/skills';
 import { beforeEach, expect, it } from 'vitest';
 import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit, unmarked } from './kit.ts';
-import { house, intoCopy, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
+import { house, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
 
 const SKILL_SET = fileURLToPath(new URL('../node_modules/@agentshouse/skills/set/', import.meta.url));
 const [FIRST, SECOND] = listSkills().map((skill) => skill.name) as [string, string];
@@ -120,10 +120,6 @@ async function opened(hosted: Hosted, index: number, room: Room, name: string, r
   if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
 }
 
-function copyOf(hosted: Hosted, handle: string, name: string): string {
-  return join(hosted.workspace, 'copies', name, handle);
-}
-
 async function reconnected(hosted: Hosted): Promise<void> {
   const opens = hosted.house.connections.length;
   hosted.connection.close(1012, 'deploy');
@@ -157,25 +153,20 @@ it("writes into a copied Room's folder, in .agents/skills and .claude/skills ali
   expect(roomAsks(hosted)).toEqual([{ op: 'skill', room: notes.ref, long: true }]);
 });
 
-it("writes a member's own skill of a listed name in place of the Room owner's, and leaves a skill folder of a listed name it did not write in a Session's copy as it is, writing nothing under that name there", async () => {
+it("writes a member's own skill of a listed name in place of the Room owner's", async () => {
   own = { [OWNED]: MINE };
   const { hosted, rooms, notes } = await staged();
   await rooms.download([notes]);
-  await intoCopy(hosted, notes);
-  await mkdir(join(notes.repository, '.claude', 'skills', SECOND), { recursive: true });
-  await writeFile(join(notes.repository, '.claude', 'skills', SECOND, 'SKILL.md'), 'my project skill\n');
   notes.approved = 2;
-  notes.skills = [owned(), { name: SECOND, files: {} }];
+  notes.skills = [owned()];
 
   expect(await house(hosted, notes.repository, 'download')).toMatchObject({ status: 0 });
 
   expect(await written(notes.repository, OWNED)).toEqual(MINE);
-  expect(await readFile(join(notes.repository, '.claude', 'skills', SECOND, 'SKILL.md'), 'utf8')).toBe('my project skill\n');
-  await absent(join(notes.repository, '.agents', 'skills', SECOND));
-  expect(await recorded(notes)).toEqual(record([OWNED], [OWNED, SECOND], 2));
+  expect(await recorded(notes)).toEqual(record([OWNED], [OWNED], 2));
 });
 
-it("writes none for a member at no version, asking House nothing of the Room's skills, and the version's skills into a Run's new copy", async () => {
+it("writes none for a member at no version, asking House nothing of the Room's skills", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
   notes.approved = null;
 
@@ -185,15 +176,10 @@ it("writes none for a member at no version, asking House nothing of the Room's s
   await absent(join(notes.repository, '.claude'));
   expect(await recorded(notes)).toEqual(record([], [], null));
   expect(roomAsks(hosted)).toEqual([]);
-
-  notes.approved = 1;
-  await opened(hosted, 1, notes, 'Fresh', true);
-
-  expect(await written(copyOf(hosted, 'notebook', 'Fresh'), OWNED)).toEqual(OWNED_FILES);
 });
 
-it("writes the skills of an approved version whose text compiles to nothing beside no AGENTS.md, in a Room's folder and a Session's copy, keeps them once the folder's text goes, and deletes them once the Environment no longer reaches the Room", async () => {
-  const { hosted, rooms, notes } = await staged({}, [owned()]);
+it("writes the skills of an approved version whose text compiles to nothing beside an AGENTS.md of House's lines alone, keeps them once the folder's text goes, and deletes them once the Environment no longer reaches the Room", async () => {
+  const { rooms, notes } = await staged({}, [owned()]);
   const plans = rooms.room('plans');
   plans.put('p.md', 'p\n');
   plans.instructions = '';
@@ -201,20 +187,14 @@ it("writes the skills of an approved version whose text compiles to nothing besi
   await rooms.download([notes, plans]);
 
   expect(await written(plans.repository, OWNED)).toEqual(OWNED_FILES);
-  await absent(join(plans.repository, 'AGENTS.md'));
-  await absent(join(plans.repository, 'CLAUDE.md'));
+  expect(await readFile(join(plans.repository, 'AGENTS.md'), 'utf8')).toBe(`${agentInstructions().join('\n')}\n`);
+  expect(await readFile(join(plans.repository, 'CLAUDE.md'), 'utf8')).toBe('@AGENTS.md\n');
   expect(await recorded(plans)).toEqual(record([OWNED], [OWNED]));
-
-  await opened(hosted, 1, plans, 'Chat');
-  const chat = copyOf(hosted, 'plans', 'Chat');
-  expect(await written(chat, OWNED)).toEqual(OWNED_FILES);
-  await absent(join(chat, 'AGENTS.md'));
 
   notes.instructions = '';
   expect(await rooms.download([notes, plans])).toMatchObject({ status: 0 });
 
-  await absent(join(notes.repository, 'AGENTS.md'));
-  expect(await manifestOf(notes)).not.toHaveProperty('kit');
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(`${agentInstructions().join('\n')}\n`);
   expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
   expect(await recorded(notes)).toEqual(record([OWNED], [OWNED]));
 
@@ -223,56 +203,47 @@ it("writes the skills of an approved version whose text compiles to nothing besi
   await absent(join(plans.repository, '.agents'));
   await absent(join(plans.repository, '.claude'));
   expect(await recorded(plans)).toBeUndefined();
-  await absent(join(chat, '.agents'));
-  await absent(join(chat, '.claude'));
   expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
 });
 
-it("rewrites a Session's copy's skills and its Room's folder's at the notice naming the Room once the member follows a new version, and asks House nothing of them while the approved version stays", async () => {
+it("rewrites a Room's folder's skills at the notice naming the Room once the member follows a new version, and asks House nothing of them while the approved version stays", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
   await rooms.download([notes]);
   await opened(hosted, 1, notes, 'Chat');
-  const copy = copyOf(hosted, 'notebook', 'Chat');
-  expect(await written(copy, OWNED)).toEqual(OWNED_FILES);
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
   const asked = roomAsks(hosted).length;
 
   notes.put('b.md', 'b\n');
   noticed(hosted, notes);
-  await until(async () => (await readFile(join(copy, 'b.md'), 'utf8').catch(() => null)) === 'b\n');
+  await until(async () => (await readFile(join(notes.repository, 'b.md'), 'utf8').catch(() => null)) === 'b\n');
   await settle();
   expect(roomAsks(hosted)).toHaveLength(asked);
 
   notes.approved = 2;
   notes.skills = [owned(EDITED_FILES)];
   noticed(hosted, notes);
-  await holds(copy, OWNED, EDITED_FILES);
   await holds(notes.repository, OWNED, EDITED_FILES);
   await recordedWhole(notes);
 
   expect(await recorded(notes)).toEqual(record([OWNED], [OWNED], 2));
 });
 
-it("rewrites the skills in every copy, a Run's among them, when house settings changes the Environment's skills, a name the Environment now holds going and one it no longer holds coming back", async () => {
+it("rewrites the skills in every Room's folder, the one a Run works in among them, when house settings changes the Environment's skills, a name the Environment now holds going and one it no longer holds coming back", async () => {
   const { hosted, rooms, notes } = await staged({}, [{ name: SECOND, files: {} }, owned()]);
   await rooms.download([notes]);
   await opened(hosted, 1, notes, 'Fresh', true);
-  const fresh = copyOf(hosted, 'notebook', 'Fresh');
   expect(await folderTree(notes.repository)).toContain(join(SECOND, 'SKILL.md'));
-  expect(await written(fresh, SECOND)).toEqual(await packaged(SECOND));
 
   await kitSettings(hosted, 'skills', SECOND);
 
-  for (const folder of [notes.repository, fresh]) {
-    await absent(join(folder, '.agents', 'skills', SECOND));
-    await absent(join(folder, '.claude', 'skills', SECOND));
-    expect(await written(folder, OWNED)).toEqual(OWNED_FILES);
-  }
+  await absent(join(notes.repository, '.agents', 'skills', SECOND));
+  await absent(join(notes.repository, '.claude', 'skills', SECOND));
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
   expect(await recorded(notes)).toEqual(record([OWNED], [SECOND, OWNED]));
 
   await kitSettings(hosted, 'skills');
 
   expect(await written(notes.repository, SECOND)).toEqual(await packaged(SECOND));
-  expect(await written(fresh, SECOND)).toEqual(await packaged(SECOND));
   expect(await recorded(notes)).toEqual(record([OWNED, SECOND], [SECOND, OWNED]));
 });
 
@@ -320,8 +291,7 @@ it("asks House nothing of a Room's skills at a connection's opening or a notice 
   rooms.open = [privateRoom];
   await rooms.download([notes, plans]);
   await opened(hosted, 1, plans, 'Chat');
-  const chat = copyOf(hosted, 'plans', 'Chat');
-  expect(await written(chat, SECOND)).toEqual(await packaged(SECOND));
+  expect(await written(plans.repository, SECOND)).toEqual(await packaged(SECOND));
   expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
   const asked = roomAsks(hosted).length;
 
@@ -338,21 +308,12 @@ it("asks House nothing of a Room's skills at a connection's opening or a notice 
 
   expect(roomAsks(hosted).slice(asked)).toEqual([{ op: 'skill', room: notes.ref, long: true }]);
   expect(await written(plans.repository, SECOND)).toEqual(await packaged(SECOND));
-  expect(await written(chat, SECOND)).toEqual(await packaged(SECOND));
 });
 
-it("uploads nothing .agents/skills or .claude/skills hold in a Session's copy, a hand-written skill and a file House holds there included, and deletes only what it wrote, with its manifest record, once the Environment no longer reaches the Room", async () => {
-  const { hosted, rooms, notes } = await staged({}, [owned()]);
+it("deletes only the skills it wrote, with their manifest record, once the Environment no longer reaches the Room, and keeps a file House holds in a skills folder", async () => {
+  const { rooms, notes } = await staged({}, [owned()]);
   notes.put('.agents/skills/served/SKILL.md', 'House holds this\n');
   await rooms.download([notes]);
-  await opened(hosted, 1, notes, 'Chat');
-  const copy = copyOf(hosted, 'notebook', 'Chat');
-  await writeFile(join(copy, '.agents', 'skills', OWNED, 'SKILL.md'), 'edited in the copy\n');
-  await mkdir(join(copy, '.claude', 'skills', 'mine'), { recursive: true });
-  await writeFile(join(copy, '.claude', 'skills', 'mine', 'SKILL.md'), 'my own\n');
-  await writeFile(join(copy, '.agents', 'skills', 'served', 'SKILL.md'), 'changed here\n');
-  expect(await house(hosted, copy, 'upload')).toMatchObject({ status: 0, stdout: `Nothing to upload: ${notes.root} matches House.\n` });
-  expect(rooms.edits()).toEqual([]);
 
   expect(await rooms.download([])).toMatchObject({ status: 0 });
 
@@ -360,10 +321,6 @@ it("uploads nothing .agents/skills or .claude/skills hold in a Session's copy, a
   await absent(join(notes.repository, '.claude', 'skills', OWNED));
   expect(await readFile(join(notes.repository, '.agents', 'skills', 'served', 'SKILL.md'), 'utf8')).toBe('House holds this\n');
   expect(await recorded(notes)).toBeUndefined();
-  await absent(join(copy, '.agents', 'skills', OWNED));
-  await absent(join(copy, '.claude', 'skills', OWNED));
-  expect(await readFile(join(copy, '.claude', 'skills', 'mine', 'SKILL.md'), 'utf8')).toBe('my own\n');
-  expect(await readFile(join(copy, '.agents', 'skills', 'served', 'SKILL.md'), 'utf8')).toBe('changed here\n');
 });
 
 it("reads the Room's skills whole where House cuts their files across the pages of its answer, each cut value continued by the cut beside it", async () => {

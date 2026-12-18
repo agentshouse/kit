@@ -11,7 +11,6 @@ import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const LIST = 'rooms/notebook/settings/repositories.md';
 const CLAUDE: AgentOverrides = { harness: 'claude-agent-acp' };
-const NO_COPY = "the Agent's computer could not copy this chat's Room; try again";
 
 type Code = { kind: 'main' } | { kind: 'new_worktree'; branch?: string } | { kind: 'existing'; path: string; branch: string };
 
@@ -89,10 +88,6 @@ async function staged(routes: AgentOverrides[], hosting: Hosting = {}): Promise<
   return { hosted, rooms, notes, garden };
 }
 
-function copyOf(hosted: Hosted, name: string): string {
-  return join(hosted.workspace, 'copies', name, 'notebook');
-}
-
 async function opened(
   hosted: Hosted,
   index: number,
@@ -167,7 +162,7 @@ function worktrees(clone: string): string[] {
     .filter((line) => line.startsWith('worktree '));
 }
 
-it("gives a Run the clone's folder on whatever branch it has checked out, a new worktree beside the clone on its starter's branch or else its name, from the branch or commit the Room's list names for its entry at its first turn or else origin's default, or the existing worktree passed, starting its harness in its copy every time and giving each later session of the Run, resumed or opened again, the folder its first had", async () => {
+it("gives a Run the clone's folder on whatever branch it has checked out, a new worktree beside the clone on its starter's branch or else its name, from the branch or commit the Room's list names for its entry at its first turn or else origin's default, or the existing worktree passed, starting its harness in the Room's folder every time and giving each later session of the Run, resumed or opened again, the folder its first had", async () => {
   const { hosted, notes } = await staged([CLAUDE, CLAUDE, CLAUDE, CLAUDE, CLAUDE]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
@@ -186,8 +181,8 @@ it("gives a Run the clone's folder on whatever branch it has checked out, a new 
   await session(hosted, 5, notes, 'rev-1', app.url, { kind: 'existing', path: held, branch: 'held' });
 
   const folders = [clone, join(added, 'feat', 'two'), join(added, 'imp-3'), join(added, 'imp-4'), held];
-  for (const [index, name] of ['imp-1', 'imp-2', 'imp-3', 'imp-4', 'rev-1'].entries()) {
-    expect(await cwdOf(hosted, 'session/new', index)).toBe(copyOf(hosted, name));
+  for (const index of [0, 1, 2, 3, 4]) {
+    expect(await cwdOf(hosted, 'session/new', index)).toBe(notes.repository);
     expect(await codeOf(hosted, 'session/new', index)).toEqual([folders[index]]);
   }
   expect(git(clone, 'branch', '--show-current')).toBe('mine');
@@ -206,9 +201,9 @@ it("gives a Run the clone's folder on whatever branch it has checked out, a new 
   expect(await killed(hosted, 3)).toEqual({});
   expect(await opened(hosted, 3, notes, 'imp-3', { url: app.url, code: { kind: 'new_worktree' } })).toHaveProperty('harness_session_id');
 
-  expect(await cwdOf(hosted, 'session/resume', 0)).toBe(copyOf(hosted, 'imp-2'));
+  expect(await cwdOf(hosted, 'session/resume', 0)).toBe(notes.repository);
   expect(await codeOf(hosted, 'session/resume', 0)).toEqual([folders[1]]);
-  expect(await cwdOf(hosted, 'session/new', 5)).toBe(copyOf(hosted, 'imp-3'));
+  expect(await cwdOf(hosted, 'session/new', 5)).toBe(notes.repository);
   expect(await codeOf(hosted, 'session/new', 5)).toEqual([folders[2]]);
   expect(listReads(hosted)).toBe(3);
   expect(worktrees(clone)).toHaveLength(5);
@@ -320,7 +315,7 @@ it("reads the Room's settings/repositories.md past a long read's 100 KB cut, fol
   ]);
 });
 
-it("starts each harness in the Run's copy, told the code folder only as a path, and has it write there without asking: Claude Code by its settings' additional directories at the session's start and its resume, Codex in the full access Kit opens it in and Grok Build with its sandbox off and every tool approved, no adapter taking the folder as an added directory, which would load the repository's own skills; a Run with no repository gets no code folder", async () => {
+it("starts each harness in the Room's folder, told the code folder only as a path, and has it write there without asking: Claude Code by its settings' additional directories at the session's start and its resume, Codex in the full access Kit opens it in and Grok Build with its sandbox off and every tool approved, no adapter taking the folder as an added directory, which would load the repository's own skills; a Run with no repository gets no code folder", async () => {
   const { hosted, notes } = await staged([CLAUDE, { harness: 'codex-acp' }, { harness: 'grok-build' }, CLAUDE, { harness: 'codex-acp' }]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
@@ -335,8 +330,8 @@ it("starts each harness in the Run's copy, told the code folder only as a path, 
   await turn(hosted, 1, '@say again', { harness_session_id: claude });
   await turn(hosted, 2, '@say again', { harness_session_id: codex });
 
-  for (const [index, name] of ['imp-1', 'imp-2', 'imp-3', 'ask-4', 'ask-5'].entries()) {
-    expect(await cwdOf(hosted, 'session/new', index)).toBe(copyOf(hosted, name));
+  for (const index of [0, 1, 2, 3, 4]) {
+    expect(await cwdOf(hosted, 'session/new', index)).toBe(notes.repository);
     expect((await opening(hosted, 'session/new', index)).params).not.toHaveProperty('additionalDirectories');
   }
   for (const method of ['session/new', 'session/resume'] as const) {
@@ -349,7 +344,7 @@ it("starts each harness in the Run's copy, told the code folder only as a path, 
   expect(await codeOf(hosted, 'session/new', 3)).toBeUndefined();
 });
 
-it("removes no worktree and no branch where a Run's Session is deleted or its copy goes once the Run is idle and its process has ended, and refuses to move the workspace while its repositories folder holds anything", async () => {
+it("removes no worktree and no branch where a Run's Session is deleted or its process has ended, and refuses to move the workspace while its repositories folder holds anything", async () => {
   const { hosted, notes } = await staged([{}, {}]);
   const app = await origin();
   const clone = cloned(hosted, app.url);
@@ -361,9 +356,7 @@ it("removes no worktree and no branch where a Run's Session is deleted or its co
 
   expect(await killed(hosted, 1, true)).toEqual({});
   expect(await killed(hosted, 2)).toEqual({});
-  await until(() => (existsSync(copyOf(hosted, 'imp-2')) ? undefined : true));
 
-  expect(existsSync(copyOf(hosted, 'imp-1'))).toBe(false);
   for (const name of ['imp-1', 'imp-2']) {
     expect((await lstat(added(name))).isDirectory()).toBe(true);
     expect(git(clone, 'rev-parse', '--verify', `refs/heads/${name}`)).toBe(app.main);
@@ -377,26 +370,4 @@ it("removes no worktree and no branch where a Run's Session is deleted or its co
   });
   expect(existsSync(workspace)).toBe(false);
   expect(await readdir(repositories(hosted))).toEqual(['app', 'app.worktrees']);
-});
-
-it("keeps a Run's code folder through an opening whose copy, gone once the Run was idle and its process had ended, could not be made again, so the next opening works in the same worktree with no new read and no new branch", async () => {
-  const { hosted, rooms, notes } = await staged([CLAUDE]);
-  const app = await origin();
-  const clone = cloned(hosted, app.url);
-  listed(hosted, listing([{ url: app.url }]));
-  const repository = { url: app.url, code: { kind: 'new_worktree' } } as const;
-  await session(hosted, 1, notes, 'imp-1', app.url, { kind: 'new_worktree' });
-  await turn(hosted, 1, '@say first');
-  expect(await killed(hosted, 1)).toEqual({});
-  await until(() => (existsSync(copyOf(hosted, 'imp-1')) ? undefined : true));
-
-  rooms.omitted.add(notes.ref);
-  expect(await opened(hosted, 1, notes, 'imp-1', repository)).toEqual({ refused: NO_COPY });
-  rooms.omitted.delete(notes.ref);
-  expect(await opened(hosted, 1, notes, 'imp-1', repository)).toHaveProperty('harness_session_id');
-
-  expect(await cwdOf(hosted, 'session/new', 1)).toBe(copyOf(hosted, 'imp-1'));
-  expect(await codeOf(hosted, 'session/new', 1)).toEqual([join(`${clone}.worktrees`, 'imp-1')]);
-  expect(listReads(hosted)).toBe(1);
-  expect(worktrees(clone)).toHaveLength(2);
 });

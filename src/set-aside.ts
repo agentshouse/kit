@@ -32,11 +32,13 @@ async function timeFolder(handle: string): Promise<string> {
   }
 }
 
-export async function setAside(room: { ref: string | null; handle: string }, from: string, names: readonly string[]): Promise<string[]> {
+export async function setAside(room: { ref: string | null; handle: string }, from: string, names: readonly string[], answered = true): Promise<string[]> {
   if (names.length === 0) return [];
   const folder = await timeFolder(room.handle);
   const untold = join(kitHome(), UNTOLD, `${randomUUID()}.json`);
-  const told = (files: readonly string[]) => keptFile(untold, JSON.stringify({ room_ref: room.ref, handle: room.handle, folder, files: [...files] } satisfies SetAside));
+  const told = async (files: readonly string[]) => {
+    if (answered) await keptFile(untold, JSON.stringify({ room_ref: room.ref, handle: room.handle, folder, files: [...files] } satisfies SetAside));
+  };
   await told(names);
   const moved: string[] = [];
   for (const name of names) {

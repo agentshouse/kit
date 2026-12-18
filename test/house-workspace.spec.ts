@@ -59,7 +59,7 @@ async function copied(rooms: Rooms): Promise<{ notes: Room; design: Room }> {
   await writeFile(join(notes.repository, 'new.md'), 'new here\n');
   await writeFile(join(notes.repository, 'c.md'), CONFLICTED);
   const manifest = await manifestOf(notes);
-  manifest.files['c.md'] = { ...manifest.files['c.md']!, conflicted: true };
+  manifest.files['c.md'] = { ...manifest.files['c.md']!, conflicted: true } as (typeof manifest.files)[string];
   await writeFile(manifestPath(notes.home, notes.repository), `${JSON.stringify(manifest)}\n`);
   await writeFile(join(design.repository, 'draft.md'), 'draft\n');
   return { notes, design };
@@ -124,7 +124,7 @@ it("moves an earlier workspace in Kit home to ~/house at its first start, each c
   await until(async () => (await asides(hosted.workspace, 'notebook'))[0]);
   await until(async () => ((await readFile(join(notes.repository, 'c.md'), 'utf8').catch(() => null)) === 'c\n' ? true : undefined));
   expect((await asides(hosted.workspace, 'notebook')).map(({ files }) => files)).toEqual([{ 'a.md': 'a, changed here\n', 'c.md': CONFLICTED, 'new.md': 'new here\n' }]);
-  expect((await readdir(notes.repository)).sort()).toEqual(['a.md', 'c.md']);
+  expect((await readdir(notes.repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md', 'c.md']);
   expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('a\n');
   expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
 });
@@ -210,7 +210,7 @@ it("keeps where they are the folders an Agent's owner chose inside the earlier w
   await hosted.restart();
   expect(await house(hosted, chosenCopy, 'upload')).toMatchObject({
     status: 1,
-    stderr: `house: ${notes.root} is read-only here and Kit sends nothing from it; house write <path> <file> sends one document\n`,
+    stderr: `house: usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files\n`,
   });
 });
 

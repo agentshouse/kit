@@ -94,7 +94,7 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
   const downloaded = await house(hosted, '/', 'download');
 
   expect(downloaded).toEqual({ status: 0, stdout: 'Nothing new from House.\n', stderr: '' });
-  expect((await readdir(repository)).sort()).toEqual(['behind.md', 'capture', 'memo.md', 'photo.jpg', 'plan.md']);
+  expect((await readdir(repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md', 'behind.md', 'capture', 'memo.md', 'photo.jpg', 'plan.md']);
   expect(await readFile(join(repository, 'plan.md'), 'utf8')).toBe('one\ntwo\n');
   expect(await readFile(join(repository, 'memo.md'), 'utf8')).toBe('memo, from House\n');
   expect(await readFile(join(repository, 'behind.md'), 'utf8')).toBe('behind, second\n');
@@ -102,7 +102,7 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
   expect(more).toEqual([]);
   expect(Object.entries(aside!.files).filter(([path]) => !path.startsWith('.git/'))).toEqual([['plan.md', 'one\ntwo\nmine, not pushed\n']]);
   expect(await gitState(aside!.time)).toEqual(held);
-  expect(await manifestOf(room)).toEqual({
+  expect(await manifestOf(room)).toMatchObject({
     room_ref: room.ref,
     files: {
       'behind.md': { revision: behind, sha256: digest('behind, second\n'), bytes: 15 },

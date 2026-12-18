@@ -1,0 +1,239 @@
+import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { agentInstructions } from '@agentshouse/skills';
+import { expect, it, onTestFinished } from 'vitest';
+import { settle, until } from './double.ts';
+import { clocked, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
+import { cleared, temporaryDirectory } from './kit.ts';
+import { serveRooms, type Room, type Rooms } from './rooms.ts';
+
+const INSTRUCTIONS = 'Write dates as YYYY-MM-DD.\n';
+const OWN_RULES = 'Keep the work in its Room.\n';
+const HOUR = 60 * 60 * 1000;
+
+async function staged(agents: AgentOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
+  const hosted = await hostKit(agents, hosting);
+  const rooms = serveRooms(hosted);
+  const notes = rooms.room('notebook');
+  notes.put('plan.md', 'Plant beans\n');
+  rooms.answered = [notes];
+  expect((await rooms.download([notes])).status).toBe(0);
+  return { hosted, rooms, notes };
+}
+
+async function opened(hosted: Hosted, index: number, room: Room | null, run = false, name = `chat-${index}`): Promise<string> {
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room?.ref ?? null, name, ...(run ? { run: { name, repository: null } } : {}) });
+  const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
+  if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
+  return answer.harness_session_id;
+}
+
+function ended(hosted: Hosted): number {
+  return hosted.turns.filter((turn) => turn.path === '/kit/turns/end').length;
+}
+
+async function turn(hosted: Hosted, index: number, text: string, fields: Record<string, unknown> = {}): Promise<void> {
+  const before = ended(hosted);
+  hosted.call({ kind: 'message', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, text, first: false, ...fields });
+  await until(() => (ended(hosted) > before ? true : undefined));
+}
+
+async function logged(hosted: Hosted, method: string): Promise<Record<string, unknown>[]> {
+  return (await hosted.adapterLog()).filter((entry) => entry.method === method);
+}
+
+async function cwds(hosted: Hosted, method: 'session/new' | 'session/resume'): Promise<unknown[]> {
+  return (await logged(hosted, method)).map((entry) => (entry.params as { cwd: unknown }).cwd);
+}
+
+async function opening(hosted: Hosted, method: 'session/new' | 'session/resume', index: number): Promise<{ cwd: string; _meta: Record<string, unknown> }> {
+  const sessions = await until(async () => {
+    const written = await logged(hosted, method);
+    return written.length > index ? written : undefined;
+  });
+  return sessions[index]!.params as { cwd: string; _meta: Record<string, unknown> };
+}
+
+async function prompt(hosted: Hosted, index: number): Promise<string> {
+  const prompts = await until(async () => {
+    const written = await logged(hosted, 'session/prompt');
+    return written.length > index ? written : undefined;
+  });
+  return String(prompts[index]!.text);
+}
+
+async function killed(hosted: Hosted, index: number): Promise<unknown> {
+  hosted.call({ kind: 'kill', session_id: `agent-session-${index}`, agent_id: `agent-${index}` });
+  return hosted.result(lastCall());
+}
+
+async function placeOf(hosted: Hosted, index: number): Promise<unknown> {
+  return JSON.parse(await readFile(join(hosted.home, 'local-copies', 'places', `agent-session-${index}.json`), 'utf8')) as unknown;
+}
+
+it("starts two Sessions and a Run of one Room in the Room's folder, and resumes each there after Kit's restart", async () => {
+  const { hosted, notes } = await staged([{}, {}, {}]);
+  const sessions = [await opened(hosted, 1, notes), await opened(hosted, 2, notes), await opened(hosted, 3, notes, true)];
+  for (const index of [1, 2, 3]) await turn(hosted, index, '@say first');
+
+  expect(await cwds(hosted, 'session/new')).toEqual([notes.repository, notes.repository, notes.repository]);
+
+  await hosted.restart();
+  for (const [index, session] of sessions.entries()) await turn(hosted, index + 1, '@say again', { harness_session_id: session });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([notes.repository, notes.repository, notes.repository]);
+});
+
+it("writes a Room's AGENTS.md opening with House's lines above the Room's instructions, House's lines alone where the Room has none, and CLAUDE.md importing it", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const notes = rooms.room('notebook');
+  const plain = rooms.room('plain');
+  notes.instructions = INSTRUCTIONS;
+  rooms.answered = [notes, plain];
+  expect((await rooms.download([notes, plain])).status).toBe(0);
+  const lines = agentInstructions().join('\n');
+
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(`${lines}\n\n${INSTRUCTIONS}`);
+  expect(await readFile(join(plain.repository, 'AGENTS.md'), 'utf8')).toBe(`${lines}\n`);
+  for (const room of [notes, plain]) expect(await readFile(join(room.repository, 'CLAUDE.md'), 'utf8')).toBe('@AGENTS.md\n');
+});
+
+it("sends House no change of a Room's folder made past its refusal while a Session works there, an hour of Kit's clock later", async () => {
+  const clock = await clocked();
+  const { hosted, rooms, notes } = await staged([{}], clock.hosting);
+  await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  await chmod(notes.repository, 0o755);
+  await chmod(join(notes.repository, 'plan.md'), 0o644);
+  await writeFile(join(notes.repository, 'plan.md'), 'Plant peas past the mark\n');
+  await writeFile(join(notes.repository, 'added.md'), 'added past the mark\n');
+
+  await clock.shift(HOUR + 60_000);
+  await turn(hosted, 1, '@say later');
+  await settle();
+
+  expect(rooms.edits()).toEqual([]);
+  const sent = hosted.house.requests.map((request) => JSON.stringify(request.body ?? null)).join('\n');
+  expect(sent).not.toContain('past the mark');
+});
+
+it("renames a Room's folder with its new handle while a Session works there, with Kit's record and the Session's place, and resumes the Session in the renamed folder", async () => {
+  const { hosted, rooms, notes } = await staged([{}]);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  const renamed = join(hosted.workspace, 'rooms', 'renamed-notes');
+
+  notes.rehandle('renamed-notes');
+  expect((await rooms.download([notes])).status).toBe(0);
+
+  expect((await readdir(join(hosted.workspace, 'rooms'))).sort()).toEqual(['renamed-notes']);
+  expect(await readFile(join(renamed, 'plan.md'), 'utf8')).toBe('Plant beans\n');
+  const record = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'rooms', `${notes.ref}.json`), 'utf8')) as { repository: string };
+  expect(record.repository).toBe(renamed);
+  expect(await placeOf(hosted, 1)).toEqual({ session: renamed, room: notes.ref });
+  hosted.call({ kind: 'kill', session_id: 'agent-session-1', agent_id: 'agent-1' });
+  await hosted.result(lastCall());
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([renamed]);
+});
+
+it("opens every Claude Code session, a Run's and its owner's alike, with the name its open carries, names each Grok Build session it opens with that name once it opens, resumes either naming none, names none for a session a first message opens in place of one Claude Code does not hold, and names no Codex session", async () => {
+  const { hosted, notes } = await staged([{}, { harness: 'claude-agent-acp' }, { harness: 'claude-agent-acp' }, { harness: 'grok-build' }]);
+  await opened(hosted, 1, notes, true, 'rev-1');
+  const named = await opened(hosted, 2, notes, true, 'rev-2');
+  const unprompted = await opened(hosted, 3, notes, false, 'studio-3');
+  const scouted = await opened(hosted, 4, notes, false, 'scout-4');
+  await turn(hosted, 2, '@say first');
+  await turn(hosted, 4, '@say first');
+  expect(await killed(hosted, 2)).toEqual({});
+  expect(await killed(hosted, 4)).toEqual({});
+
+  await turn(hosted, 2, '@say again', { harness_session_id: named });
+  await turn(hosted, 4, '@say again', { harness_session_id: scouted });
+  expect(await killed(hosted, 3)).toEqual({});
+  await turn(hosted, 3, '@say started', { harness_session_id: unprompted, first: true });
+
+  const options = (open: { _meta: Record<string, unknown> }) => (open._meta.claudeCode as { options: Record<string, unknown> } | undefined)?.options;
+  expect((await opening(hosted, 'session/new', 0))._meta).toEqual({});
+  expect(options(await opening(hosted, 'session/new', 1))).toMatchObject({ extraArgs: { name: 'rev-2' } });
+  expect(options(await opening(hosted, 'session/new', 2))).toMatchObject({ extraArgs: { name: 'studio-3' } });
+  expect((await opening(hosted, 'session/new', 3))._meta).toEqual({});
+  expect(options(await opening(hosted, 'session/new', 4))).not.toHaveProperty('extraArgs');
+  expect(options(await opening(hosted, 'session/resume', 0))).not.toHaveProperty('extraArgs');
+  expect((await opening(hosted, 'session/resume', 1))._meta).toEqual({});
+  expect((await logged(hosted, '_x.ai/session/rename')).map((entry) => entry.params)).toEqual([{ sessionId: scouted, title: 'scout-4' }]);
+});
+
+it("opens a first prompt in a Room's folder with House's lines and nothing after them for a harness that reads the folder's file, and the rest of the folder's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
+  const routes = [{}, { harness: 'claude-agent-acp' }, { harness: 'grok-build' }];
+  const hosted = await hostKit(routes);
+  const rooms = serveRooms(hosted);
+  const notes = rooms.room('notebook');
+  notes.instructions = INSTRUCTIONS;
+  rooms.answered = [notes];
+  expect((await rooms.download([notes])).status).toBe(0);
+  hosted.tools.shell = () => shelled(OWN_RULES);
+  const lines = agentInstructions().join('\n');
+
+  for (const index of [1, 2, 3]) {
+    await opened(hosted, index, notes);
+    await turn(hosted, index, '@say hello', { first: true });
+  }
+
+  expect(await prompt(hosted, 0)).toBe(`${lines}\n@say hello`);
+  expect(await prompt(hosted, 1)).toBe(`${lines}\n@say hello`);
+  expect(await prompt(hosted, 2)).toBe(`${lines}\n\n${INSTRUCTIONS.trimEnd()}\n@say hello`);
+  expect(hosted.mcp.filter((received) => JSON.stringify((received.body as McpCall).params).includes('owner-rules.md'))).toEqual([]);
+});
+
+it("runs a Session in a Room held at the Open level in its folder holding the two files alone, and one with no Room or in a Room no longer reached in its launch directory with House's lines alone", async () => {
+  const hosted = await hostKit([{}, {}, {}]);
+  const rooms = serveRooms(hosted);
+  const garden = rooms.room('garden');
+  garden.put('beds.md', 'Two beds\n');
+  garden.instructions = INSTRUCTIONS;
+  const elsewhere = rooms.room('elsewhere');
+  rooms.open = [garden];
+  expect((await rooms.download([])).status).toBe(0);
+
+  await opened(hosted, 1, garden);
+  await opened(hosted, 2, null);
+  await opened(hosted, 3, elsewhere);
+  await turn(hosted, 2, '@say hello', { first: true });
+
+  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, hosted.workingDirectory, hosted.workingDirectory]);
+  expect((await readdir(garden.repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  expect(await prompt(hosted, 0)).toBe(`${agentInstructions().join('\n')}\n@say hello`);
+});
+
+it("refuses a Session's opening when House answers the selection it reads for the Room with a 5xx, as a chat whose Room could not be prepared, asking it once", async () => {
+  const { hosted, rooms, notes } = await staged([{}]);
+  const selections = () => hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
+  const asked = selections();
+  rooms.refusesSelections = [{ status: 500, body: { error: { code: 'internal', message: 'internal', retryable: false } } }];
+
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
+
+  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not prepare this chat's Room; try again" });
+  expect(selections() - asked).toBe(1);
+});
+
+it("resumes a Session in the Room's folder at the workspace's new root after a change of the workspace, its place moved with it", async () => {
+  const { hosted, notes } = await staged([{}]);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  const workspace = join(await temporaryDirectory(), 'workspace');
+  onTestFinished(() => cleared(workspace));
+
+  hosted.call({ input_id: 'settings-move', session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
+  expect(await hosted.kit.exited).toBe(1);
+  await hosted.restart();
+  await turn(hosted, 1, '@say moved', { harness_session_id: session });
+
+  const moved = join(workspace, 'rooms', 'notebook');
+  expect(await cwds(hosted, 'session/resume')).toEqual([moved]);
+  expect(await placeOf(hosted, 1)).toEqual({ session: moved, room: notes.ref });
+  expect(await readFile(join(moved, 'plan.md'), 'utf8')).toBe('Plant beans\n');
+});

@@ -13,7 +13,6 @@ import type { z } from 'zod';
 import { HouseRefusal, post, retrying } from './api.ts';
 import { placeAppGit } from './app-git.ts';
 import { writeCodexRule } from './harnesses.ts';
-import { placeHook } from './hook.ts';
 import { forgetDisconnected, readDisconnected, readEnrolment, writeEnrolment } from './home.ts';
 import { refusalOf } from './refusals.ts';
 import { startService } from './supervisor.ts';
@@ -104,7 +103,6 @@ export async function placeConnection(house: string): Promise<void> {
   await placeSkills();
   await writeCodexRule().catch((error: Error) => process.stderr.write(`kit: ${error.message}\n`));
   await placeAppGit(house).catch((error: Error) => process.stderr.write(`kit: ${error.message}\n`));
-  await placeHook();
 }
 
 export async function enrol(values: Chosen): Promise<string> {

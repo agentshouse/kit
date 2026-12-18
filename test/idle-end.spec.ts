@@ -1,12 +1,10 @@
-import { existsSync } from 'node:fs';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
-import { settle, until, type Received } from './double.ts';
+import { until, type Received } from './double.ts';
 import { clocked, hostKit, lastCall, outcome, type Hosted, type Hosting } from './environment.ts';
 import { alive, stop } from './kit.ts';
-import { serveRooms } from './rooms.ts';
 
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 
@@ -16,8 +14,6 @@ const HOUR = 60 * MINUTE;
 const WINDOW_SECONDS = 3_600;
 // Five minutes before its end a process is inside its window, and the wait left is one the test-only Kit reads its moved clock during.
 const INSIDE = 5 * MINUTE;
-// A save goes three seconds after the last change, so twenty seconds see it on a loaded runner.
-const SAVED_MS = 20_000;
 
 interface Staged {
   hosted: Hosted;
@@ -302,66 +298,4 @@ it('ends with the process every process still descending from it and leaves a se
   await until(() => [pid, mcp, language].every((ended) => !alive(ended)));
   await wakes();
   expect(alive(left)).toBe(true);
-});
-
-it("waits while a save of the process's copy is due or runs, ends it once that save ended, and waits for no refused file waiting for its next change", { timeout: 60_000 }, async () => {
-  const { hosted, shift } = await staged();
-  const rooms = serveRooms(hosted);
-  const notes = rooms.room('notebook');
-  notes.put('plan.md', 'Plant beans\n');
-  rooms.answered = [notes];
-  await rooms.download([notes]);
-  hosted.idleEnd(WINDOW_SECONDS);
-  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'Plan' });
-  await hosted.result(lastCall());
-  await said(hosted, '@sh mkdir -p capture && echo held > capture/x.md');
-  await until(() => hosted.kit.stderr().includes('rooms/notebook/capture/x.md: not saved: '), SAVED_MS);
-  const { pid, params } = (await sessions(hosted)).at(-1)!;
-  const release = Promise.withResolvers<void>();
-  const update = hosted.tools.update!;
-  hosted.tools.update = async (args, request) => {
-    await release.promise;
-    return update(args, request);
-  };
-  const saves = rooms.edits().length;
-
-  await writeFile(join(params.cwd, 'plan.md'), 'Plant beans\nagain\n');
-  await settle();
-  await shift(HOUR + MINUTE);
-  await wakes();
-  expect(alive(pid)).toBe(true);
-  await until(() => rooms.edits().length > saves, SAVED_MS);
-  await wakes();
-  expect(alive(pid)).toBe(true);
-
-  release.resolve();
-
-  await until(() => !alive(pid));
-  expect(notes.files.get('plan.md')!.content).toBe('Plant beans\nagain\n');
-  expect(notes.files.has('capture/x.md')).toBe(false);
-});
-
-it("removes a Run's copy once the idle end ends its idle process, and the Run's next message resumes its session in the copy made again", { timeout: 60_000 }, async () => {
-  const { hosted, shift } = await staged();
-  const rooms = serveRooms(hosted);
-  const notes = rooms.room('notebook');
-  notes.put('plan.md', 'Plant beans\n');
-  rooms.answered = [notes];
-  await rooms.download([notes]);
-  hosted.idleEnd(WINDOW_SECONDS);
-  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'imp-1', run: { name: 'imp-1', repository: null } });
-  await hosted.result(lastCall());
-  await said(hosted, '@sh echo mine >> plan.md');
-  await until(() => notes.files.get('plan.md')!.content === 'Plant beans\nmine\n', SAVED_MS);
-  const { pid, params, sessionId } = (await sessions(hosted)).at(-1)!;
-  await wakes();
-  expect(existsSync(params.cwd)).toBe(true);
-
-  await shift(HOUR + MINUTE);
-
-  await until(() => !alive(pid));
-  await until(() => !existsSync(params.cwd));
-  await said(hosted, '@say again');
-  expect((await sessions(hosted)).at(-1)).toMatchObject({ method: 'session/resume', params: { cwd: params.cwd, sessionId } });
-  expect(await readFile(join(params.cwd, 'plan.md'), 'utf8')).toBe('Plant beans\nmine\n');
 });

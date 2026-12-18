@@ -38,7 +38,7 @@ import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } 
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
 import type { Calls } from './calls.ts';
-import { copyInstructions, houseInstructions, shellDocument } from './instructions.ts';
+import { folderInstructions, houseInstructions, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { unreached } from './hold.ts';
@@ -55,7 +55,6 @@ export interface Kit {
   calls: Calls;
   waits: RunWaits;
   send(oneWayCall: KitOneWayCall): boolean;
-  connected(): boolean;
   changed(): void;
 }
 
@@ -142,7 +141,7 @@ const ENDED: Readonly<Record<string, string>> = {
 
 const NO_START = "the Agent's AI did not start";
 
-const NO_COPY = "the Agent's computer could not copy this chat's Room; try again";
+const NO_FOLDER = "the Agent's computer could not prepare this chat's Room; try again";
 
 const NO_SESSION = "the Agent's AI did not open a session";
 
@@ -186,7 +185,7 @@ async function step<T>(reason: string | ((error: unknown) => string), work: Prom
 }
 
 function unplaced(error: unknown): string {
-  return error instanceof PlaceRefused ? error.message : NO_COPY;
+  return error instanceof PlaceRefused ? error.message : NO_FOLDER;
 }
 
 function unopened(route: LaunchRoute, reason: string): (error: unknown) => string {
@@ -479,7 +478,7 @@ export class AgentSessions {
   }
 
   stoppable(): boolean {
-    return this.reporting === 0 && !this.saveHolds() && [...this.agentSessions.values()].every(({ activity }) => stoppable(activity));
+    return this.reporting === 0 && [...this.agentSessions.values()].every(({ activity }) => stoppable(activity));
   }
 
   idle(): boolean {
@@ -487,31 +486,7 @@ export class AgentSessions {
   }
 
   turnRuns(): boolean {
-    return this.saveHolds() || [...this.agentSessions.values()].some(({ activity }) => activity.turn !== 'ended');
-  }
-
-  holdsProcess(id: string): boolean {
-    const agentSession = this.agentSessions.get(id);
-    return agentSession !== undefined && (agentSession.running !== null || agentSession.launch !== null);
-  }
-
-  runsIn(directory: string): boolean {
-    return [...this.agentSessions.values()].some(
-      (agentSession) => (agentSession.running !== null || agentSession.launch !== null) && agentSession.place?.directory === directory,
-    );
-  }
-
-  private saveHolds(): boolean {
-    return [...this.agentSessions.values()].some(
-      (agentSession) => (agentSession.running !== null || agentSession.launch !== null) && this.saving(agentSession),
-    );
-  }
-
-  private saving(agentSession: AgentSession): boolean {
-    return (
-      (agentSession.place !== null && this.kit.copies.saving(agentSession.place.directory)) ||
-      this.kit.copies.sessionSaving(agentSession.id)
-    );
+    return [...this.agentSessions.values()].some(({ activity }) => activity.turn !== 'ended');
   }
 
   idleEnd(seconds: number): void {
@@ -552,8 +527,7 @@ export class AgentSessions {
       agentSession.running !== null &&
       agentSession.sending === null &&
       agentSession.waiting.length === 0 &&
-      idle(agentSession.activity) &&
-      !this.saving(agentSession)
+      idle(agentSession.activity)
     );
   }
 
@@ -822,7 +796,7 @@ export class AgentSessions {
       const place = agentSession.place!;
       if (call.first === true) {
         const reads = HARNESSES[waiting.route.harness]!.reads !== null;
-        prompt.push({ type: 'text', text: place.copy ? await copyInstructions(place.directory, reads) : houseInstructions() });
+        prompt.push({ type: 'text', text: place.room ? await folderInstructions(place.directory, reads) : houseInstructions() });
       }
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
@@ -1003,13 +977,13 @@ export class AgentSessions {
     const harness = await unlessAborted(this.kit.agents.harness(route.harness), agentSession.killed.signal);
     const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
     if (!signedIn.signed_in) throw new NotStarted(notSignedIn(route));
-    const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, agentSession.id, () => this.kit.connected()));
+    const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, agentSession.id));
     let place: Place;
     try {
       if (agentSession.kills > 0) throw new Error(KILLED);
       place = await step(
         unplaced,
-        this.kit.copies.placed(agentSession.id, opening, bridge.caller, route.working_directory, (path) => shellDocument(bridge, path)),
+        this.kit.copies.placed(agentSession.id, opening, route.working_directory, (path) => shellDocument(bridge, path)),
       );
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
@@ -1115,18 +1089,12 @@ export class AgentSessions {
   }
 
   private exited(agentSession: AgentSession, running: Running, cause: string): void {
-    const quiet = idle(agentSession.activity);
     this.detach(agentSession, running);
     if (agentSession.turn !== null) {
       this.end(agentSession, agentSession.turn, exitedWith(running, cause));
     }
     this.next(agentSession);
     this.changed(agentSession);
-    if (quiet) this.idleRun(agentSession);
-  }
-
-  private idleRun(agentSession: AgentSession): void {
-    if (agentSession.place?.copy === true) this.kit.copies.idleRun(agentSession.id, (id) => this.holdsProcess(id)).catch(logged);
   }
 
   private detach(agentSession: AgentSession, running: Running, told = true): void {
@@ -1159,7 +1127,6 @@ export class AgentSessions {
     if (idle(agentSession.activity) !== was) {
       agentSession.idleSince = Date.now();
       this.timeIdleEnd(agentSession);
-      if (!was) this.idleRun(agentSession);
     }
     const activity = JSON.stringify(agentSession.activity);
     if (!again && activity === agentSession.reported) return;
@@ -1269,7 +1236,6 @@ export class AgentSessions {
       ...(failed === null ? {} : { failed: failed.failure }),
     }));
     void this.deliver(agentSession, 'turns/end', body).catch(logged);
-    if (agentSession.place?.copy === true) this.kit.copies.turnEnded(agentSession.place.directory).catch(logged);
     this.next(agentSession);
     this.changed(agentSession);
   }

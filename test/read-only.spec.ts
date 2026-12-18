@@ -260,15 +260,15 @@ it('compares the whole folder at the start of a Session in the Room, moving a fo
   expect((await asides(hosted.workspace, 'garden')).map(({ files }) => files)).toEqual([{ 'clone/.git/HEAD': 'ref: refs/heads/main\n', 'clone/code.ts': 'export {};\n', 'notes/week.md': 'mine\n' }]);
 });
 
-it("sends nothing from a Room's folder, at house upload either", async () => {
+it("sends nothing from a Room's folder, and refuses house upload with no JSON object there with its usage", async () => {
   const { hosted, rooms, garden } = await staged();
   await forced(garden.repository, 'plan.md', 'mine\n');
 
   expect(await house(hosted, garden.repository, 'upload')).toMatchObject({
     status: 1,
-    stderr: 'house: rooms/garden is read-only here and Kit sends nothing from it; house write <path> <file> sends one document\n',
+    stderr: `house: usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files\n`,
   });
-  // Four seconds outlast the three a save of a Session's copy waits after the last change, so one this write started would have come.
+  // Four seconds outlast the three an earlier release's save waited after the last change, so a save this write started would have come.
   await new Promise((resolve) => setTimeout(resolve, 4_000));
   expect(rooms.edits()).toEqual([]);
   expect(sentTo(hosted, 'mine')).toEqual([]);

@@ -10,15 +10,12 @@ export const MANIFEST = '.house';
 
 const GIT = '.git';
 
-const MARKER = /^(?:<{7}|>{7})(?: .*)?$/m;
-
 export interface Entry {
   revision: string;
   sha256: string;
   bytes: number;
   read_only?: true;
   skipped?: true;
-  conflicted?: true;
 }
 
 export interface Manifest {
@@ -233,13 +230,4 @@ export async function scannedAt(repository: string, names: Iterable<string>): Pr
 
 export function leftIn(repository: string): Promise<string[]> {
   return walked(repository, async () => undefined);
-}
-
-export function holdsMarker(text: string): boolean {
-  return MARKER.test(text);
-}
-
-export async function marked(repository: string, name: string): Promise<boolean> {
-  const text = await readFile(join(repository, name), 'utf8').catch(() => null);
-  return text !== null && holdsMarker(text);
 }

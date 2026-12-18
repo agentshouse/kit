@@ -1,16 +1,22 @@
 import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { agentInstructions } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
 import { accountOf, temporaryHome, unmarked } from './kit.ts';
 import { asides } from './refused-writes.ts';
-import { house, manifestOf, manifestPath, roomRootReads, serveRooms, type Room } from './rooms.ts';
+import { manifestOf, manifestPath, roomRootReads, serveRooms, type Room } from './rooms.ts';
 
 const FIRST = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\n';
 const SECOND = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\nPut new tasks on the map.\n';
 const IMPORTED = '@AGENTS.md\n';
 const LONG = 'Write dates as YYYY-MM-DD.\n'.repeat(1500);
+const HOUSE = `${agentInstructions().join('\n')}\n`;
+
+function agents(text: string): string {
+  return text === '' ? HOUSE : `${HOUSE}\n${text}`;
+}
 
 function folderOf(hosted: Hosted, handle: string): string {
   return join(hosted.workspace, 'rooms', handle);
@@ -42,7 +48,7 @@ it("writes a copied Room's AGENTS.md and CLAUDE.md read-only, deletes both with 
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: `${notes.root}: copied to ${notes.repository}\n` });
 
   expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(FIRST);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(await readFile(join(notes.repository, 'CLAUDE.md'), 'utf8')).toBe(IMPORTED);
   expect(await readOnly(join(notes.repository, 'AGENTS.md'))).toBe(true);
   expect(await readOnly(join(notes.repository, 'CLAUDE.md'))).toBe(true);
@@ -75,13 +81,13 @@ it("writes each link of a Room's instructions, which House shows as a Room path,
   expect((await rooms.download([garden])).status).toBe(0);
 
   expect(await readFile(join(garden.repository, 'AGENTS.md'), 'utf8')).toBe(
-    [
+    agents([
       'Plan in [the plan](plans/q4.md#dates), [the Room](.) and [my rules](../private/rooms/garden/AGENTS.md).',
       'See [the photo](photos/a.jpg?key=k_1), [the map][map], [the site](https://agents.house/rooms/garden/plan.md) and [by reference](rooms/r_8k2m/plan.md).',
       '',
       '[map]: <../open-questions/map.md>',
       '',
-    ].join('\n'),
+    ].join('\n')),
   );
   expect(await readFile(join(garden.repository, 'CLAUDE.md'), 'utf8')).toBe(IMPORTED);
 });
@@ -100,13 +106,9 @@ it("makes the folder of a Room held at the Open level holding the two files alon
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: `${notes.root}: copied to ${notes.repository}\n` });
 
   expect(await held(folderOf(hosted, 'garden'))).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(FIRST);
+  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(await readOnly(join(folderOf(hosted, 'garden'), 'AGENTS.md'))).toBe(true);
   expect(chunked(hosted, garden)).toEqual([]);
-  expect(await house(hosted, folderOf(hosted, 'garden'), 'upload')).toMatchObject({
-    status: 1,
-    stderr: `house: ${folderOf(hosted, 'garden')} is not in a House Local copy; run house upload inside one\n`,
-  });
 
   garden.rehandle('garden-club');
   rooms.open = [garden, notes];
@@ -115,7 +117,7 @@ it("makes the folder of a Room held at the Open level holding the two files alon
   await absent(folderOf(hosted, 'garden'));
   expect(await held(folderOf(hosted, 'garden-club'))).toEqual(['AGENTS.md', 'CLAUDE.md']);
   expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(SECOND);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
   expect(chunked(hosted, garden)).toEqual([]);
 
   rooms.open = [notes];
@@ -128,7 +130,7 @@ it("makes the folder of a Room held at the Open level holding the two files alon
   expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   expect(await held(folderOf(hosted, 'garden-club'))).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(await readFile(join(folderOf(hosted, 'garden-club'), 'AGENTS.md'), 'utf8')).toBe(FIRST);
+  expect(await readFile(join(folderOf(hosted, 'garden-club'), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['garden-club', 'notebook']);
 });
 
@@ -154,7 +156,7 @@ it("copies a Room raised from the Open to the Keep level into its folder beside 
   expect(await readFile(join(chosen, 'plan.md'), 'utf8')).toBe('Plant beans\n');
   expect((await asides(hosted.workspace, 'garden')).map(({ files }) => files)).toEqual([{ 'plan.md': 'my plan\n' }]);
   expect(await readFile(join(chosen, '.claude', 'settings.local.json'), 'utf8')).toBe('{}\n');
-  expect(await readFile(join(chosen, 'AGENTS.md'), 'utf8')).toBe(FIRST);
+  expect(await readFile(join(chosen, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(await manifestOf(garden)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.'))).toEqual(['garden']);
 });
@@ -199,15 +201,15 @@ it('changes AGENTS.md at the next connection after an approval or a new version,
 
   await hosted.restart();
   await until(() => hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length > selections || undefined);
-  await until(async () => ((await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')) === SECOND ? true : undefined));
-  await until(async () => ((await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')) === SECOND ? true : undefined));
+  await until(async () => ((await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')) === agents(SECOND) ? true : undefined));
+  await until(async () => ((await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')) === agents(SECOND) ? true : undefined));
 
   expect(roomRootReads(hosted).slice(reads).sort()).toEqual([garden.root, notes.root]);
 
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(SECOND);
-  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(SECOND);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
+  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
 });
 
 it("writes AGENTS.md whole from a Room's instructions House cuts in two parts, reading on through next_cursor to the last part", async () => {
@@ -219,7 +221,7 @@ it("writes AGENTS.md whole from a Room's instructions House cuts in two parts, r
 
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: `${notes.root}: copied to ${notes.repository}\n` });
 
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(LONG);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(LONG));
   expect(roomRootReads(hosted)).toEqual([notes.root, notes.root]);
   const reads = hosted.mcp.map((received) => (received.body as McpCall).params).filter((params) => params.name === 'info');
   expect(reads.map((params) => params.arguments)).toEqual([
@@ -228,7 +230,7 @@ it("writes AGENTS.md whole from a Room's instructions House cuts in two parts, r
   ]);
 });
 
-it("deletes the two files once House answers a Room's instructions empty, and keeps the last text where it cannot read them, saying so", async () => {
+it("writes House's lines alone into AGENTS.md once House answers a Room's instructions empty, and keeps the last text where it cannot read them, saying so", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
@@ -248,16 +250,17 @@ it("deletes the two files once House answers a Room's instructions empty, and ke
     status: 0,
     stdout: `${garden.root}, ${notes.root}: AGENTS.md kept as it was: House no longer accepts this computer; run house login\n`,
   });
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(FIRST);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
 
   hosted.tools.info = info;
   notes.instructions = '';
   garden.instructions = '';
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
-  expect(await held(notes.repository)).toEqual(['a.md']);
-  expect(await manifestOf(notes)).not.toHaveProperty('kit');
-  expect(await held(folderOf(hosted, 'garden'))).toEqual([]);
+  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(HOUSE);
+  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(HOUSE);
+  expect(await manifestOf(notes)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
 });
 
 it("reads a Room's instructions again once House answers that read busy, so the download rewrites every Room's AGENTS.md and keeps none as it was", async () => {
@@ -290,8 +293,8 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   expect(refused.sort()).toEqual([garden.root, notes.root]);
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(SECOND);
-  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(SECOND);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
+  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
 });
 
 it("reads at most four Rooms' instructions at once in a download, as many as House runs at a time for one User", async () => {
@@ -317,6 +320,6 @@ it("reads at most four Rooms' instructions at once in a download, as many as Hou
   expect(await rooms.download([])).toMatchObject({ status: 0 });
 
   expect(roomRootReads(hosted).sort()).toEqual(open.map((room) => room.root).sort());
-  for (const room of open) expect(await readFile(join(folderOf(hosted, room.handle), 'AGENTS.md'), 'utf8')).toBe(FIRST);
+  for (const room of open) expect(await readFile(join(folderOf(hosted, room.handle), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(most).toBe(4);
 });

@@ -80,12 +80,12 @@ const USAGE =
 const WRITE_USAGE = 'usage: house write <path> <file>, <path> a Room path, rooms/<handle>/<path>, and <file> a local file of UTF-8 text';
 const WRITE =
   'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
-const UPLOAD_USAGE = `usage: house upload, house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
+const UPLOAD_USAGE = `usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const UPLOAD =
-  "upload: in a Session's copy of a Room, sends at once every file changed, added or deleted there since it last matched House, each .md file as document text and every other file as an attachment, as Kit's next save would; with JSON, sends one local file to the Room path it names, or with no file prints the link where your User picks the files for that folder";
+  'upload: sends one local file to the Room path it names, or with no "file" prints the link where your User picks the files for that folder';
 const DOWNLOAD_FORM = `house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}'`;
 const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or ${DOWNLOAD_FORM}, with "path" "rooms/<handle>/<reference>" for a revision`;
-const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once, or, run in a Session's copy, into that copy alone, leaving each file changed in a Session's copy for the next save to merge; a copy holds the Room's documents and only the attachments asked for there, a Session's copy linking each one already on this computer, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision, linked where this computer holds it; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
+const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
 const AGENT_RUN =
   'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
 const MAX_SIZE = `--max-size takes a number of megabytes; ${DOWNLOAD_USAGE}`;
@@ -187,7 +187,7 @@ async function download(args: string[]): Promise<string> {
   if (argument === undefined) {
     if (valued !== -1 && !MEGABYTES.test(size ?? '')) throw new Error(MAX_SIZE);
     const maxSize = size === undefined ? DEFAULT_MAX_SIZE : Number(size);
-    return copyVerb('/copy/download', { attachments: flags.has('--with-attachments'), max_size: maxSize, cwd: process.cwd() });
+    return copyVerb('/copy/download', { attachments: flags.has('--with-attachments'), max_size: maxSize });
   }
   if (valued !== -1 || flags.has('--with-attachments')) throw unexpected(valued !== -1 ? '--max-size' : '--with-attachments', DOWNLOAD_USAGE);
   const { file, ...selected } = await argumentsOf(argument, async () => DOWNLOAD_FORM);
@@ -267,8 +267,8 @@ async function copyVerb(path: string, body: Record<string, unknown>): Promise<st
 async function uploadVerb(args: string[]): Promise<string> {
   const { flags, positionals: [argument] } = accepted(args, ['--help'], 1, UPLOAD_USAGE);
   if (flags.has('--help')) return `${UPLOAD_USAGE}\n${UPLOAD}`;
-  if (argument !== undefined) return upload(await argumentsOf(argument, () => exampleOf('upload')));
-  return copyVerb('/copy/upload', { cwd: process.cwd() });
+  if (argument === undefined) throw new Error(UPLOAD_USAGE);
+  return upload(await argumentsOf(argument, () => exampleOf('upload')));
 }
 
 async function draftText(file: string): Promise<string> {
