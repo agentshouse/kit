@@ -21,7 +21,7 @@ import type {
   KitQuestion,
   SecretCeremonyStep,
 } from '@agentshouse/kit-wire';
-import type { Operation, SessionState, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
+import type { Operation, SessionState, Subagents as SubagentsContent, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -33,7 +33,7 @@ import { openBridge, type Bridge } from './bridge.ts';
 import { HARNESSES } from './harnesses.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
-import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type Message, type Reader, type Spent, type Stop } from './events.ts';
+import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
@@ -46,6 +46,7 @@ import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { RunWaits } from './run-waits.ts';
 import { holdSecretInput } from './secret-input.ts';
+import { Subagents } from './subagents.ts';
 import { workFor, type Work } from './work.ts';
 
 export interface Kit {
@@ -329,6 +330,8 @@ function steers(adapter: Adapter): boolean {
 class Turn {
   readonly id = randomUUID();
   readonly content: Content;
+  readonly subagents: Subagents;
+  subagentsQueued = false;
   questions = 0;
   secrets = 0;
   prompted = false;
@@ -344,8 +347,9 @@ class Turn {
   readonly uploads: Promise<unknown>[] = [];
   reported: Promise<unknown> = Promise.resolve();
 
-  constructor(emit: (operation: Operation) => void) {
+  constructor(emit: (operation: Operation) => void, settled: () => void) {
     this.content = new Content(emit);
+    this.subagents = new Subagents(emit, settled);
   }
 }
 
@@ -396,7 +400,7 @@ class AgentSession {
   tokens: Spent[] = [];
   readonly waiting: Waiting[] = [];
   sending: Promise<void> | null = null;
-  readonly subagents = new Set<string>();
+  readonly subagents = new Map<string, Subagents>();
   opening: Bridge | null = null;
   steering: Steering | null = null;
   launch: Launch | null = null;
@@ -1103,6 +1107,7 @@ export class AgentSessions {
     this.timeIdleEnd(agentSession);
     agentSession.commands = null;
     agentSession.options = null;
+    for (const subagents of new Set(agentSession.subagents.values())) subagents.cut();
     agentSession.subagents.clear();
     this.stated(agentSession, { running: [] });
     for (const [id, question] of this.questions) {
@@ -1194,11 +1199,14 @@ export class AgentSessions {
   }
 
   private replay(agentSession: AgentSession, turn: Turn): void {
-    for (const operation of turn.content.operations()) this.write(agentSession, turn, operation);
+    for (const operation of [...turn.content.operations(), ...turn.subagents.operations()]) this.write(agentSession, turn, operation);
   }
 
   private begin(agentSession: AgentSession, prompted?: string | null): Turn {
-    const turn: Turn = new Turn((operation) => this.write(agentSession, turn, operation));
+    const turn: Turn = new Turn(
+      (operation) => this.write(agentSession, turn, operation),
+      () => this.sendSubagents(agentSession, turn),
+    );
     agentSession.turns.add(turn);
     const steering = agentSession.steering;
     agentSession.steering = null;
@@ -1227,17 +1235,28 @@ export class AgentSessions {
     agentSession.restedAt = Date.now();
     agentSession.turns.delete(turn);
     if (agentSession.turn === turn) agentSession.turn = null;
+    const subagents = turn.subagents.whole();
     const tokens = agentSession.tokens;
     agentSession.tokens = [];
     if (tokens.length > 0) this.stated(agentSession, { tokens: addedTokens(agentSession.state.tokens, tokens) });
     const body = Promise.allSettled(turn.uploads).then(() => ({
       ...turnOf(agentSession, turn),
-      content: { parts: turn.content.parts, tokens, state: agentSession.state } satisfies TurnContent,
+      content: { parts: turn.content.parts, tokens, state: agentSession.state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
       ...(failed === null ? {} : { failed: failed.failure }),
     }));
     void this.deliver(agentSession, 'turns/end', body).catch(logged);
     this.next(agentSession);
     this.changed(agentSession);
+  }
+
+  private sendSubagents(agentSession: AgentSession, turn: Turn): void {
+    if (!turn.ended || turn.subagentsQueued || this.stopping) return;
+    turn.subagentsQueued = true;
+    const body = agentSession.reports.then(() => {
+      turn.subagentsQueued = false;
+      return { ...turnOf(agentSession, turn), content: { subagents: turn.subagents.taken() } satisfies SubagentsContent };
+    });
+    void this.deliver(agentSession, 'turns/end', body).catch(logged);
   }
 
   private prompt(agentSession: AgentSession, prompt: ContentBlock[], messageId: string | null, taken: () => void): Turn {
@@ -1322,7 +1341,7 @@ export class AgentSessions {
       this.errored(agentSession, turn, failedWith(turn.failure), null);
       return;
     }
-    const held = stop !== null && !turn.steered && [...agentSession.subagents].some((key) => turn.content.holds(key));
+    const held = stop !== null && !turn.steered && turn.subagents.runs();
     if (!turn.prompted || held) {
       this.took(turn);
       this.end(agentSession, turn, stop === 'refusal' ? { failure: 'refused', cause: REFUSED } : null);
@@ -1436,6 +1455,10 @@ export class AgentSessions {
         return;
       case 'call':
         this.called(agentSession, event);
+        this.subagent(agentSession, event);
+        return;
+      case 'said':
+        this.subagentSaid(agentSession, event);
         return;
       case 'failure':
         if (agentSession.turn !== null) agentSession.turn.failure = event.failure;
@@ -1471,8 +1494,6 @@ export class AgentSessions {
 
   // A sub-agent's calls count only in the turn that holds the call that started it, and a call's later changes only in the turn that counted it.
   private called(agentSession: AgentSession, event: CallEvent): void {
-    if (event.running === true) agentSession.subagents.add(event.key);
-    if (event.running === false) agentSession.subagents.delete(event.key);
     const turn = agentSession.turn;
     if (!event.first) {
       if (turn?.content.holds(event.key)) turn.content.call(event.key, event.parent, event.call);
@@ -1483,6 +1504,20 @@ export class AgentSessions {
       return;
     }
     this.started(agentSession).content.call(event.key, null, event.call);
+  }
+
+  private subagent(agentSession: AgentSession, { key, parent, first, state }: CallEvent): void {
+    const starting = parent === null ? agentSession.turn?.subagents : agentSession.subagents.get(parent);
+    if (first && parent !== null) starting?.worked(parent);
+    if (state === null) return;
+    if (starting !== undefined && !agentSession.subagents.has(key)) agentSession.subagents.set(key, starting);
+    agentSession.subagents.get(key)?.stands(key, parent, state);
+  }
+
+  private subagentSaid(agentSession: AgentSession, { key, id, text, whole }: SaidEvent): void {
+    const subagents = agentSession.subagents.get(key);
+    subagents?.said(key, id, text);
+    if (whole) subagents?.worked(key);
   }
 
   private async image(agentSession: AgentSession, turn: Turn, data: string, mediaType: string): Promise<void> {

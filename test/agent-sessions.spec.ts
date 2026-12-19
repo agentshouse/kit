@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesiredAgentRoute, KitCall } from '@agentshouse/kit-wire';
-import { isState, isTurn, type Operation, type Part, type SessionState, type Turn } from '@agentshouse/session-content';
+import { isState, isTurn, withSubagents, type Operation, type Part, type SessionState, type Subagents, type Turn } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
@@ -1497,7 +1497,7 @@ it.each([
     ],
   ],
 ] as [string, string[], [string[], string[]], string[]][])(
-  "counts a background %s sub-agent only in the turn that started it while what it does reaches a message's turn and a compaction's, and shows it in the session's state until its end, which no turn counts",
+  "counts a background %s sub-agent only in the turn that started it while what it does reaches a message's turn and a compaction's, sends what it says and its end under its key with that first turn, and shows it in the session's state until its end, which no turn counts",
   async (kind, start, [message, compaction], end) => {
     const hosted = await opened(kind);
     const turns = [start, [...message, '@say next'], ['/compact', ...compaction, '@say compacted'], [...end, '@say done']];
@@ -1517,6 +1517,13 @@ it.each([
     expect(hosted.images).toEqual([]);
     expect(ended[3]!.parts).toEqual([textPart('done')]);
     expect(ended[3]!.state.running).toEqual([]);
+    const held = () => hosted.subagents.map((sent) => (sent.body as { content: Subagents }).content.subagents).reduce(withSubagents, []).find(({ parent }) => parent === null);
+    await until(() => held()?.state === 'ended');
+    const { key } = held()!;
+    expect(ended[0]!.subagents).toEqual([{ key, parent: null, started: expect.any(String), state: 'running', parts: [] }]);
+    for (const later of ended.slice(1)) expect(later).not.toHaveProperty('subagents');
+    expect(held()).toEqual({ key, parent: null, started: expect.any(String), state: 'ended', ended: expect.any(String), parts: [textPart('slept')] });
+    expect(new Set(hosted.subagents.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(endedTurns(hosted)[0]!, 'turn')]));
   },
 );
 

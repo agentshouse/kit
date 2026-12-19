@@ -1,5 +1,5 @@
 import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitSkills } from '@agentshouse/kit-wire';
-import type { PartOf } from '@agentshouse/session-content';
+import { isSubagents, isTurn, type PartOf } from '@agentshouse/session-content';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -115,6 +115,8 @@ export interface Hosted {
   workingDirectory: string;
   results: Received[];
   turns: Received[];
+  subagents: Received[];
+  subagentsKept: () => Answer | Promise<Answer>;
   processEnds: Received[];
   processEnded: () => Answer | Promise<Answer>;
   starts: Record<string, unknown>[];
@@ -198,6 +200,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
   await hosting.prepare?.(home);
   const results: Received[] = [];
   const turns: Received[] = [];
+  const subagents: Received[] = [];
   const interactions: Received[] = [];
   const images: Received[] = [];
   const finishes: Received[] = [];
@@ -241,8 +244,13 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     return { body: hosted.starts.shift() ?? {} };
   });
   house.route('POST', '/kit/turns/end', (request) => {
+    const { content } = request.body as { content: unknown };
+    if (isSubagents(content)) {
+      subagents.push(request);
+      return hosted.subagentsKept();
+    }
     turns.push(request);
-    return { body: {} };
+    return isTurn(content) ? { body: {} } : { status: 400, body: { error: { code: 'invalid_request', message: 'the content is no Session content', retryable: false } } };
   });
   house.route('POST', '/kit/processes/end', (request) => {
     processEnds.push(request);
@@ -298,6 +306,8 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     workingDirectory,
     results,
     turns,
+    subagents,
+    subagentsKept: () => ({ body: {} }),
     processEnds,
     processEnded: () => ({ body: {} }),
     interactions,

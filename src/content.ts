@@ -1,4 +1,5 @@
-import { applied, type Operation, type Part, type PartOf } from '@agentshouse/session-content';
+import { applied, type Part, type PartOf, type PartOperation } from '@agentshouse/session-content';
+import { Writer } from './writer.ts';
 
 export type Kind = 'command' | 'edit' | 'other';
 
@@ -24,11 +25,6 @@ interface Counted {
   failed: boolean;
 }
 
-interface Writing {
-  id: string | null;
-  index: number;
-}
-
 type Counts = { -readonly [Key in keyof PartOf<'counts'>]: PartOf<'counts'>[Key] };
 
 function filesOf(files: readonly FileLines[]): Map<string, Lines> {
@@ -46,13 +42,13 @@ function none(): Counts {
 
 export class Content {
   parts: readonly Part[] = [];
-  private readonly emit: (operation: Operation) => void;
+  private readonly emit: (operation: PartOperation) => void;
   private readonly calls = new Map<string, Counted>();
   private readonly carries = new Map<number, number>();
-  private writing: Writing | null = null;
+  private readonly writer = new Writer((operation) => this.apply(operation));
   private stretch: number | null = null;
 
-  constructor(emit: (operation: Operation) => void) {
+  constructor(emit: (operation: PartOperation) => void) {
     this.emit = emit;
   }
 
@@ -62,16 +58,12 @@ export class Content {
 
   write(id: string | null, text: string): void {
     if (text === '') return;
-    if (this.writing !== null && this.writing.id === id) {
-      this.apply({ op: 'append', index: this.writing.index, text });
-      return;
-    }
-    this.stretch = null;
-    this.writing = { id, index: this.started({ type: 'text', text, at: new Date().toISOString() }) };
+    if (!this.writer.continues(id)) this.stretch = null;
+    this.writer.write(id, text, this.parts.length);
   }
 
   add(part: PartOf<'notice'>): void {
-    this.writing = null;
+    this.writer.close();
     this.started(part);
   }
 
@@ -88,7 +80,7 @@ export class Content {
       return;
     }
     if (parent !== null && !this.calls.has(parent)) return;
-    if (parent === null) this.writing = null;
+    if (parent === null) this.writer.close();
     const counting = this.carried(parent === null ? this.stretch : this.calls.get(parent)!.stretch);
     const carrying = counting !== null && this.retrying() ? counting : null;
     const at = counting === null || carrying !== null ? this.parts.length : counting;
@@ -111,7 +103,7 @@ export class Content {
     return last?.type === 'notice' && last.kind === 'retry';
   }
 
-  operations(): Operation[] {
+  operations(): PartOperation[] {
     return this.parts.map((part, index) => ({ op: 'start', index, part }));
   }
 
@@ -148,7 +140,7 @@ export class Content {
     return index;
   }
 
-  private apply(operation: Operation): void {
+  private apply(operation: PartOperation): void {
     this.parts = applied(this.parts, operation)!;
     this.emit(operation);
   }

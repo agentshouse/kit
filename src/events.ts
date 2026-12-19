@@ -1,5 +1,5 @@
 import type { AvailableCommand, SessionConfigOption } from '@agentclientprotocol/sdk';
-import type { ModelTokens, PartOf, SessionState } from '@agentshouse/session-content';
+import type { ModelTokens, PartOf, SessionState, Subagent } from '@agentshouse/session-content';
 import type { Called, FileLines, Kind } from './content.ts';
 
 type Fields = Record<string, any>;
@@ -51,7 +51,15 @@ export interface CallEvent {
   parent: string | null;
   first: boolean;
   call: Called;
-  running: boolean | null;
+  state: Subagent['state'] | null;
+}
+
+export interface SaidEvent {
+  kind: 'said';
+  key: string;
+  id: string | null;
+  text: string;
+  whole: boolean;
 }
 
 export type Event =
@@ -59,6 +67,7 @@ export type Event =
   | { kind: 'ended'; stop: Stop | null }
   | { kind: 'text'; id: string | null; text: string }
   | CallEvent
+  | SaidEvent
   | { kind: 'notice'; notice: NoticeKind; text: string }
   | { kind: 'failure'; failure: HarnessFailure }
   | { kind: 'image'; data: string; mediaType: string }
@@ -87,12 +96,13 @@ const AUTONOMOUS_ORIGINS = new Set(['task-notification', 'peer', 'coordinator', 
 
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 export const RUNNING_JOB = new Set(['running', 'paused']);
+const STATES: Record<Status, Subagent['state']> = { running: 'running', done: 'ended', failed: 'failed', stopped: 'ended' };
 const ENDED: Record<string, Status> = { completed: 'done', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped' };
 const NOTICES: Record<string, NoticeKind> = { info: 'info', warning: 'warning', error: 'error' };
 // Claude Code names its limit windows without their length, so the Kit holds the length each name stands for.
 const WINDOW_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
 const WAKEUP = /Next wakeup scheduled for \d\d:\d\d:\d\d \(in (\d+)s\)/;
-const CHILD_UPDATES = new Set(['tool_call', 'tool_call_update']);
+const CHILD_UPDATES = new Set(['agent_message_chunk', 'tool_call', 'tool_call_update']);
 
 function startedItself(result: Fields): boolean {
   return AUTONOMOUS_ORIGINS.has(result.origin?.kind) && (result.user_message_uuids ?? []).length === 0;
@@ -303,7 +313,9 @@ abstract class Reader {
   protected update(update: Fields, parent: string | null): Event[] {
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
-        if (parent !== null) return [];
+        if (parent !== null) {
+          return update.content.type === 'text' ? [{ kind: 'said', key: parent, id: update.messageId ?? null, text: update.content.text, whole: false }] : [];
+        }
         if (update.content.type === 'image') return [{ kind: 'image', data: update.content.data, mediaType: update.content.mimeType }];
         return update.content.type === 'text' ? [{ kind: 'text', id: update.messageId ?? null, text: update.content.text }] : [];
       case 'tool_call':
@@ -422,23 +434,26 @@ abstract class Reader {
     const first = held.counted === null;
     held.counted ??= this.kindOf(held);
     if (held.counted === 'plan') return [];
-    if (held.counted === 'subagent') return this.subagent(held.id, held.parent, this.subagentStatus(held), first);
+    if (held.counted === 'subagent') return this.subagent(held.id, held.parent, this.subagentStatus(held), first, this.subagentNow(held));
     const call: Called = { kind: held.counted, files: held.counted === 'edit' ? this.filesOf(held) : [], failed: this.failed(held) };
-    return [{ kind: 'call', key: held.id, parent: held.parent, first, call, running: null }, ...this.edited(held.id, call), ...this.produced(held)];
+    return [{ kind: 'call', key: held.id, parent: held.parent, first, call, state: null }, ...this.edited(held.id, call), ...this.produced(held)];
   }
 
-  protected subagent(key: string, parent: string | null, status: Status, first: boolean): Event[] {
+  protected subagent(key: string, parent: string | null, status: Status, first: boolean, now = status): Event[] {
     if (!this.owners.has(key)) this.owners.set(key, parent);
-    const running = status === 'running';
     const call: Called = { kind: 'other', files: [], failed: status === 'failed' };
     return [
-      { kind: 'call', key, parent: this.owners.get(key)!, first, call, running },
-      ...this.runs(key, running ? 'subagent' : null),
+      { kind: 'call', key, parent: this.owners.get(key)!, first, call, state: STATES[now] },
+      ...this.runs(key, now === 'running' ? 'subagent' : null),
     ];
   }
 
   protected subagentStatus(held: Call): Status {
     return heldStatus(held);
+  }
+
+  protected subagentNow(held: Call): Status {
+    return this.subagentStatus(held);
   }
 
   private failed(held: Call): boolean {
@@ -478,6 +493,10 @@ abstract class Reader {
 class ClaudeReader extends Reader {
   protected override readonly watchedOptions: Record<string, NoticeKind> = { model: 'model' };
   private readonly settled = new Map<string, Status>();
+  private readonly tasks = new Map<string, { readonly key: string; run: string | undefined }>();
+  private readonly launches = new Map<string, string>();
+  private readonly resumed = new Map<string, Status>();
+  private readonly spoke = new Set<string>();
   private readonly answers = new Map<string, Fields>();
   private readonly windows = new Map<string, Limit>();
   private readonly crons = new Map<string, string>();
@@ -511,7 +530,7 @@ class ClaudeReader extends Reader {
     const update = message.params?.update as Fields | undefined;
     const parent = update?._meta?.claudeCode?.parentToolUseId as string | undefined;
     if (parent === undefined) return super.own(message);
-    return update!.sessionUpdate === 'tool_call' || update!.sessionUpdate === 'tool_call_update' ? this.tool(update!, parent) : [];
+    return update!.sessionUpdate === 'tool_call' || update!.sessionUpdate === 'tool_call_update' ? this.tool(update!, this.keyOf(parent)) : [];
   }
 
   protected override used(update: Fields): Partial<SessionState> {
@@ -533,6 +552,8 @@ class ClaudeReader extends Reader {
   protected override extension(message: Message): Event[] {
     if (message.method !== '_claude/sdkMessage') return [];
     const sdk = message.params!.message as Fields;
+    const speaking = this.tasks.get(sdk.agent_id);
+    if (speaking !== undefined && typeof sdk.parent_tool_use_id === 'string') this.launches.set(sdk.parent_tool_use_id, speaking.key);
     if (sdk.subtype === 'session_state_changed') return sdk.state === 'idle' && this.resulted ? this.cycleEnded() : [];
     switch (sdk.type) {
       case 'result':
@@ -551,22 +572,65 @@ class ClaudeReader extends Reader {
       case 'rate_limit_event':
         return this.limited(sdk.rate_limit_info as Fields);
     }
-    if (typeof sdk.tool_use_id !== 'string' || sdk.subtype !== 'task_notification') return [];
-    return this.settle(sdk.tool_use_id, ENDED[sdk.status] ?? 'done');
+    return typeof sdk.task_id === 'string' || typeof sdk.tool_use_id === 'string' ? this.task(sdk) : [];
   }
 
-  private settle(key: string, status: Status): Event[] {
+  private task(sdk: Fields): Event[] {
+    const known = this.tasks.get(sdk.task_id);
+    if (known === undefined && sdk.subtype === 'task_started' && sdk.tool_use_id !== undefined) {
+      this.tasks.set(sdk.task_id, { key: sdk.tool_use_id, run: sdk.run_id });
+      const call = this.calls.get(sdk.tool_use_id);
+      if (call === undefined || sdk.subagent_type === undefined || this.toolName(call) !== 'SendMessage') return [];
+      call.counted = 'subagent';
+      return this.resume(call.id);
+    }
+    if (known?.run !== undefined && sdk.run_id < known.run) return [];
+    const again = known?.run !== undefined && sdk.run_id > known.run;
+    if (again) known.run = sdk.run_id;
+    const key: string | undefined = known?.key ?? sdk.tool_use_id;
+    if (key === undefined) return [];
+    const resumed = again ? this.resume(key) : [];
+    return sdk.subtype === 'task_notification' ? [...resumed, ...this.settle(key, ENDED[sdk.status] ?? 'done', sdk.summary)] : resumed;
+  }
+
+  private keyOf(launch: string): string {
+    return this.launches.get(launch) ?? launch;
+  }
+
+  private resume(key: string): Event[] {
+    const held = this.calls.get(key);
+    if (held?.counted !== 'subagent') return [];
+    this.resumed.set(key, 'running');
+    this.spoke.delete(key);
+    return this.shown(held);
+  }
+
+  private settle(key: string, status: Status, summary: unknown): Event[] {
     const held = this.calls.get(key);
     if (held?.counted !== 'subagent' && held !== undefined) return [];
-    this.settled.set(key, status);
-    return held === undefined ? [] : this.shown(held);
+    (this.resumed.has(key) ? this.resumed : this.settled).set(key, status);
+    if (held === undefined) return [];
+    const reported = status === 'done' && !this.spoke.has(key) ? this.said(key, [{ type: 'text', text: summary }]) : [];
+    return [...reported, ...this.shown(held)];
+  }
+
+  private said(key: string, content: unknown): Event[] {
+    const events: Event[] = [];
+    for (const block of (Array.isArray(content) ? content : []) as Fields[]) {
+      if (block.type === 'tool_use') this.spoke.delete(key);
+      if (block.type !== 'text' || typeof block.text !== 'string' || block.text === '') continue;
+      this.spoke.add(key);
+      events.push({ kind: 'said', key, id: null, text: block.text, whole: true });
+    }
+    return events;
   }
 
   private assistant(sdk: Fields): Event[] {
+    const said = typeof sdk.parent_tool_use_id === 'string' ? this.said(this.keyOf(sdk.parent_tool_use_id), sdk.message?.content) : [];
     const usage = sdk.context_usage as Fields | undefined;
-    if (usage === undefined) return [];
+    if (usage === undefined) return said;
     this.breakdown = (usage.categories as Fields[]).map((category) => ({ name: category.name, tokens: category.tokens }));
-    return [{ kind: 'state', state: { context: { used: usage.total_tokens, window: usage.raw_max_tokens, breakdown: this.breakdown } } }];
+    return [...said, { kind: 'state', state: { context: { used: usage.total_tokens, window: usage.raw_max_tokens, breakdown: this.breakdown } } }];
   }
 
   private user(sdk: Fields): Event[] {
@@ -615,6 +679,10 @@ class ClaudeReader extends Reader {
     const launched = held.meta.claudeCode?.toolResponse?.isAsync === true || answered?.status === 'async_launched';
     if (launched || (!FINISHED.has(held.status) && answered === undefined)) return 'running';
     return held.status === 'failed' ? 'failed' : 'done';
+  }
+
+  protected override subagentNow(held: Call): Status {
+    return this.resumed.get(held.id) ?? this.subagentStatus(held);
   }
 
   protected override filesOf(held: Call): FileLines[] {

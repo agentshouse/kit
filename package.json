@@ -26,7 +26,7 @@
     "@agentclientprotocol/sdk": "2.4.0",
     "@agentshouse/kit-wire": "0.1.0-c0adb4908e42e",
     "@agentshouse/mdmodel": "0.1.0-c8291013b6b56",
-    "@agentshouse/session-content": "0.1.0-c006bfef96033",
+    "@agentshouse/session-content": "0.1.0-ca1babe419888",
     "@agentshouse/skills": "0.1.0-c11e651397db2",
     "@lydell/node-pty": "1.2.0-beta.15",
     "micromark": "4.0.2",
