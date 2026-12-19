@@ -115,7 +115,7 @@ it("converts a copy an earlier Kit kept as a Git repository once, at the connect
     },
   });
   const converted = JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>;
-  expect(Object.keys(converted).sort()).toEqual(['key', 'log_epoch', 'position', 'protected', 'repository', 'room_handle', 'room_ref', 'write']);
+  expect(Object.keys(converted).sort()).toEqual(['key', 'levelled', 'log_epoch', 'position', 'protected', 'repository', 'room_handle', 'room_ref', 'write']);
 
   expect(hosted.house.requests.filter((request) => request.path === '/kit/door/update')).toEqual([]);
   expect(git(aside!.time, 'log', '--format=%s')).toBe('House rooms/notebook\n');

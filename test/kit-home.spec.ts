@@ -134,7 +134,7 @@ it("catches a Local copy up from the position its record keeps, reading the Room
   await rooms.download([notes]);
   const path = join(hosted.home, 'local-copies', 'rooms', `${notes.ref}.json`);
   const kept = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
-  expect(Object.keys(kept).sort()).toEqual(['key', 'log_epoch', 'position', 'protected', 'repository', 'room_handle', 'room_ref', 'write']);
+  expect(Object.keys(kept).sort()).toEqual(['key', 'levelled', 'log_epoch', 'position', 'protected', 'repository', 'room_handle', 'room_ref', 'write']);
   await writeFile(path, JSON.stringify({ ...kept, added_later: { by: 'a later Kit' } }));
   await hosted.restart();
   const asked = hosted.house.requests.length;

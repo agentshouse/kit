@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
@@ -282,6 +283,47 @@ it('reads a Room whole again when its grant changed or House no longer holds its
   }
   expect(chunkLists(hosted)).toEqual([{ prefixes: [regranted.root] }, { prefixes: [expired.root] }]);
   expect(enumerations(hosted)).toContainEqual({ prefixes: [notes.root, expired.root], positions: [at(notes, 2), at(expired, 2)] });
+});
+
+it("brings House's text, once, into a document an earlier Kit recorded at House's revision with the text it sent, as it did where House carried that text's link to a moved document, catching the copy up from its position while the Room's chunks are not ready", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  const stored = 'See [old](new.md).\n';
+  const sent = 'See [old](old.md).\n';
+  room.put('new.md', 'held\n');
+  room.put('index.md', stored);
+  await rooms.download([room]);
+  const record = join(hosted.home, 'local-copies/rooms', `${room.ref}.json`);
+  room.put('later.md', 'later, from House\n');
+  rooms.notReady.set(room.ref, Number.MAX_SAFE_INTEGER);
+
+  await hosted.restart(async () => {
+    spawnSync('chmod', ['-R', 'u+w', room.repository]);
+    await writeFile(join(room.repository, 'index.md'), sent);
+    const manifest = manifestPath(hosted.home, room.repository);
+    const held = JSON.parse(await readFile(manifest, 'utf8')) as { files: Record<string, object> };
+    held.files['index.md'] = { ...held.files['index.md'], sha256: digest(sent), bytes: Buffer.byteLength(sent) };
+    await writeFile(manifest, JSON.stringify(held));
+    const { levelled: _levelled, ...earlier } = JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>;
+    await writeFile(record, JSON.stringify(earlier));
+  });
+
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stderr: '' });
+  expect(await text(room, 'later.md')).toBe('later, from House\n');
+  expect(await text(room, 'index.md')).toBe(sent);
+  rooms.notReady.delete(room.ref);
+
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: updated(room) });
+  expect(await text(room, 'index.md')).toBe(stored);
+  expect((await manifestOf(room)).files['index.md']).toEqual({ revision: room.revision('index.md'), sha256: digest(stored), bytes: Buffer.byteLength(stored) });
+  const lists = chunkLists(hosted).length;
+
+  await hosted.restart();
+
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(chunkLists(hosted)).toHaveLength(lists);
+  expect(await text(room, 'index.md')).toBe(stored);
 });
 
 it("renames a copy's folder with the handle House names keeping its record and its manifest in Kit home, and builds its paths with that handle", async () => {

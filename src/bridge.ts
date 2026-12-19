@@ -9,7 +9,7 @@ import { FUNCTION_RUN_META_KEY, SESSION_GIT_HEADER, SESSION_META_KEY } from '@ag
 import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import { loginPath } from './harnesses.ts';
-import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, mergedLines, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
+import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, differingLines, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
@@ -123,7 +123,7 @@ async function written({ write }: Labelled, copies: LocalCopies | null, { messag
   const based = copies === null ? message : await copies.based(message);
   const forwarded = await write(based);
   const answer = copies === null ? forwarded : await copies.updated(based, forwarded);
-  return withLines(answer, mergedLines(based, forwarded));
+  return withLines(answer, differingLines(based, forwarded));
 }
 
 interface Labelled {

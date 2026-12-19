@@ -198,7 +198,7 @@ it('says that a text House merged differs from what was sent, the file holding t
   const merged = await house(hosted, '/', 'write', 'rooms/notebook/plan.md', draft);
 
   expect(merged).toMatchObject({ status: 0, stderr: '' });
-  expect(merged.stdout).toContain('rooms/notebook/plan.md: House merged this with a newer change, so the stored text differs from what you sent\n');
+  expect(merged.stdout).toContain('rooms/notebook/plan.md: the stored text differs from what you sent\n');
   expect(await text(notes.repository, 'plan.md')).toBe('zero\none\ntwo\nthree\nfour\n');
   expect((await manifestOf(notes)).files['plan.md']!.revision).toBe(notes.revision('plan.md'));
 

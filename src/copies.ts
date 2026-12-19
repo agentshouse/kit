@@ -159,11 +159,11 @@ export async function keptCopyNamed({ message, cwd }: Updating): Promise<boolean
   return false;
 }
 
-export function mergedLines(message: Message, forwarded: Forwarded): string[] {
+export function differingLines(message: Message, forwarded: Forwarded): string[] {
   const answer = message.params.name === 'update' ? updateAnswer(forwarded) : { accepted: [] };
   if ('refused' in answer) return [];
   return answer.accepted.flatMap(({ path, content, proposal }) =>
-    typeof content === 'string' && proposal === undefined ? [`${path}: House merged this with a newer change, so the stored text differs from what you sent`] : [],
+    typeof content === 'string' && proposal === undefined ? [`${path}: the stored text differs from what you sent`] : [],
   );
 }
 
@@ -201,6 +201,7 @@ interface Copied {
   write: string[];
   protected: string[];
   unfollowed?: 'unsaid' | 'said';
+  levelled?: true;
 }
 
 type Copy = Copied;
@@ -705,8 +706,8 @@ class Applying {
       return;
     }
     const entry = this.manifest.files[path];
-    if (entry !== undefined && !entry.read_only && entry.revision === revision && !this.gone(path)) return;
     const sha256 = digest(content);
+    if (entry !== undefined && !entry.read_only && entry.revision === revision && entry.sha256 === sha256 && !this.gone(path)) return;
     if (!(await this.cleared(path, sha256))) return;
     if (this.present.get(path)?.sha256 !== sha256) await this.put(path, content);
     this.manifest.files[path] = { revision, sha256, bytes: Buffer.byteLength(content) };
@@ -1786,7 +1787,7 @@ export class LocalCopies {
       }
       await placing(folder);
       await writeManifest(manifestOf(key), manifest);
-      copy = { key, room_ref: authority.room_ref, room_handle: handle, repository, position: read.position, log_epoch: read.log_epoch, ...scope };
+      copy = { key, room_ref: authority.room_ref, room_handle: handle, repository, position: read.position, log_epoch: read.log_epoch, ...scope, levelled: true };
     } catch (error) {
       await rm(folder, { recursive: true, force: true });
       throw error;
@@ -1881,7 +1882,7 @@ export class LocalCopies {
       } finally {
         await writeManifest(manifestOf(copy.key), manifest);
       }
-      return { ...copy, ...scope, position: read.position, log_epoch: read.log_epoch };
+      return { ...copy, ...scope, position: read.position, log_epoch: read.log_epoch, levelled: true };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -1917,18 +1918,17 @@ export class LocalCopies {
     const unchanged: Copy[] = [];
     for (const copy of copies) {
       const authority = authorities.find((entry) => entry.room_ref === copy.room_ref);
-      if (
-        authority !== undefined &&
-        JSON.stringify([authority.operations.write, authority.protected_paths]) !== JSON.stringify([copy.write, copy.protected])
-      ) {
-        try {
-          read.push(await this.save(await this.received(copy, authority, caller, fetching, reports.get(copy.key)!)));
-        } catch (error) {
-          if (!(error instanceof NotReady)) throw error;
-          unready.push(...error.rooms);
-        }
-      } else {
+      const regranted = authority !== undefined && JSON.stringify([authority.operations.write, authority.protected_paths]) !== JSON.stringify([copy.write, copy.protected]);
+      if (authority === undefined || (!regranted && copy.levelled !== undefined)) {
         unchanged.push(copy);
+        continue;
+      }
+      try {
+        read.push(await this.save(await this.received(copy, authority, caller, fetching, reports.get(copy.key)!)));
+      } catch (error) {
+        if (!(error instanceof NotReady)) throw error;
+        if (regranted) unready.push(...error.rooms);
+        else unchanged.push(copy);
       }
     }
     for (const group of grouped(unchanged, bounds.max_prefixes)) await this.caughtUp(group, false, caller, fetching, reports, unready);
@@ -2065,6 +2065,7 @@ export class LocalCopies {
       write: held.write,
       protected: held.protected,
       ...(held.unfollowed === undefined ? {} : { unfollowed: held.unfollowed }),
+      levelled: true,
     };
     const root = rootOf(copy.room_handle);
     const directory = this.chunksFolder();
