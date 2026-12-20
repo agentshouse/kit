@@ -395,6 +395,10 @@ export async function hostMac(agents: AgentOverrides[] = [{}]): Promise<Hosted> 
   return hostKit(agents, { home, skills: [], environment: await macOS(home) });
 }
 
+export function restartReports(house: House): unknown[] {
+  return house.requests.filter((request) => request.path === '/kit/kits/report-restart').map((request) => request.body);
+}
+
 export function outcome(body: unknown): { text: string } | { failed: string } {
   const ended = body as { content: { parts: { type: string; text?: string }[] }; failed?: string };
   if (ended.failed !== undefined) return { failed: ended.failed };

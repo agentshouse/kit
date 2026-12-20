@@ -6,7 +6,7 @@ import { listSkills } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { catalogue, serveCatalogue } from './catalogue.ts';
 import { settle, startHouse, until } from './double.ts';
-import { GIT_IDENTITY, hostKit, lastCall, type Hosted } from './environment.ts';
+import { GIT_IDENTITY, hostKit, lastCall, restartReports, type Hosted } from './environment.ts';
 import { accountOf, alive, cleared, runKit, temporaryDirectory, temporaryHome } from './kit.ts';
 
 const HOUSE = 'https://house.example';
@@ -203,7 +203,7 @@ it('declares its skills as all or a list and changes them for a settings Kit cal
   expect(alive(hosted.kit.pid)).toBe(true);
 });
 
-it('moves the workspace for house settings within one filesystem, keeping a Local copy’s history and uncommitted files, and ends so its supervisor starts it on the new root', async () => {
+it('moves the workspace for house settings within one filesystem, keeping a Local copy’s history and uncommitted files, and ends, recording the restart planned, so its supervisor starts it on the new root', async () => {
   const workspace = join(await temporaryDirectory(), 'workspace');
   const hosted = await hostKit([{}], { prepare: (home) => filled(home) });
   expect((await stat(hosted.home)).dev).toBe((await stat(dirname(workspace))).dev);
@@ -215,6 +215,7 @@ it('moves the workspace for house settings within one filesystem, keeping a Loca
   const reported = hosted.reports.length;
   await hosted.restart();
   expect(await until(() => hosted.reports[reported])).toMatchObject({ agent_base: join(workspace, 'agents'), settings: { skills: [], workspace } });
+  expect(restartReports(hosted.house)).toEqual([{}, { planned: true }]);
 });
 
 it('moves the workspace for a settings Kit call across filesystems, copying and checking before the old folders go, and answers the call House sends again once it starts on the new root', async () => {
@@ -268,7 +269,7 @@ it('keeps where they are the folders inside the workspace its owner chose for an
   expect(await hosted.result(call)).toEqual({ settings: { skills: [], workspace } });
 });
 
-it('moves every folder back and answers why when a move across filesystems fails, ending so it runs on the root it had', async () => {
+it('moves every folder back and answers why when a move across filesystems fails, ending, with the restart recorded planned, so it runs on the root it had', async () => {
   const workspace = await otherFilesystem();
   const hosted = await hostKit([{}], {
     prepare: async (home) => {
@@ -289,6 +290,7 @@ it('moves every folder back and answers why when a move across filesystems fails
   await absent(join(hosted.home, 'workspace-move.json'));
   expect(await readdir(workspace).catch(() => [])).toEqual([]);
   await hosted.restart();
+  expect(restartReports(hosted.house)).toEqual([{}, { planned: true }]);
   callSettings(hosted, { workspace }, call);
   const answered = (await hosted.result(call)) as { refused: string };
   expect(answered.refused).toMatch(new RegExp(`^the workspace could not be moved to ${workspace}: .*EACCES`, 'u'));

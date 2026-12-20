@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, startHouse, until, type House } from './double.ts';
-import { hostKit, lastCall, releasePrefix } from './environment.ts';
+import { hostKit, lastCall, releasePrefix, restartReports, type Hosted } from './environment.ts';
 import { accountOf, runKit, stop, temporaryDirectory, temporaryHome, type KitRun } from './kit.ts';
 import { logIn, serveLogin } from './login.ts';
 import { released, serveRelease } from './release.ts';
@@ -102,15 +102,19 @@ it('presents the credential a later login stored when it opens its next Kit conn
   expect(second.headers.authorization).toBe('Bearer ahk_second');
 });
 
-it('ends, left stopped, when House replaces its Kit connection with another Kit process of its Environment', async () => {
+it('ends, left stopped, when House replaces its Kit connection with another Kit process of its Environment, recording no planned restart, since that process reported its own', async () => {
   const house = await startHouse();
-  const kit = await resident(house);
+  const home = await temporaryHome();
+  const kit = await resident(house, home);
 
   (await until(() => house.connections[0])).close(1008, 'replaced');
 
   expect(await ended(kit)).toBe(0);
   expect(kit.stderr()).toContain('kit: another Kit process started for this Environment\n');
   expect(openings(house)).toBe(1);
+  runKit(['resident'], { HOME: accountOf(home) });
+  await until(() => house.connections[1]);
+  expect(restartReports(house)).toEqual([{}, {}]);
 });
 
 it('refuses a second resident of a Kit home whose Kit process runs, naming that process and how to take over, and leaves it holding the Environment', async () => {
@@ -294,10 +298,6 @@ function delivered(house: House, path: string): number {
   return house.requests.filter((request) => request.path === path).length;
 }
 
-function restartReports(house: House): unknown[] {
-  return house.requests.filter((request) => request.path === '/kit/kits/report-restart').map((request) => request.body);
-}
-
 it.each(['SIGTERM', 'SIGINT'] as const)(
   'records in Kit home that %s stopped it, so its next start reports its restart planned and deletes the record, and reports a restart it did not record as a crash',
   async (signal) => {
@@ -314,6 +314,84 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
     expect(restartReports(hosted.house)).toEqual([{}, { planned: true }, {}]);
   },
 );
+
+const TOKEN_REJECTED = { status: 401, body: { error: { code: 'token_rejected', retryable: false } } };
+
+it.each([
+  ['House closes its Kit connection for a rejected credential', (hosted: Hosted) => hosted.connection.close(1008, 'credential_rejected')],
+  [
+    'House refuses one of its deliveries with 401',
+    (hosted: Hosted) => {
+      hosted.house.route('POST', '/kit/kit-calls/results/return', () => TOKEN_REJECTED);
+      hosted.call({ kind: 'kill' });
+    },
+  ],
+  [
+    'house logout disconnects its computer',
+    async (hosted: Hosted) => {
+      hosted.house.route('POST', '/kit/kits/log-out', () => ({ body: {} }));
+      await runKit(['logout'], { HOME: accountOf(hosted.home) }).exited;
+    },
+  ],
+])('records the restart planned when it ends itself because %s, so its start after the login that reconnects it reports it planned', async (_end, ending) => {
+  const hosted = await hostKit();
+
+  await ending(hosted);
+
+  expect(await hosted.kit.exited).toBe(1);
+  await hosted.restart(() => enrol(hosted.house, hosted.home, 'ahk_second'));
+  expect(restartReports(hosted.house)).toEqual([{}, { planned: true }]);
+});
+
+it.each([
+  [
+    'a start step fails',
+    async (hosted: Hosted) => {
+      const settings = await readFile(join(hosted.home, 'kit.json'), 'utf8');
+      const workspace = join(hosted.home, 'workspace');
+      await writeFile(workspace, '');
+      await writeFile(join(hosted.home, 'kit.json'), JSON.stringify({ ...JSON.parse(settings), workspace }));
+      return () => writeFile(join(hosted.home, 'kit.json'), settings);
+    },
+  ],
+  [
+    'House rejects its credential at its restart report',
+    async (hosted: Hosted) => {
+      hosted.house.route('POST', '/kit/kits/report-restart', () => TOKEN_REJECTED);
+      return async () => {
+        hosted.house.route('POST', '/kit/kits/report-restart', () => ({ body: {} }));
+        await enrol(hosted.house, hosted.home, 'ahk_second');
+      };
+    },
+  ],
+])('keeps the record of a planned restart through a start that ends before its Kit connection opens because %s, so the start after it reports the restart planned', async (_start, failing) => {
+  const hosted = await hostKit();
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  await hosted.kit.exited;
+  const mended = await failing(hosted);
+
+  expect(await runKit(['resident'], hosted.environment).exited).toBe(1);
+
+  await mended();
+  await hosted.restart();
+  expect(restartReports(hosted.house).at(-1)).toEqual({ planned: true });
+});
+
+it('records no planned restart when it is stopped before its Kit connection opens, so a crash before that start is still reported as a crash', async () => {
+  const hosted = await hostKit();
+  stop(hosted.kit.pid);
+  await hosted.kit.exited;
+  hosted.house.route('POST', '/kit/kits/report-restart', () => ({ drop: true }));
+  const stopped = runKit(['resident'], hosted.environment);
+  await until(() => restartReports(hosted.house).length > 1);
+
+  process.kill(stopped.pid, 'SIGTERM');
+
+  await stopped.exited;
+  hosted.house.route('POST', '/kit/kits/report-restart', () => ({ body: {} }));
+  await hosted.restart();
+  expect(restartReports(hosted.house).at(-1)).toEqual({});
+});
 
 it('delivers again a delivery House refuses with a refusal it marks retryable, whatever its status, until House takes it', async () => {
   const house = await startHouse();

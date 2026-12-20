@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -198,18 +198,20 @@ export async function forgetRejected(rejected: string): Promise<void> {
   rmSync(taken);
 }
 
-export function recordPlannedRestart(): void {
-  writeFileSync(join(kitHome(), PLANNED_RESTART), '', { mode: 0o600 });
+let recordsRestarts = false;
+
+export function plannedRestart(): boolean {
+  return existsSync(join(kitHome(), PLANNED_RESTART));
 }
 
-export function takePlannedRestart(): boolean {
-  try {
-    unlinkSync(join(kitHome(), PLANNED_RESTART));
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
+export function recordRestarts(): void {
+  if (recordsRestarts) return;
+  recordsRestarts = true;
+  rmSync(join(kitHome(), PLANNED_RESTART), { force: true });
+}
+
+export function recordPlannedRestart(): void {
+  if (recordsRestarts) writeFileSync(join(kitHome(), PLANNED_RESTART), '', { mode: 0o600 });
 }
 
 export function enrolled(): boolean {

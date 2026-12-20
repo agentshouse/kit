@@ -10,7 +10,7 @@ import { environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
-import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, recordPlannedRestart, takePlannedRestart } from './home.ts';
+import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket, plannedRestart, recordPlannedRestart, recordRestarts } from './home.ts';
 import { Calls } from './calls.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { moveEarlier } from './earlier.ts';
@@ -130,7 +130,7 @@ export async function resident(): Promise<void> {
   if (moved !== null) restart(moved);
   await readOnlyStep();
   await copies.load();
-  const planned = takePlannedRestart();
+  const planned = plannedRestart();
   let running: { agentSessions: AgentSessions; agents: Agents; calls: Calls; stop(then: () => void): Promise<void> } | null = null;
   let settings: Promise<unknown> = Promise.resolve();
   const settle = (change: SettingsChange): Promise<Applied> => {
@@ -186,6 +186,7 @@ export async function resident(): Promise<void> {
   const stop = async (then: () => void): Promise<void> => {
     if (stopping) return;
     stopping = true;
+    recordPlannedRestart();
     waits.stop();
     agentSessions.stopped();
     killDescendants();
@@ -223,7 +224,6 @@ export async function resident(): Promise<void> {
   running = { agentSessions, agents, calls, stop };
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
-      recordPlannedRestart();
       void stop(() => {
         removeInputs();
         process.kill(process.pid, signal);
@@ -244,6 +244,7 @@ export async function resident(): Promise<void> {
   agents.updateHarnesses();
   connection = holdConnection({
     opened: () => {
+      recordRestarts();
       agentSessions.opened();
       waits.opened();
       scripts.connected();
