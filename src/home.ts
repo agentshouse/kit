@@ -22,7 +22,6 @@ type Stored = Partial<Omit<Configuration, 'skills'>> & { skills?: KitSkills | bo
 const ENROLMENT = 'credential.json';
 const DISCONNECTED = 'disconnected.json';
 const CONFIGURATION = 'kit.json';
-const PLANNED_RESTART = 'planned-restart';
 export const SKILLS_RECORD = 'skill-set.json';
 
 const EARLIER_PREFIXES = ['/kit-home/kit', '/opt/house-kit'];
@@ -196,22 +195,6 @@ export async function forgetRejected(rejected: string): Promise<void> {
     rmSync(join(kitHome(), DISCONNECTED), { force: true });
   }
   rmSync(taken);
-}
-
-let recordsRestarts = false;
-
-export function plannedRestart(): boolean {
-  return existsSync(join(kitHome(), PLANNED_RESTART));
-}
-
-export function recordRestarts(): void {
-  if (recordsRestarts) return;
-  recordsRestarts = true;
-  rmSync(join(kitHome(), PLANNED_RESTART), { force: true });
-}
-
-export function recordPlannedRestart(): void {
-  if (recordsRestarts) writeFileSync(join(kitHome(), PLANNED_RESTART), '', { mode: 0o600 });
 }
 
 export function enrolled(): boolean {

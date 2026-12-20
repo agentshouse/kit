@@ -9,7 +9,7 @@ import {
 import { subscribe } from 'node:diagnostics_channel';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HouseRefusal, resendDelay } from './api.ts';
-import { replaced, signInAgain } from './end.ts';
+import { end, REPLACED, signInAgain } from './end.ts';
 import { answered, held, judgement, passed, THROUGH, type Answer } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { REFUSAL_HEADER } from './refusals.ts';
@@ -96,7 +96,7 @@ export function holdConnection(handlers: ConnectionHandlers): Connection {
       handlers.closed();
       process.stderr.write(`kit: connection closed ${event.code} ${event.reason}\n`);
       if (stopping) return;
-      if (event.reason === 'replaced') replaced();
+      if (event.reason === 'replaced') end(REPLACED);
       if (event.reason === 'credential_rejected' || refused?.status === 401) {
         void signInAgain(credential);
         return;

@@ -1,8 +1,9 @@
-import { forgetRejected, recordPlannedRestart } from './home.ts';
+import { forgetRejected } from './home.ts';
 import { installCommand } from './placement.ts';
 import { killDescendants } from './kill.ts';
+import { recordPlannedRestart } from './planned-restart.ts';
 
-const REPLACED = 'another Kit process started for this Environment';
+export const REPLACED = 'another Kit process started for this Environment';
 
 function exit(reason: string, status: number): never {
   process.stderr.write(`kit: ${reason}\n`);
@@ -10,17 +11,8 @@ function exit(reason: string, status: number): never {
   process.exit(status);
 }
 
-function ownStatus(): number {
-  return process.env.HOUSE_KIT_RESIDENT === String(process.pid) ? 0 : 1;
-}
-
 export function end(reason: string): never {
-  recordPlannedRestart();
-  exit(reason, ownStatus());
-}
-
-export function replaced(): never {
-  exit(REPLACED, ownStatus());
+  exit(reason, process.env.HOUSE_KIT_RESIDENT === String(process.pid) ? 0 : 1);
 }
 
 export function restart(reason: string): never {
