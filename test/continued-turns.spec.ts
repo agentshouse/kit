@@ -237,7 +237,7 @@ it.each([
 it.each([
   ['while the process starts again after a rejected prompt', '@fail Overloaded', 'hold-resume', 'Overloaded'],
   ["while the harness holds its failure's answer", '@sessionfailure overloaded Claude is temporarily overloaded.', 'hold-failure', 'Claude is temporarily overloaded.'],
-])('steers a message sent at once %s into the turn once it has asked', async (_, failure, hold, said) => {
+])('steers a message that arrives %s into the turn once it has asked', async (_, failure, hold, said) => {
   const hosted = await opened(CLAUDE);
   hosted.watch(true);
   await failing(hosted, failure, 1);
@@ -246,7 +246,7 @@ it.each([
   hosted.call({ kind: 'message', text: '@say before', first: false });
   await logged(hosted, (entry) => entry.method === 'session/resume' || entry.failing !== undefined);
 
-  hosted.call({ kind: 'message', text: '@say steered', first: false, at_once: true });
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
   const message = lastCall();
   await settle();
   await released(hosted, hold);
@@ -264,7 +264,7 @@ it.each([
 it.each([
   ['while the process starts again after a rejected prompt', '@fail Overloaded', 'hold-resume'],
   ["while the harness holds its rejection's answer", '@fail Overloaded', 'hold-failure'],
-])('stops the turn of a harness that cannot steer for a message sent at once %s instead of asking it to continue, and the message goes next', async (_, failure, hold) => {
+])('asks the turn of a harness that cannot steer to continue when a message sent at once arrives %s, and the message waits for that turn to end and goes next', async (_, failure, hold) => {
   const hosted = await opened(GROK);
   await failing(hosted, failure, 1);
   await held(hosted, hold);
@@ -277,10 +277,11 @@ it.each([
   await released(hosted, hold);
 
   const [first, second] = await ends(hosted, 2);
-  expect(saved(first!)).toEqual({ parts: [textPart('before')] });
+  expect(saved(first!)).toEqual({ parts: [textPart('before'), retry('Overloaded (try 1 of 3)'), textPart('ok')] });
   expect(saved(second!)).toEqual({ parts: [textPart('at once')] });
   expect(await hosted.result(message)).toEqual({});
-  expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['@say before', '@say at once']);
+  expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['@say before', CONTINUE, '@say at once']);
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
 });
 
 it("starts the process of a Session that cannot ask again after a rejected prompt unable to ask, with the model, the effort and the compaction the ended process ran with", async () => {
@@ -353,8 +354,8 @@ it('ends a turn its person stopped as before, with no prompt of its own', async 
   expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['@say before\n@wait']);
 });
 
-it('prompts a message that waits in its queue while it asks only once the turn ends, and starts the next turn at no tries', async () => {
-  const hosted = await opened(CLAUDE);
+it('prompts a message that waits in the queue of a harness that cannot steer while it asks only once the turn ends, and starts the next turn at no tries', async () => {
+  const hosted = await opened(GROK);
   await failing(hosted, '@fail Overloaded', 5);
   await held(hosted, 'hold-resume');
   hosted.call({ kind: 'message', text: '@say first', first: false });
@@ -526,7 +527,7 @@ it('prompts a message that waits in its queue while it continues a turn Claude C
   expect(await asked(hosted)).toEqual([CONTINUE, CONTINUE, '@say second']);
 });
 
-it('steers a message sent at once while Claude Code runs a turn it started by itself into that turn once it has asked the turn to continue after its error', async () => {
+it('steers a message that arrives while Claude Code runs a turn it started by itself into that turn once it has asked the turn to continue after its error', async () => {
   const hosted = await opened(CLAUDE);
   hosted.watch(true);
   await held(hosted, 'unscripted', '@gate steered\n@hidden\n@say after');
@@ -534,7 +535,7 @@ it('steers a message sent at once while Claude Code runs a turn it started by it
   await until(() => started(hosted)[1]);
   await settle();
 
-  hosted.call({ kind: 'message', text: '@say steered', first: false, at_once: true });
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
   const message = lastCall();
   await logged(hosted, (entry) => entry.method === '_session/steering');
   await held(hosted, 'erring');

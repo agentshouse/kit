@@ -141,7 +141,7 @@ it('ends a process whose turn ended while its harness still held a steer it then
   const pid = await processOf(hosted);
   await open(hosted, 'refuse-steering');
   await open(hosted, 'hold-steering');
-  hosted.call({ kind: 'message', text: '@say steered', first: false, at_once: true });
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
   const steer = lastCall();
   await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === '_session/steering'));
   await open(hosted, 'go');

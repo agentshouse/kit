@@ -785,6 +785,8 @@ const app = agent({ name: 'adapter-double' })
     return { outcome: 'startedNewTurn' };
   })
   .onRequest('session/prompt', async ({ params, client }) => {
+    // A fifth of a second keeps the prompt out of what a steer finds running, as Claude Code's adapter queues a prompt only after awaits of its own.
+    if (existsSync(join(home, 'queue-late'))) await new Promise((resolve) => setTimeout(resolve, 200));
     prompting.add(params.sessionId);
     await replaying;
     const text = promptText(params.prompt);

@@ -335,6 +335,8 @@ class Turn {
   questions = 0;
   secrets = 0;
   prompted = false;
+  unheard = false;
+  command = false;
   steered = false;
   stopped = false;
   tries = 0;
@@ -365,7 +367,8 @@ interface Running {
 
 interface Waiting {
   call: Said;
-  atOnce: boolean;
+  order: number;
+  command: boolean;
   route: LaunchRoute;
   content: ContentBlock[];
   settle(result: KitCallResult): void;
@@ -399,6 +402,9 @@ class AgentSession {
   sentState: string | null = null;
   tokens: Spent[] = [];
   readonly waiting: Waiting[] = [];
+  arrived = 0;
+  moves = 0;
+  unsteeredAt = -1;
   sending: Promise<void> | null = null;
   readonly subagents = new Map<string, Subagents>();
   opening: Bridge | null = null;
@@ -583,7 +589,7 @@ export class AgentSessions {
     if (call.kind === 'open') return this.open(agentSession, call);
     if (call.kind === 'message') return this.message(agentSession, call);
     if (call.kind === 'take_out') return { result: Promise.resolve(this.takeOut(agentSession, call.message_id)) };
-    if (call.kind === 'steer') return { result: Promise.resolve(await this.steered(agentSession, call.message_id)) };
+    if (call.kind === 'steer') return { result: Promise.resolve(this.steered(agentSession, call.message_id)) };
     await this.launched(agentSession);
     if (call.kind === 'interrupt') {
       if (--agentSession.interrupts === 0) agentSession.interrupted = new AbortController();
@@ -618,15 +624,8 @@ export class AgentSessions {
     return {};
   }
 
-  private async steered(agentSession: AgentSession, messageId: string): Promise<KitCallResult> {
-    const index = agentSession.waiting.findIndex((waiting) => waiting.call.message_id === messageId);
-    if (index === -1) return { started: true };
-    const [waiting] = agentSession.waiting.splice(index, 1);
-    waiting!.atOnce = true;
-    if (agentSession.turns.size > 0) await this.atOnce(agentSession, waiting!);
-    else this.ahead(agentSession, waiting!);
-    this.next(agentSession);
-    return {};
+  private steered(agentSession: AgentSession, messageId: string): KitCallResult {
+    return agentSession.waiting.some((waiting) => waiting.call.message_id === messageId) ? {} : { started: true };
   }
 
   private async open(agentSession: AgentSession, call: KitCallOf<'open'>): Promise<{ result: Promise<KitCallResult> }> {
@@ -685,9 +684,10 @@ export class AgentSessions {
   private async message(agentSession: AgentSession, call: Said): Promise<{ result: Promise<KitCallResult> }> {
     const content: ContentBlock[] = call.recent === undefined ? [] : [{ type: 'text', text: call.recent }];
     let route: LaunchRoute;
+    let text: string;
     try {
       route = agentSessionRoute(await this.route(agentSession, call.agent_id), call);
-      const text = call.compact === true ? compactCommand(route.harness, call.text) : call.text;
+      text = call.compact === true ? compactCommand(route.harness, call.text) : call.text;
       content.push({ type: 'text', text });
       if (call.message_id !== null) content.push(...(await this.transcribed(agentSession, call.message_id, text)));
       if (agentSession.kills > 0) throw new Error(KILLED);
@@ -697,37 +697,24 @@ export class AgentSessions {
     }
     agentSession.preparing = null;
     const { promise, resolve: settle } = Promise.withResolvers<KitCallResult>();
-    const waiting: Waiting = { call, atOnce: call.at_once === true, route, content, settle };
-    if (call.at_once === true && agentSession.turns.size > 0) await this.atOnce(agentSession, waiting);
-    else agentSession.waiting.push(waiting);
+    agentSession.waiting.push({ call, order: ++agentSession.arrived, command: text.startsWith('/'), route, content, settle });
     this.next(agentSession);
     return { result: promise };
   }
 
-  private async atOnce(agentSession: AgentSession, waiting: Waiting): Promise<void> {
-    while (agentSession.sending !== null) await agentSession.sending;
-    if ([...agentSession.turns].some((turn) => turn.asking)) {
-      this.ahead(agentSession, waiting);
-      return;
-    }
-    const running = agentSession.running;
-    if (running !== null && agentSession.turns.size > 0 && steers(running.adapter)) {
-      agentSession.sending = this.steer(agentSession, running, waiting);
-      await agentSession.sending;
-      agentSession.sending = null;
-      this.timeIdleEnd(agentSession);
-      return;
-    }
-    this.ahead(agentSession, waiting);
-    if (agentSession.turns.size > 0) await this.cancel(agentSession);
-  }
-
-  private ahead(agentSession: AgentSession, waiting: Waiting): void {
-    const behind = agentSession.waiting.findIndex((held) => !held.atOnce);
+  private putBack(agentSession: AgentSession, waiting: Waiting): void {
+    const behind = agentSession.waiting.findIndex((held) => held.order > waiting.order);
     agentSession.waiting.splice(behind === -1 ? agentSession.waiting.length : behind, 0, waiting);
   }
 
+  private steerable(agentSession: AgentSession): Running | null {
+    const running = agentSession.running;
+    if (running === null || !steers(running.adapter) || agentSession.unsteeredAt === agentSession.moves) return null;
+    return [...agentSession.turns].some((turn) => turn.asking || turn.command) ? null : running;
+  }
+
   private async steer(agentSession: AgentSession, running: Running, waiting: Waiting): Promise<void> {
+    const moves = agentSession.moves;
     const opened = Promise.withResolvers<string | null>();
     const claimed = Promise.withResolvers<Turn>();
     const steering: Steering = { opened: opened.promise, claim: claimed.resolve };
@@ -748,7 +735,8 @@ export class AgentSessions {
     const begun = agentSession.steering !== steering;
     if (!begun) agentSession.steering = null;
     if (outcome === 'promptRequired') {
-      this.ahead(agentSession, waiting);
+      agentSession.unsteeredAt = moves;
+      this.putBack(agentSession, waiting);
     } else if (took) {
       if (outcome === 'injected') {
         for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
@@ -763,14 +751,30 @@ export class AgentSessions {
   }
 
   private next(agentSession: AgentSession): void {
-    if (this.stopping || agentSession.sending !== null || agentSession.turns.size > 0) return;
+    if (this.stopping || agentSession.sending !== null) return;
+    if (agentSession.turns.size > 0) {
+      this.steerNext(agentSession);
+      return;
+    }
     const waiting = agentSession.waiting.shift();
     if (waiting === undefined) {
       const step = agentSession.preparing ?? (agentSession.launch === null ? null : 'harness_session');
       if (agentSession.starting !== step) this.starts(agentSession, step);
       return;
     }
-    agentSession.sending = this.send(agentSession, waiting).finally(() => {
+    this.sends(agentSession, this.send(agentSession, waiting));
+  }
+
+  private steerNext(agentSession: AgentSession): void {
+    const running = this.steerable(agentSession);
+    const index = agentSession.waiting.findIndex((waiting) => !waiting.command);
+    if (running === null || index === -1) return;
+    const [waiting] = agentSession.waiting.splice(index, 1);
+    this.sends(agentSession, this.steer(agentSession, running, waiting!));
+  }
+
+  private sends(agentSession: AgentSession, sending: Promise<void>): void {
+    agentSession.sending = sending.finally(() => {
       agentSession.sending = null;
       this.next(agentSession);
       this.timeIdleEnd(agentSession);
@@ -818,6 +822,7 @@ export class AgentSessions {
     const turn = this.prompt(agentSession, [...prompt, ...waiting.content], call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );
+    turn.command = waiting.command;
     void turn.reported.then(() => waiting.settle(result));
   }
 
@@ -1208,6 +1213,7 @@ export class AgentSessions {
       () => this.sendSubagents(agentSession, turn),
     );
     agentSession.turns.add(turn);
+    agentSession.moves++;
     const steering = agentSession.steering;
     agentSession.steering = null;
     steering?.claim(turn);
@@ -1270,6 +1276,8 @@ export class AgentSessions {
   private prompted(agentSession: AgentSession, turn: Turn, prompt: ContentBlock[]): void {
     const running = agentSession.running!;
     agentSession.prompted = running.sessionId;
+    agentSession.moves++;
+    turn.unheard = true;
     running.adapter.connection.agent.request('session/prompt', { sessionId: running.sessionId, prompt }).then(
       (answer) => {
         this.took(turn);
@@ -1316,20 +1324,22 @@ export class AgentSessions {
     if (!restarted) this.process(agentSession, false);
     if (agentSession.kills > 0) return this.end(agentSession, turn, { failure: 'killed', cause: KILLED });
     if (agentSession.running === null) return this.end(agentSession, turn, errored, errored.notice);
-    const atOnce = agentSession.waiting[0]?.atOnce === true;
-    if (turn.stopped || (atOnce && !steers(agentSession.running.adapter))) return this.end(agentSession, turn, null);
+    if (turn.stopped) return this.end(agentSession, turn, null);
     agentSession.turn ??= turn;
     turn.prompted = true;
     turn.content.add({ type: 'notice', kind: 'retry', text: `${errored.notice} (try ${turn.tries} of ${TRIES})` });
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
-    const held: Waiting[] = [];
-    while (agentSession.waiting[0]?.atOnce === true) held.push(agentSession.waiting.shift()!);
-    for (const waiting of held) await this.atOnce(agentSession, waiting);
+    this.next(agentSession);
   }
 
   private started(agentSession: AgentSession): Turn {
-    const turn = agentSession.turn ?? this.begin(agentSession);
+    const held = agentSession.turn;
+    const turn = held ?? this.begin(agentSession);
+    const moved = held === null || turn.unheard;
+    if (turn.unheard) agentSession.moves++;
+    turn.unheard = false;
     this.took(turn);
+    if (moved) this.next(agentSession);
     return turn;
   }
 
