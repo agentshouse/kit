@@ -451,7 +451,7 @@ class GrokWork extends Work {
       case '_x.ai/queue/changed':
         return this.queued(params!.sessionId, params!);
       case '_x.ai/session/prompt_complete':
-        return this.settle(params!.sessionId, params!.promptId, true);
+        return this.settle(params!.sessionId, params!.promptId);
       case '_x.ai/task_backgrounded':
         this.tasks.set(update!.task_id, RUNS_WAIT.test(update!.command ?? ''));
         return;
@@ -487,7 +487,7 @@ class GrokWork extends Work {
     switch (update.sessionUpdate) {
       case 'turn_completed':
         if (this.running.get(session) === update.prompt_id) this.running.delete(session);
-        if (!this.prompted.delete(update.prompt_id)) this.settle(session, update.prompt_id, false);
+        if (!this.prompted.delete(update.prompt_id)) this.settle(session, update.prompt_id);
         return;
       case 'subagent_spawned':
         this.subagents.add(update.subagent_id);
@@ -519,9 +519,9 @@ class GrokWork extends Work {
     for (const report of this.reports.values()) if (report.session === session) report.turn ??= prompt;
   }
 
-  private settle(session: string, turn: string, prompted: boolean): void {
+  private settle(session: string, turn: string): void {
     for (const [prompt, report] of this.reports) {
-      if (report.session === session && report.turn === turn && (prompted || report.subagent)) this.reports.delete(prompt);
+      if (report.subagent && report.session === session && report.turn === turn) this.reports.delete(prompt);
     }
   }
 }

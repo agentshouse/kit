@@ -371,6 +371,29 @@ it('waits on Runs over Grok Build’s recorded background command whose command 
   await reportedAfterTurn(hosted, await written(hosted, 'grok-runs', lines), lines, 'runs');
 });
 
+it('keeps a Grok Build Session working over a background command that ends during the turn its harness started to report another, until the turn that reports it has ended', async () => {
+  const hosted = await opened('grok-build');
+  const idles = hosted.idles.length;
+  const lines = recorded('grok-shell');
+  const first = lines.find((line) => line.method === '_x.ai/task_backgrounded')!.params.update.task_id as string;
+  const backgrounded = emit('_x.ai/task_backgrounded', { update: { sessionUpdate: 'task_backgrounded', task_id: 'task-2', command: 'sleep 9' } });
+  const completed = (task: string) => emit('_x.ai/task_completed', { update: { sessionUpdate: 'task_completed', task_snapshot: { task_id: task }, will_wake: true } });
+  const turn = (prompt: string) => [queue([], prompt), notification({ sessionUpdate: 'turn_completed', prompt_id: prompt, stop_reason: 'end_turn' })];
+  const [startFirst, endFirst] = turn(`task-completed-${first}`);
+  const later = ['@gate go', startFirst!, completed(first), completed('task-2'), endFirst!, ...turn('task-completed-task-2'), '@ping'].join(';');
+  const from = activities(hosted).length;
+  hosted.call({ kind: 'message', text: `@play ${fixture('grok-shell')} 0 ${turnEnd(lines)}\n${backgrounded}\n@unprompted 0 ${later}`, first: false });
+  await until(() => ended(hosted)[0]);
+
+  await writeFile(join(hosted.home, 'go'), '');
+
+  await until(() => hosted.idles[idles]);
+  expect(ended(hosted)).toHaveLength(3);
+  const reported = activities(hosted).slice(from);
+  expect(reported.at(-1)).toEqual(IDLE);
+  expect(reported.slice(0, -1)).not.toContainEqual(IDLE);
+});
+
 function grokPrompt(lines: Recorded[]): string {
   return lines.find((line) => line.method === '_x.ai/queue/changed' && line.params.runningPromptId)!.params.runningPromptId as string;
 }
