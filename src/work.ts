@@ -431,7 +431,6 @@ interface Report {
 
 class GrokWork extends Work {
   private readonly running = new Map<string, string>();
-  private readonly prompted = new Set<string>();
   private readonly tasks = new Map<string, boolean>();
   private readonly subagents = new Set<string>();
   private readonly schedules = new Set<string>();
@@ -449,9 +448,7 @@ class GrokWork extends Work {
     const update = params?.update as Fields | undefined;
     switch (message.method) {
       case '_x.ai/queue/changed':
-        return this.queued(params!.sessionId, params!);
-      case '_x.ai/session/prompt_complete':
-        return this.settle(params!.sessionId, params!.promptId);
+        return this.queued(params!.sessionId, params!.runningPromptId);
       case '_x.ai/task_backgrounded':
         this.tasks.set(update!.task_id, RUNS_WAIT.test(update!.command ?? ''));
         return;
@@ -487,8 +484,7 @@ class GrokWork extends Work {
     switch (update.sessionUpdate) {
       case 'turn_completed':
         if (this.running.get(session) === update.prompt_id) this.running.delete(session);
-        if (!this.prompted.delete(update.prompt_id)) this.settle(session, update.prompt_id);
-        return;
+        return this.settle(session, update.prompt_id);
       case 'subagent_spawned':
         this.subagents.add(update.subagent_id);
         return;
@@ -507,9 +503,7 @@ class GrokWork extends Work {
     this.reports.set(prompt, { session, subagent, turn: this.running.get(session) ?? null });
   }
 
-  private queued(session: string, queue: Fields): void {
-    for (const entry of queue.entries as Fields[]) this.prompted.add(entry.id);
-    const prompt = queue.runningPromptId as string | null | undefined;
+  private queued(session: string, prompt: string | null | undefined): void {
     if (prompt === undefined || prompt === null) {
       this.running.delete(session);
       return;

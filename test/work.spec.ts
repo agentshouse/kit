@@ -443,7 +443,7 @@ it('takes a Grok Build sub-agent’s report as reaching the Agent in the turn Gr
   expect(activities(hosted).at(-1)).toEqual(IDLE);
 });
 
-it('takes a Grok Build sub-agent’s report that ended between turns as reaching the Agent in the next prompt Kit sends, once its prompt_complete came', async () => {
+it('takes a Grok Build sub-agent’s report that ended between turns as reaching the Agent in the next prompt Kit sends, once that turn has ended', async () => {
   const hosted = await opened('grok-build');
   const idles = hosted.idles.length;
   await subagentLeftRunning(hosted, []);
