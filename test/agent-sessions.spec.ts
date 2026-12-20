@@ -1014,6 +1014,38 @@ it.each(['codex-acp', 'claude-agent-acp'])('steers a message that waited while %
   expect(starts.map((turn) => without(turn, 'session', 'turn'))).toEqual([{ message_id: first }]);
 });
 
+it.each(['codex-acp', 'claude-agent-acp'])("returns the Result of a message it steers into a %s turn only once House has answered that turn's start, and reports the turn's end only once House has that Result", async (kind) => {
+  const hosted = await opened(kind);
+  const release = gated(hosted, 'first');
+  const started = Promise.withResolvers<void>();
+  const returned = Promise.withResolvers<void>();
+  hosted.house.route('POST', '/kit/turns/start', async (request) => {
+    hosted.turns.push(request);
+    await started.promise;
+    return { body: {} };
+  });
+  hosted.call({ kind: 'message', text: '@gate first\n@say first', first: false });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+  const second = lastCall();
+  hosted.house.route('POST', '/kit/kit-calls/results/return', async (request) => {
+    hosted.results.push(request);
+    if (idOf(request, 'call') === second) await returned.promise;
+    return { body: {} };
+  });
+
+  await until(async () => (await hosted.adapterLog()).some((entry) => entry.method === '_session/steering'));
+  await settle();
+  expect(hosted.results.filter((result) => idOf(result, 'call') === second)).toEqual([]);
+  started.resolve();
+  expect(await hosted.result(second)).toEqual({});
+  await release();
+  await settle();
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toEqual([]);
+  returned.resolve();
+  expect(await ends(hosted, 1)).toEqual([{ text: 'secondfirst' }]);
+});
+
 it('steers a message again at the first event of a prompt Claude Code had not queued yet when it answered the steer that it held no turn', async () => {
   const hosted = await opened('claude-agent-acp');
   await writeFile(join(hosted.home, 'queue-late'), '');

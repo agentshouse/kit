@@ -346,6 +346,7 @@ class Turn {
   quietUntil = Infinity;
   images = 0;
   readonly uploads: Promise<unknown>[] = [];
+  readonly returns: Promise<unknown>[] = [];
   reported: Promise<unknown> = Promise.resolve();
 
   constructor(emit: (operation: Operation) => void, settled: () => void) {
@@ -457,6 +458,7 @@ export class AgentSessions {
   private readonly kit: Kit;
   private readonly agentSessions = new Map<string, AgentSession>();
   private readonly questions = new Map<string, Question>();
+  private readonly returns = new Map<string, Promise<void>>();
   private reporting = 0;
   private watched = false;
   private stopping = false;
@@ -467,7 +469,7 @@ export class AgentSessions {
   }
 
   call(call: AgentSessionCall): void {
-    void this.kit.calls.carry(call.input_id, () => {
+    const returned = this.kit.calls.carry(call.input_id, () => {
       const agentSession = this.agentSession(call.session_id);
       if (call.kind === 'kill') {
         agentSession.kills++;
@@ -484,6 +486,9 @@ export class AgentSessions {
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));
     });
+    if (call.kind !== 'message' || this.returns.has(call.input_id)) return;
+    this.returns.set(call.input_id, returned);
+    void returned.finally(() => this.returns.delete(call.input_id));
   }
 
   stoppable(): boolean {
@@ -745,8 +750,14 @@ export class AgentSessions {
       const { call } = waiting;
       const result: KitCallResult = call.first === true && running.sessionId !== call.harness_session_id ? { harness_session_id: running.sessionId } : {};
       this.kit.calls.keepResult(call.input_id, result);
-      if (begun) void claimed.promise.then((turn) => turn.reported).then(() => waiting.settle(result));
-      else waiting.settle(result);
+      if (begun) {
+        void claimed.promise.then((turn) => turn.reported).then(() => waiting.settle(result));
+        return;
+      }
+      const turns = [...agentSession.turns];
+      const returned = this.returns.get(call.input_id);
+      if (returned !== undefined) for (const turn of turns) turn.returns.push(returned);
+      void Promise.all(turns.map((turn) => turn.reported)).then(() => waiting.settle(result));
     } else {
       const cause = outcome instanceof Error ? outcome : new Error(`the harness answered ${JSON.stringify(outcome)}`);
       waiting.settle({ refused: refusal(agentSession, new NotStarted(UNSTEERED, { cause })) });
@@ -1247,7 +1258,7 @@ export class AgentSessions {
     const tokens = agentSession.tokens;
     agentSession.tokens = [];
     if (tokens.length > 0) this.stated(agentSession, { tokens: addedTokens(agentSession.state.tokens, tokens) });
-    const body = Promise.allSettled(turn.uploads).then(() => ({
+    const body = Promise.allSettled([...turn.uploads, ...turn.returns]).then(() => ({
       ...turnOf(agentSession, turn),
       content: { parts: turn.content.parts, tokens, state: agentSession.state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
       ...(failed === null ? {} : { failed: failed.failure }),
