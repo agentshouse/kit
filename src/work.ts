@@ -423,9 +423,104 @@ class CodexWork extends Work {
   }
 }
 
+interface Report {
+  session: string;
+  subagent: boolean;
+  turn: string | null;
+}
+
 class GrokWork extends Work {
+  private readonly running = new Map<string, string>();
+  private readonly prompted = new Set<string>();
+  private readonly tasks = new Map<string, boolean>();
+  private readonly subagents = new Set<string>();
+  private readonly schedules = new Set<string>();
+  private readonly goals = new Set<string>();
+  private readonly reports = new Map<string, Report>();
+
+  protected override take(message: Message): void {
+    super.take(message);
+    const params = message.params as Fields | undefined;
+    const update = params?.update as Fields | undefined;
+    switch (message.method) {
+      case '_x.ai/queue/changed':
+        return this.queued(params!.sessionId, params!);
+      case '_x.ai/session/prompt_complete':
+        return this.settle(params!.sessionId, params!.promptId, true);
+      case '_x.ai/task_backgrounded':
+        this.tasks.set(update!.task_id, RUNS_WAIT.test(update!.command ?? ''));
+        return;
+      case '_x.ai/task_completed':
+        this.tasks.delete(update!.task_snapshot.task_id);
+        return this.reported(params!.sessionId, update!, `task-completed-${update!.task_snapshot.task_id}`, false);
+      case '_x.ai/scheduled_task_created':
+        this.schedules.add(update!.task_id);
+        return;
+      case '_x.ai/scheduled_task_deleted':
+        this.schedules.delete(update!.task_id);
+        return;
+      case '_x.ai/session_notification':
+        return this.notified(params!.sessionId, update!);
+    }
+  }
+
   override shown(): Shown {
-    return 'work';
+    const jobs = super.shown();
+    if (
+      jobs === 'work' ||
+      this.running.size > 0 ||
+      this.subagents.size > 0 ||
+      this.schedules.size > 0 ||
+      this.goals.size > 0 ||
+      this.reports.size > 0
+    ) {
+      return 'work';
+    }
+    return joined(jobs, shown(this.tasks.values()));
+  }
+
+  private notified(session: string, update: Fields): void {
+    switch (update.sessionUpdate) {
+      case 'turn_completed':
+        if (this.running.get(session) === update.prompt_id) this.running.delete(session);
+        if (!this.prompted.delete(update.prompt_id)) this.settle(session, update.prompt_id, false);
+        return;
+      case 'subagent_spawned':
+        this.subagents.add(update.subagent_id);
+        return;
+      case 'subagent_finished':
+        this.subagents.delete(update.subagent_id);
+        this.running.delete(update.child_session_id);
+        for (const [prompt, report] of this.reports) if (report.session === update.child_session_id) this.reports.delete(prompt);
+        return this.reported(session, update, `subagent-completed-${update.subagent_id}`, true);
+      case 'goal_updated':
+        if (update.status === 'active') this.goals.add(update.goal_id);
+        else this.goals.delete(update.goal_id);
+        return;
+    }
+  }
+
+  private reported(session: string, update: Fields, prompt: string, subagent: boolean): void {
+    if (update.will_wake !== true || this.running.get(session) === prompt) return;
+    this.reports.set(prompt, { session, subagent, turn: this.running.get(session) ?? null });
+  }
+
+  private queued(session: string, queue: Fields): void {
+    for (const entry of queue.entries as Fields[]) this.prompted.add(entry.id);
+    const prompt = queue.runningPromptId as string | null | undefined;
+    if (prompt === undefined || prompt === null) {
+      this.running.delete(session);
+      return;
+    }
+    this.running.set(session, prompt);
+    this.reports.delete(prompt);
+    for (const report of this.reports.values()) if (report.session === session) report.turn ??= prompt;
+  }
+
+  private settle(session: string, turn: string, prompted: boolean): void {
+    for (const [prompt, report] of this.reports) {
+      if (report.session === session && report.turn === turn && (prompted || report.subagent)) this.reports.delete(prompt);
+    }
   }
 }
 

@@ -322,17 +322,68 @@ it('reports a Codex Session idle once its turn ends, even with its memory featur
   await stays(hosted, 'hello', true);
 });
 
-it('keeps every Grok Session busy until its process exits', async () => {
-  const hosted = await hostKit([{ harness: 'grok-build' }]);
-  await until(() => hosted.idles[0]);
-  hosted.call({ kind: 'open' });
-  await hosted.result(lastCall());
+const IDLE = { turn: 'ended', secret: false, background: false };
+
+function activities(hosted: Hosted): unknown[] {
+  return hosted.connection.oneWayCalls.filter(({ type }) => type === 'activity').map(({ turn, secret, background }) => ({ turn, secret, background }));
+}
+
+function turnEnd(lines: Recorded[]): number {
+  const prompt = lines.find((line) => line.method === '_x.ai/queue/changed' && line.params.runningPromptId)!.params.runningPromptId as string;
+  const end = lines.findIndex((line) => line.params.update?.sessionUpdate === 'turn_completed' && line.params.update.prompt_id === prompt) + 1;
+  return lines[end]?.method === '_x.ai/session/prompt_complete' ? end + 1 : end;
+}
+
+async function reportedAfterTurn(hosted: Hosted, path: string, lines: Recorded[], background: unknown): Promise<void> {
+  const idles = hosted.idles.length;
+  const turns = ended(hosted).length;
+  const end = turnEnd(lines);
+  const from = activities(hosted).length;
+  hosted.call({ kind: 'message', text: `@play ${path} 0 ${end}\n@unprompted 0 @gate go;@play ${path} ${end}`, first: false });
+  await until(() => ended(hosted)[turns]);
   await settle();
-  expect(hosted.idles).toHaveLength(1);
+  expect(hosted.idles).toHaveLength(idles);
+  expect(activities(hosted).at(-1)).toEqual({ turn: 'ended', secret: false, background });
 
-  hosted.call({ kind: 'kill' });
+  await writeFile(join(hosted.home, 'go'), '');
 
-  await until(() => hosted.idles[1]);
+  await until(() => hosted.idles[idles]);
+  expect(ended(hosted)).toHaveLength(turns + 2);
+  const reported = activities(hosted).slice(from);
+  expect(reported.at(-1)).toEqual(IDLE);
+  expect(reported.slice(0, -1)).not.toContainEqual(IDLE);
+}
+
+it.each([
+  ['background command', 'grok-shell'],
+  ['background sub-agent', 'grok-subagent'],
+  ['background command that ends during the turn', 'grok-shell-in-turn'],
+])('keeps a Grok Build Session working over its recorded %s until the turn its report starts has ended', async (_form, name) => {
+  const hosted = await opened('grok-build');
+
+  await reportedAfterTurn(hosted, fixture(name), recorded(name), true);
+});
+
+it('waits on Runs over Grok Build’s recorded background command whose command runs house agent run, until the turn its end starts has ended', async () => {
+  const hosted = await opened('grok-build');
+  const lines = recorded('grok-shell').map((line) => JSON.parse(JSON.stringify(line).replaceAll('"command":"sleep 6"', '"command":"house agent run -"')) as Recorded);
+
+  await reportedAfterTurn(hosted, await written(hosted, 'grok-runs', lines), lines, 'runs');
+});
+
+it.each([
+  ['sub-agent whose report it took into the turn', 'grok-subagent-in-turn'],
+  ['sub-agent it waited for', 'grok-subagent-foreground'],
+  ['background command it killed', 'grok-shell-killed'],
+])('reports a Grok Build Session idle once its turn ends over its recorded %s', async (_form, name) => {
+  const hosted = await opened('grok-build');
+  const idles = hosted.idles.length;
+
+  hosted.call({ kind: 'message', text: `@play ${fixture(name)}`, first: false });
+
+  await until(() => hosted.idles[idles]);
+  expect(ended(hosted)).toHaveLength(1);
+  expect(activities(hosted).at(-1)).toEqual(IDLE);
 });
 
 it('keeps work whose end never arrives busy until the Session process exits', async () => {

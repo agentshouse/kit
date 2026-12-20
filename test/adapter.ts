@@ -84,6 +84,8 @@ const options = () => SESSION_OPTIONS[kind]!(models, model, effort, mode, collab
 const cancelled = new Map<string, () => void>();
 const prompting = new Set<string>();
 const turning = new Set<string>();
+const woken = new Set<string>();
+const WAKE_PROMPT = 'task-completed-1';
 let spent: Record<string, unknown> = {};
 const steers = kind !== 'grok-build';
 let forms = true;
@@ -301,7 +303,8 @@ async function subagent(client: AgentContext, sessionId: string, task: string) {
 async function turnStarted(client: AgentContext, sessionId: string) {
   turning.add(sessionId);
   if (kind === 'grok-build') {
-    await client.notify('_x.ai/queue/changed', { sessionId, entries: [], runningPromptId: 'task-completed-1' });
+    woken.add(sessionId);
+    await client.notify('_x.ai/queue/changed', { sessionId, entries: [], runningPromptId: WAKE_PROMPT });
   } else if (kind === 'claude-agent-acp') {
     await client.notify('session/update', {
       sessionId,
@@ -318,9 +321,10 @@ async function turnStarted(client: AgentContext, sessionId: string) {
 async function turnEnded(client: AgentContext, sessionId: string) {
   turning.delete(sessionId);
   if (kind === 'grok-build') {
+    const prompt = woken.delete(sessionId) ? { prompt_id: WAKE_PROMPT } : {};
     await client.notify('_x.ai/session_notification', {
       sessionId,
-      update: { sessionUpdate: 'turn_completed', stop_reason: 'end_turn' },
+      update: { sessionUpdate: 'turn_completed', ...prompt, stop_reason: 'end_turn' },
     });
   } else if (kind === 'claude-agent-acp') {
     await client.notify('session/update', {

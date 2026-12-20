@@ -245,6 +245,12 @@ function recorded(fixture: string, kind: string): string {
   return update(event.params.update);
 }
 
+function grokRecorded(fixture: string, matches: (update: Record<string, unknown>) => boolean): string {
+  const lines = readFileSync(new URL(`./fixtures/${fixture}.jsonl`, import.meta.url), 'utf8').trim().split('\n');
+  const { method, params } = lines.map((line) => JSON.parse(line)).find((line) => matches(line.params.update ?? {}))!;
+  return emitted({ method, params: { ...params, sessionId: '$SESSION' } });
+}
+
 const CRON = { claudeCode: { toolName: 'CronCreate' } };
 const DELETE = { claudeCode: { toolName: 'CronDelete' } };
 
@@ -277,6 +283,18 @@ const FORMS: [string, string, string, string][] = [
     'a backgrounded shell',
     recorded('codex-terminal', 'async_task_spawned'),
     recorded('codex-terminal', 'async_task_state_update'),
+  ],
+  [
+    'grok-build',
+    'a scheduled prompt',
+    grokRecorded('events/grok-schedule', (update) => update.sessionUpdate === 'scheduled_task_created'),
+    grokRecorded('events/grok-schedule', (update) => update.sessionUpdate === 'scheduled_task_deleted'),
+  ],
+  [
+    'grok-build',
+    'an active goal',
+    grokRecorded('work/grok-goal', (update) => update.status === 'active'),
+    grokRecorded('work/grok-goal', (update) => update.status === 'infra_paused'),
   ],
 ];
 
