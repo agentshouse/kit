@@ -36,13 +36,9 @@ export function houseLines(): string[] {
   return agentInstructions(root === houseFolder() ? undefined : root);
 }
 
-export function houseInstructions(): string {
-  return houseLines().join('\n');
-}
-
-export async function folderInstructions(folder: string, reads: boolean): Promise<string> {
-  const house = houseInstructions();
-  const read = reads ? '' : await readFile(join(folder, 'AGENTS.md'), 'utf8').catch(() => '');
-  const rest = read.startsWith(`${house}\n`) ? read.slice(house.length + 1) : read;
-  return [house, rest.trim()].filter((part) => part !== '').join('\n\n');
+export async function folderThenHead(folder: string, head: string): Promise<string> {
+  const read = (await readFile(join(folder, 'AGENTS.md'), 'utf8').catch(() => '')).trim();
+  const repeated = [agentInstructions(workspaceRoot()), agentInstructions()].map((lines) => lines.join('\n')).find((lines) => head.endsWith(lines));
+  const rest = repeated !== undefined && read.startsWith(houseLines().join('\n')) ? head.slice(0, -repeated.length).trim() : head;
+  return [read, rest].filter((part) => part !== '').join('\n\n');
 }

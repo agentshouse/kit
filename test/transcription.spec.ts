@@ -1,11 +1,10 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { asked, ATTACHMENTS, link } from './attachments.ts';
 import { idOf, settle, until, type Answer, type Received } from './double.ts';
-import { hostKit, lastCall, lastMessage, opened, type Hosted } from './environment.ts';
+import { headOf, hostKit, lastCall, lastMessage, opened, type Hosted } from './environment.ts';
 import { accountOf } from './kit.ts';
 
 const NOTE = `${ATTACHMENTS}/note.ogg?key=k_1`;
@@ -108,15 +107,15 @@ it('asks House once for a file the message links twice', async () => {
   expect(asked(hosted)).toEqual([['agent-session-1', lastMessage(), NOTE]]);
 });
 
-it("writes a first message as House's instructions, then the primer it carries, then its text and its audio's transcripts, asking nothing for a link of the primer", async () => {
+it("writes a first message as what House sent for it, then the primer it carries, then its text and its audio's transcripts, asking nothing for a link of the primer", async () => {
   const hosted = await hostKit();
   hosted.transcribed = heard({ [NOTE]: NOTE_SAID, [VOICE]: VOICE_SAID });
   const recent = `Earlier in this Session, the owner sent ${link(VOICE)}`;
   const text = `listen ${link(NOTE)}`;
 
-  hosted.call({ kind: 'message', text, recent, first: true });
+  hosted.call({ kind: 'message', text, recent, first: true, head: headOf('Writer') });
 
-  expect(await prompted(hosted, 0)).toEqual([block(agentInstructions().join('\n')), block(recent), block(text), transcribed(NOTE, NOTE_SAID)]);
+  expect(await prompted(hosted, 0)).toEqual([block(headOf('Writer')), block(recent), block(text), transcribed(NOTE, NOTE_SAID)]);
   expect(asked(hosted)).toEqual([['agent-session-1', lastMessage(), NOTE]]);
 });
 

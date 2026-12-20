@@ -38,7 +38,7 @@ import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } 
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import { agentBase } from './home.ts';
 import type { Calls } from './calls.ts';
-import { folderInstructions, houseInstructions, shellDocument } from './instructions.ts';
+import { folderThenHead, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { unreached } from './hold.ts';
@@ -423,7 +423,6 @@ class AgentSession {
   told: Starting | null = null;
   untold = false;
   shown: ReturnType<typeof setTimeout> | null = null;
-  place: Place | null = null;
   activity: Activity = IDLE;
   reported: string | null = JSON.stringify(IDLE);
   restedAt = 0;
@@ -613,7 +612,7 @@ export class AgentSessions {
       const question = this.questions.get(call.interaction_id);
       if (question === undefined) {
         const text = answerMessage(call.request, call.response);
-        return this.message(agentSession, { ...call, text, first: false, message_id: null });
+        return this.message(agentSession, { ...call, text, first: false, head: null, message_id: null });
       }
       question.answer(call.response);
     }
@@ -718,7 +717,14 @@ export class AgentSessions {
     return [...agentSession.turns].some((turn) => turn.asking) ? null : running;
   }
 
+  private async composed(agentSession: AgentSession, { call, route, content }: Waiting): Promise<ContentBlock[]> {
+    if (call.head === null) return content;
+    const unread = HARNESSES[route.harness]!.reads === null ? this.kit.copies.roomFolderAt(agentSession.id) : null;
+    return [{ type: 'text', text: unread === null ? call.head : await folderThenHead(unread, call.head) }, ...content];
+  }
+
   private async steer(agentSession: AgentSession, running: Running, waiting: Waiting): Promise<void> {
+    const prompt = await this.composed(agentSession, waiting);
     const moves = agentSession.moves;
     const opened = Promise.withResolvers<string | null>();
     const claimed = Promise.withResolvers<Turn>();
@@ -728,7 +734,7 @@ export class AgentSessions {
     try {
       ({ outcome } = await running.adapter.connection.agent.request<{ outcome?: unknown }>('_session/steering', {
         sessionId: running.sessionId,
-        prompt: waiting.content,
+        prompt,
         _meta: { steering: { idleBehavior: 'promptRequired' } },
       }));
     } catch (error) {
@@ -799,7 +805,7 @@ export class AgentSessions {
     const { call } = waiting;
     let result: KitCallResult = {};
     let started = false;
-    const prompt: ContentBlock[] = [];
+    let prompt: ContentBlock[];
     try {
       if (agentSession.running === null) {
         this.starts(agentSession, 'harness_session');
@@ -815,11 +821,7 @@ export class AgentSessions {
       if (started || (call.first === true && session !== call.harness_session_id)) {
         result = { harness_session_id: session };
       }
-      const place = agentSession.place!;
-      if (call.first === true) {
-        const reads = HARNESSES[waiting.route.harness]!.reads !== null;
-        prompt.push({ type: 'text', text: place.room ? await folderInstructions(place.directory, reads) : houseInstructions() });
-      }
+      prompt = await this.composed(agentSession, waiting);
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
       this.starts(agentSession, null);
@@ -833,7 +835,7 @@ export class AgentSessions {
       return;
     }
     this.starts(agentSession, null);
-    const turn = this.prompt(agentSession, [...prompt, ...waiting.content], call.message_id, () =>
+    const turn = this.prompt(agentSession, prompt, call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );
     void turn.reported.then(() => waiting.settle(result));
@@ -1012,7 +1014,6 @@ export class AgentSessions {
       bridge.close();
       throw agentSession.kills > 0 ? new Error(KILLED) : error;
     }
-    agentSession.place = place;
     agentSession.opening = bridge;
     const work = workFor(
       route.harness,

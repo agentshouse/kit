@@ -96,7 +96,6 @@ interface Placed {
 
 export interface Place {
   directory: string;
-  room: boolean;
   name: string | null;
   code: string | null;
 }
@@ -1313,7 +1312,7 @@ export class LocalCopies {
     const held = this.places.get(agentSession) ?? {};
     if (opening === null) {
       if (held.room !== undefined) await this.entered(held.room).catch(logged);
-      return { directory: held.session ?? launch, room: held.room !== undefined, name: null, code: held.run?.code ?? null };
+      return { directory: held.session ?? launch, name: null, code: held.run?.code ?? null };
     }
     const reached = opening.room_ref === null ? null : await this.reachedRoom(opening.room_ref);
     if (reached !== null) await this.entered(reached.room_ref).catch(logged);
@@ -1336,7 +1335,12 @@ export class LocalCopies {
         ...(opening.run === undefined ? {} : { run: code === undefined ? {} : { code } }),
       }),
     );
-    return { directory, room: reached !== null, name: opening.run?.name ?? opening.name, code: code ?? null };
+    return { directory, name: opening.run?.name ?? opening.name, code: code ?? null };
+  }
+
+  roomFolderAt(agentSession: string): string | null {
+    const held = this.places.get(agentSession);
+    return held?.room === undefined ? null : held.session!;
   }
 
   private async roomFolderOf(room: LocalCopyRoom): Promise<string> {

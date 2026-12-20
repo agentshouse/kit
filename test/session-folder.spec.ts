@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until } from './double.ts';
-import { clocked, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
+import { clocked, headOf, hostKit, lastCall, roleOf, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
 import { cleared, temporaryDirectory } from './kit.ts';
 import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
@@ -166,29 +166,59 @@ it("opens every Claude Code session, a Run's and its owner's alike, with the nam
   expect((await logged(hosted, '_x.ai/session/rename')).map((entry) => entry.params)).toEqual([{ sessionId: scouted, title: 'scout-4' }]);
 });
 
-it("opens a first prompt in a Room's folder with House's lines and nothing after them for a harness that reads the folder's file, and the rest of the folder's AGENTS.md after them for one that reads neither, with no read of owner-rules.md", async () => {
-  const routes = [{}, { harness: 'claude-agent-acp' }, { harness: 'grok-build' }];
-  const hosted = await hostKit(routes);
+it("opens the first prompt of each Agent's Session in one Room's folder with what House sent for it, and for a harness that reads neither file with the folder's AGENTS.md whole before it, House's lines standing at its top alone, with no read of owner-rules.md", async () => {
+  const grok = { harness: 'grok-build' };
+  const hosted = await hostKit([{}, { harness: 'claude-agent-acp' }, grok, grok, grok, grok, grok]);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
-  notes.instructions = INSTRUCTIONS;
-  rooms.answered = [notes];
-  expect((await rooms.download([notes])).status).toBe(0);
+  notes.instructions = `These instructions come after House’s; where two disagree, the later holds.\n\n${INSTRUCTIONS}`;
+  const plain = rooms.room('plain');
+  rooms.answered = [notes, plain];
+  expect((await rooms.download([notes, plain])).status).toBe(0);
   hosted.tools.shell = () => shelled(OWN_RULES);
   const lines = agentInstructions().join('\n');
+  const named = agentInstructions(hosted.workspace).join('\n');
+  const folder = `${lines}\n\n${notes.instructions.trimEnd()}`;
+  const asked: [Room, string | null][] = [
+    [notes, headOf('Agent 1', hosted.workspace)],
+    [notes, headOf('Agent 2', hosted.workspace)],
+    [notes, headOf('Agent 3', hosted.workspace)],
+    [notes, headOf('Agent 4')],
+    [notes, named],
+    [plain, headOf('Agent 6', hosted.workspace)],
+    [notes, null],
+  ];
 
-  for (const index of [1, 2, 3]) {
-    await opened(hosted, index, notes);
-    await turn(hosted, index, '@say hello', { first: true });
+  for (const [at, [room, head]] of asked.entries()) {
+    await opened(hosted, at + 1, room);
+    await turn(hosted, at + 1, '@say hello', { first: true, head });
   }
 
-  expect(await prompt(hosted, 0)).toBe(`${lines}\n@say hello`);
-  expect(await prompt(hosted, 1)).toBe(`${lines}\n@say hello`);
-  expect(await prompt(hosted, 2)).toBe(`${lines}\n\n${INSTRUCTIONS.trimEnd()}\n@say hello`);
+  const prompts = await Promise.all(asked.map((_, at) => prompt(hosted, at)));
+  expect(named).not.toBe(lines);
+  expect(prompts).toEqual(
+    [headOf('Agent 1', hosted.workspace), headOf('Agent 2', hosted.workspace), `${folder}\n\n${roleOf('Agent 3')}`, `${folder}\n\n${roleOf('Agent 4')}`, folder, `${lines}\n\n${roleOf('Agent 6')}`]
+      .map((opening) => `${opening}\n@say hello`)
+      .concat('@say hello'),
+  );
   expect(hosted.mcp.filter((received) => JSON.stringify((received.body as McpCall).params).includes('owner-rules.md'))).toEqual([]);
 });
 
-it("runs a Session in a Room held at the Open level in its folder holding the two files alone, and one with no Room or in a Room no longer reached in its launch directory with House's lines alone", async () => {
+it("reads the folder's AGENTS.md for a harness that reads neither file where a rename of the Room moved it while the Session runs", async () => {
+  const { hosted, rooms, notes } = await staged([{ harness: 'grok-build' }]);
+  notes.instructions = INSTRUCTIONS;
+  await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first', { first: true, head: null });
+
+  notes.rehandle('renamed-notes');
+  expect((await rooms.download([notes])).status).toBe(0);
+  await turn(hosted, 1, '@say again', { head: headOf('Agent 1', hosted.workspace) });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([]);
+  expect(await prompt(hosted, 1)).toBe(`${agentInstructions().join('\n')}\n\n${INSTRUCTIONS.trimEnd()}\n\n${roleOf('Agent 1')}\n@say again`);
+});
+
+it("runs a Session in a Room held at the Open level in its folder holding the two files alone, and one with no Room or in a Room no longer reached in its launch directory with what House sent alone", async () => {
   const hosted = await hostKit([{}, {}, {}]);
   const rooms = serveRooms(hosted);
   const garden = rooms.room('garden');
@@ -201,11 +231,11 @@ it("runs a Session in a Room held at the Open level in its folder holding the tw
   await opened(hosted, 1, garden);
   await opened(hosted, 2, null);
   await opened(hosted, 3, elsewhere);
-  await turn(hosted, 2, '@say hello', { first: true });
+  await turn(hosted, 2, '@say hello', { first: true, head: headOf('Agent 2') });
 
   expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, hosted.workingDirectory, hosted.workingDirectory]);
   expect((await readdir(garden.repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(await prompt(hosted, 0)).toBe(`${agentInstructions().join('\n')}\n@say hello`);
+  expect(await prompt(hosted, 0)).toBe(`${headOf('Agent 2')}\n@say hello`);
 });
 
 it("refuses a Session's opening when House answers the selection it reads for the Room with a 5xx, as a chat whose Room could not be prepared, asking it once", async () => {

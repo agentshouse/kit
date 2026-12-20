@@ -5,12 +5,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesiredAgentRoute, KitCall } from '@agentshouse/kit-wire';
 import { isState, isTurn, withSubagents, type Operation, type Part, type SessionState, type Subagents, type Turn } from '@agentshouse/session-content';
-import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
-import { emit, ENGINE, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, userBin, type Hosted } from './environment.ts';
+import { emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit, temporaryHome } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
@@ -570,7 +569,7 @@ it("prepares a new Session's first message, asking House for the transcript of w
   const text = `@say hello ${link(photo)}`;
 
   hosted.call({ kind: 'open' });
-  hosted.call({ kind: 'message', text, first: true });
+  hosted.call({ kind: 'message', text, first: true, head: headOf('Writer') });
 
   await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/new'));
   await until(() => hosted.transcripts[0]);
@@ -578,13 +577,13 @@ it("prepares a new Session's first message, asking House for the transcript of w
   await rm(join(hosted.home, 'hold-new'));
   const prompted = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt'));
   expect((prompted.params as { prompt: { text: string }[] }).prompt.map((block) => block.text)).toEqual([
-    agentInstructions().join('\n'),
+    headOf('Writer'),
     text,
   ]);
   expect(asked(hosted)).toEqual([['agent-session-1', lastMessage(), photo]]);
 });
 
-it("prompts a first message with House's instructions through the harness it starts itself when its open's start failed", async () => {
+it("prompts a first message with what House sent for it through the harness it starts itself when its open's start failed", async () => {
   const hosted = await hostKit();
   await writeFile(join(hosted.home, 'refuse-new'), '');
 
@@ -593,12 +592,12 @@ it("prompts a first message with House's instructions through the harness it sta
 
   expect(await hosted.result(open)).toEqual({ refused: "the Agent's AI did not open a session" });
   await rm(join(hosted.home, 'refuse-new'));
-  hosted.call({ kind: 'message', text: '@say hello', first: true });
+  hosted.call({ kind: 'message', text: '@say hello', first: true, head: headOf('Writer') });
   const message = lastCall();
   expect(await hosted.result(message)).toHaveProperty('harness_session_id');
   const prompted = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt'));
   expect((prompted.params as { prompt: { text: string }[] }).prompt.map((block) => block.text)).toEqual([
-    agentInstructions().join('\n'),
+    headOf('Writer'),
     '@say hello',
   ]);
 });
@@ -1345,6 +1344,43 @@ it("refuses a message in the Kit's words when the harness refuses to take it int
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
 });
 
+it.each(['codex-acp', 'claude-agent-acp'])('steers into the turn %s runs what House sent for a message before its text', async (kind) => {
+  const hosted = await opened(kind);
+  const release = gated(hosted, 'first');
+  hosted.call({ kind: 'message', text: '/review\n@gate first\n@say first', first: true });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+
+  hosted.call({ kind: 'message', text: '@say steered', first: false, head: headOf('Writer') });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  const steered = (await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering');
+  expect(steered.map((entry) => (entry.params as { prompt: unknown }).prompt)).toEqual([
+    [
+      { type: 'text', text: headOf('Writer') },
+      { type: 'text', text: '@say steered' },
+    ],
+  ]);
+  await release();
+  expect(await ends(hosted, 1)).toEqual([{ text: 'steeredfirst' }]);
+  expect(await prompts(hosted)).toEqual(['/review\n@gate first\n@say first']);
+});
+
+it('sends what House sent for a message once, before its text, where the harness has a steered message sent as the next turn', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const release = gated(hosted, 'self');
+  hosted.call({ kind: 'message', text: '@itself 100 @gate self', first: true });
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 2);
+
+  hosted.call({ kind: 'message', text: '@say steered', first: false, head: headOf('Writer') });
+
+  const message = lastCall();
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === '_session/steering'));
+  await release();
+  expect(await hosted.result(message)).toEqual({});
+  expect(await ends(hosted, 3)).toEqual([{ text: '' }, { text: '' }, { text: 'steered' }]);
+  expect(await prompts(hosted)).toEqual(['@itself 100 @gate self', `${headOf('Writer')}\n@say steered`]);
+});
+
 it('leaves a message steered while no turn runs where it waits, so it goes in the order it arrived', async () => {
   const hosted = await hostKit([{ harness: 'grok-build' }]);
   await writeFile(join(hosted.home, 'hold-new'), '');
@@ -1787,6 +1823,7 @@ it("does not return a result for a waiting message, so a restarted Kit process r
     harness_session_id: session,
     text: '/review\n@say again',
     first: false,
+    head: null,
     ...ENGINE,
   });
 
@@ -1813,7 +1850,7 @@ it('reports a turn start, naming the message its prompt carries, and end once ea
   expect(saved(ended)).toEqual({ parts: [textPart('Hello')] });
 });
 
-it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wire it pins, House refusing a route that names its Agent's harness, model and effort and a call that names none", async () => {
+it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wire it pins, House refusing a route that names its Agent's harness, model and effort, a call that names none and a message that names no head", async () => {
   const hosted = await hostKit();
   const earlier = { agent_id: 'agent-1', kind: 'codex-acp', working_directory: hosted.workingDirectory, model: 'session-model', effort: 'session-effort' };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [earlier] } }));
@@ -1824,6 +1861,8 @@ it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wi
   expect(hosted.house.refused.splice(0)).toEqual(['the route names no kind, model, effort']);
   const open = { type: 'input', input_id: 'call-earlier', kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', harness_session_id: null, room_ref: null, name: 'agent-session-1' };
   expect(() => hosted.connection.send(open as KitCall)).toThrow('the House double sends nothing outside the pinned wire: the open call needs harness, model');
+  const message = { ...open, ...ENGINE, kind: 'message', message_id: 'message-earlier', text: 'hello', first: true, room_ref: undefined, name: undefined };
+  expect(() => hosted.connection.send(message as unknown as KitCall)).toThrow('the House double sends nothing outside the pinned wire: the message call needs head');
   hosted.call({ kind: 'open' });
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
 });

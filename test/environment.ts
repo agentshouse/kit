@@ -1,5 +1,6 @@
 import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitSkills } from '@agentshouse/kit-wire';
 import { isSubagents, isTurn, type PartOf } from '@agentshouse/session-content';
+import { agentInstructions } from '@agentshouse/skills';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -86,6 +87,14 @@ export type AgentOverrides = Partial<DesiredAgentRoute & Omit<Engine, 'effort'>>
 export const ENGINE: Engine = { harness: 'codex-acp', model: 'session-model', effort: 'session-effort' };
 
 const STARTING_CALLS = new Set(['open', 'message', 'answer']);
+
+export function roleOf(agent: string): string {
+  return `# ${agent}’s role description\n\n${agent} keeps the Room’s plans.`;
+}
+
+export function headOf(agent: string, workspace?: string): string {
+  return [roleOf(agent), agentInstructions(workspace).join('\n')].join('\n\n');
+}
 
 export async function signIn(home: string, ...harnesses: string[]): Promise<void> {
   await mkdir(join(home, 'signed-in'), { recursive: true });
@@ -345,7 +354,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
         session_id: 'agent-session-1',
         agent_id: 'agent-1',
         harness_session_id: null,
-        ...(fields.kind === 'message' ? { message_id: `message-${calls}` } : {}),
+        ...(fields.kind === 'message' ? { message_id: `message-${calls}`, head: null } : {}),
         ...(fields.kind === 'open' ? { room_ref: null, name: String(fields.session_id ?? 'agent-session-1') } : {}),
         ...engine,
         ...fields,
