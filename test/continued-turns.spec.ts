@@ -508,23 +508,30 @@ it('ends a turn Claude Code started by itself whose error comes after its Sessio
   expect(await asked(hosted)).toEqual([]);
 });
 
-it('prompts a message that waits in its queue while it continues a turn Claude Code started by itself only once that turn ends', async () => {
+it('steers a message that waits while the harness holds the failure of a turn Claude Code started by itself into that turn once the Kit has asked it to continue again, and the turn ends once', async () => {
   const hosted = await opened(CLAUDE);
+  hosted.watch(true);
   hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false });
   await ends(hosted, 1);
   await failing(hosted, `@sessionfailure overloaded ${OVERLOADED}`, 1);
   await held(hosted, 'hold-failure');
+  await held(hosted, 'unscripted', '@gate steered\n@hidden\n@say ok');
   await held(hosted, 'erring');
   await logged(hosted, (entry) => entry.failing !== undefined);
 
   hosted.call({ kind: 'message', text: '@say second', first: false });
+  const message = lastCall();
   await settle();
   await released(hosted, 'hold-failure');
+  await until(() => hosted.connection.oneWayCalls.some((oneWayCall) => JSON.stringify(oneWayCall.operation ?? {}).includes('"text":"second"')));
+  await held(hosted, 'steered');
 
-  const [, own, second] = await ends(hosted, 3);
-  expect(worked(own!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), retry(`${OVERLOADED} (try 2 of 3)`), textPart('ok')] });
-  expect(saved(second!)).toEqual({ parts: [textPart('second')] });
-  expect(await asked(hosted)).toEqual([CONTINUE, CONTINUE, '@say second']);
+  const [, own] = await ends(hosted, 2);
+  expect(worked(own!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), retry(`${OVERLOADED} (try 2 of 3)`), textPart('second'), textPart('ok')] });
+  expect(await hosted.result(message)).toEqual({});
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect(await asked(hosted)).toEqual([CONTINUE, CONTINUE]);
 });
 
 it('steers a message that arrives while Claude Code runs a turn it started by itself into that turn once it has asked the turn to continue after its error', async () => {
