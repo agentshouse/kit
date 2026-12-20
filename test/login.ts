@@ -6,11 +6,15 @@ import { accountOf, runKit } from './kit.ts';
 
 export const LOGIN = '0199d0a1-6b2c-7e3f-8a4b-5c6d7e8f9a0b';
 
+export const SHOWN_CODE = '073026';
+
 const REJECTED = { status: 400, body: { error: { code: 'kit_login_rejected', retryable: false } } };
 
 const UNDECLARED = { status: 422, body: { error: { code: 'kit_declaration_invalid', retryable: false } } };
 
-const START_FIELDS = ['act', 'environment_id', 'rooms', 'code_challenge'];
+const ENDED = { status: 400, body: { error: { code: 'kit_login_ended', retryable: false } } };
+
+const START_FIELDS = ['act', 'environment_id', 'rooms', 'code_challenge', 'shows_code'];
 
 const POLL_FIELDS = ['login', 'code_verifier'];
 
@@ -30,6 +34,10 @@ export function loginLink(house: House): string {
   return `${house.origin}/kit/ahk_login_one`;
 }
 
+export function loginLine(house: House): string {
+  return `Open this link in a browser where you are signed in to House, and enter ${SHOWN_CODE}: ${loginLink(house)}\n`;
+}
+
 export interface Served {
   waiting?: boolean;
   busy?: number;
@@ -47,6 +55,7 @@ export function serveLogin(
   let act = '';
   let entered: string | null = waiting ? null : ENTERED_NAME;
   let ended = false;
+  let spent = false;
   const settled: { act: string; environment: string; name?: string }[] = [];
   house.route('POST', '/kit', ({ body }) => {
     if (undeclared(body, START_FIELDS)) return UNDECLARED;
@@ -56,13 +65,15 @@ export function serveLogin(
     }
     act = (body as { act: string }).act;
     challenge = (body as { code_challenge: string }).code_challenge;
-    return { body: { start_url: loginLink(house), login: LOGIN } };
+    const { shows_code: shown } = body as { shows_code?: boolean };
+    return { body: { start_url: loginLink(house), login: LOGIN, ...(shown === true ? { code: SHOWN_CODE } : {}) } };
   });
   house.route('POST', '/kit/token', ({ body }) => {
     if (undeclared(body, POLL_FIELDS)) return UNDECLARED;
     const { login, code_verifier } = body as { login: string; code_verifier: string };
     const proved = createHash('sha256').update(code_verifier).digest('base64url') === challenge;
     if (login !== LOGIN || !proved || ended) return REJECTED;
+    if (spent) return ENDED;
     if (entered === null) return { status: 400, body: { error: { code: 'kit_login_pending', retryable: true } } };
     ended = true;
     settled.push(act === 'new_environment' ? { act, environment, name: entered } : { act, environment });
@@ -75,6 +86,9 @@ export function serveLogin(
     },
     end: () => {
       ended = true;
+    },
+    spend: () => {
+      spent = true;
     },
   };
 }

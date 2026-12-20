@@ -7,11 +7,11 @@ import { serveCatalogue } from './catalogue.ts';
 import { certificate, startHouse, until, type House } from './double.ts';
 import { LOGIN_SHELL } from './environment.ts';
 import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
-import { LOGIN, logIn, loginLink, opener, serveLogin } from './login.ts';
+import { LOGIN, logIn, loginLine, loginLink, opener, serveLogin } from './login.ts';
 
 const SKILLS = listSkills().map(({ name }) => name);
 
-it('prints the link, opens it with the host opener, waits for the confirmation and stores the credential, reading nothing from standard input', async () => {
+it('prints the link with the code its page takes, opens the link alone with the host opener, waits for the confirmation and stores the credential, reading nothing from standard input', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
   const served = serveLogin(house, 'environment-one', 'ahk_first', { waiting: true });
@@ -22,7 +22,7 @@ it('prints the link, opens it with the host opener, waits for the confirmation a
   served.confirm('Studio Mac');
 
   expect(await login.exited).toBe(0);
-  expect(login.stdout()).toContain(`Open this link and confirm: ${loginLink(house)}\n`);
+  expect(login.stdout()).toContain(loginLine(house));
   expect(await until(opened)).toBe(`${loginLink(house)}\n`);
   expect(served.settled).toEqual([{ act: 'new_environment', environment: 'environment-one', name: 'Studio Mac' }]);
   const started = house.requests.find((request) => request.path === '/kit')!.body;
@@ -57,7 +57,7 @@ it.each([
   served.confirm();
 
   expect(await login.exited).toBe(0);
-  expect(login.stdout()).toContain(`Open this link and confirm: ${loginLink(house)}\n`);
+  expect(login.stdout()).toContain(loginLine(house));
   expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ credential: 'ahk_first' });
 });
 
@@ -72,6 +72,21 @@ it('ends with the cause and no credential when the waiting login expires', async
 
   expect(await login.exited).toBe(1);
   expect(login.stderr()).toContain('kit_login_rejected');
+  await expect(access(join(home, 'credential.json'))).rejects.toThrow();
+});
+
+it('says the login has ended, and keeps no credential, when wrong codes on its page ended it', async () => {
+  const house = await startHouse();
+  const home = await temporaryHome();
+  const served = serveLogin(house, 'environment-one', 'ahk_first', { waiting: true });
+
+  const login = runKit(['login', '--house', house.origin], { HOME: accountOf(home) });
+  await until(() => house.requests.some((request) => request.path === '/kit/token'));
+  served.spend();
+
+  expect(await login.exited).toBe(1);
+  expect(login.stderr()).toContain('This login has ended. Run house login again.');
+  expect(login.stderr()).not.toContain('kit_login_ended');
   await expect(access(join(home, 'credential.json'))).rejects.toThrow();
 });
 
@@ -316,7 +331,7 @@ it.each(['credential.json', 'disconnected.json'])(
       { act: 'new_environment' },
     ]);
     expect(starts[1]).not.toHaveProperty('environment_id');
-    expect(login.stdout().split('Open this link and confirm: ')).toHaveLength(2);
+    expect(login.stdout().split(loginLine(house))).toHaveLength(2);
     expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({
       house: house.origin,
       environment: 'environment-two',
@@ -527,7 +542,7 @@ it("asks for no own agent's credential, makes none, and never reads or sends one
   const { started, exit } = await logIn(house, home);
 
   expect(exit).toBe(0);
-  expect(Object.keys(started).sort()).toEqual(['act', 'code_challenge']);
+  expect(Object.keys(started).sort()).toEqual(['act', 'code_challenge', 'shows_code']);
   expect([...new Set(house.requests.map((request) => request.path))]).toEqual(['/kit', '/kit/token', '/']);
   expect(JSON.stringify(house.requests.map((request) => [request.headers, request.body]))).not.toContain('ahp_held');
   expect(JSON.parse(await readFile(join(home, 'own-agent.json'), 'utf8'))).toEqual({ house: house.origin, user: 'user-one', credential: 'ahp_held' });

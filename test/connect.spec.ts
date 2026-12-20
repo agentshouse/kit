@@ -6,7 +6,7 @@ import { catalogue, serveCatalogue } from './catalogue.ts';
 import { startHouse, until, type House } from './double.ts';
 import { hostKit } from './environment.ts';
 import { accountOf, runKit, temporaryHome } from './kit.ts';
-import { REDEEMED, redeems, serveLogin } from './login.ts';
+import { loginLine, REDEEMED, redeems, serveLogin } from './login.ts';
 import { DARWIN, ROOTED, supervision, type Supervision } from './supervision.ts';
 
 const SKILLS = listSkills().map(({ name }) => name);
@@ -164,7 +164,7 @@ it("confirms through house login's link when it carries no login code", async ()
   const ran = await connect(home, tools, ['--house', house.origin]);
 
   expect(ran.status).toBe(0);
-  expect(ran.stdout).toContain(`Open this link and confirm: ${house.origin}/kit/ahk_login_one\n`);
+  expect(ran.stdout).toContain(loginLine(house));
   expect(ran.stdout).toContain('Kit connected for Environment environment-one.\n');
 });
 

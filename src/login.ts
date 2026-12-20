@@ -56,8 +56,8 @@ function connected(house: string, named: string | undefined, environment: string
   return `Environment ${named} stays with its account; this computer is connected to ${house} as new Environment ${environment} of the account that confirmed.\n`;
 }
 
-function gone(error: unknown): boolean {
-  return error instanceof HouseRefusal && refusalOf(error.text)?.code === 'kit_environment_not_found';
+function refusedAs(error: unknown, code: string): boolean {
+  return error instanceof HouseRefusal && refusalOf(error.text)?.code === code;
 }
 
 function chosenRooms(rooms: string | undefined, noPrivate: boolean): { rooms?: EnvironmentRooms } {
@@ -132,26 +132,29 @@ export async function enrol(values: Chosen): Promise<string> {
           ...(named === undefined ? { act: 'new_environment' } : { act: 'existing_environment', environment_id: named }),
           ...rooms,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+          shows_code: true,
         }),
       );
     let started: Started;
     try {
       started = await start();
     } catch (error) {
-      if (remembered === undefined || !gone(error)) throw error;
+      if (remembered === undefined || !refusedAs(error, 'kit_environment_not_found')) throw error;
       await forgetDisconnected();
       process.stdout.write(`House no longer holds Environment ${remembered}; connecting this computer as a new one.\n`);
       named = undefined;
       started = await start();
     }
-    process.stdout.write(`Open this link and confirm: ${started.start_url}\n`);
+    process.stdout.write(`Open this link in a browser where you are signed in to House, and enter ${started.code}: ${started.start_url}\n`);
     open(started.start_url);
 
     exchanged = await retrying(
       () => pollLogin(house, { login: started.login, code_verifier: verifier }),
       undefined,
       () => POLL_INTERVAL_MS,
-    );
+    ).catch((error: unknown) => {
+      throw refusedAs(error, 'kit_login_ended') ? new Error('This login has ended. Run house login again.') : error;
+    });
   }
   await writeEnrolment({
     house,
