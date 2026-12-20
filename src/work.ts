@@ -438,6 +438,11 @@ class GrokWork extends Work {
   private readonly goals = new Set<string>();
   private readonly reports = new Map<string, Report>();
 
+  override read(message: Message): void {
+    this.take(message);
+    if (message.method !== '_x.ai/queue/changed' || (message.params!.runningPromptId ?? null) === null) this.changed();
+  }
+
   protected override take(message: Message): void {
     super.take(message);
     const params = message.params as Fields | undefined;
@@ -468,7 +473,6 @@ class GrokWork extends Work {
     const jobs = super.shown();
     if (
       jobs === 'work' ||
-      this.running.size > 0 ||
       this.subagents.size > 0 ||
       this.schedules.size > 0 ||
       this.goals.size > 0 ||
@@ -490,8 +494,6 @@ class GrokWork extends Work {
         return;
       case 'subagent_finished':
         this.subagents.delete(update.subagent_id);
-        this.running.delete(update.child_session_id);
-        for (const [prompt, report] of this.reports) if (report.session === update.child_session_id) this.reports.delete(prompt);
         return this.reported(session, update, `subagent-completed-${update.subagent_id}`, true);
       case 'goal_updated':
         if (update.status === 'active') this.goals.add(update.goal_id);

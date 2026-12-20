@@ -371,6 +371,71 @@ it('waits on Runs over Grok Build’s recorded background command whose command 
   await reportedAfterTurn(hosted, await written(hosted, 'grok-runs', lines), lines, 'runs');
 });
 
+function grokPrompt(lines: Recorded[]): string {
+  return lines.find((line) => line.method === '_x.ai/queue/changed' && line.params.runningPromptId)!.params.runningPromptId as string;
+}
+
+function queue(entries: string[], running: string | null): string {
+  return emit('_x.ai/queue/changed', { entries: entries.map((id) => ({ id, version: 0, kind: 'prompt' })), ...(running === null ? {} : { runningPromptId: running }) });
+}
+
+function notification(update: Record<string, unknown>): string {
+  return emit('_x.ai/session_notification', { update });
+}
+
+it('reports a Grok Build turn that waits on a permission prompt as asking with no background work while nothing else runs', async () => {
+  const hosted = await opened('grok-build');
+  const prompt = grokPrompt(recorded('grok-shell'));
+
+  hosted.call({ kind: 'message', text: `${queue([prompt], null)}\n${queue([], prompt)}\n@ask`, first: false });
+
+  const question = await until(() => hosted.interactions[0]);
+  await settle();
+  expect(activities(hosted).at(-1)).toEqual({ turn: 'asking', secret: false, background: false });
+  const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
+  hosted.call({ kind: 'answer', interaction_id: (question.body as { interaction_id: string }).interaction_id, response });
+  await until(() => ended(hosted)[0]);
+});
+
+async function subagentLeftRunning(hosted: Hosted, after: string[]): Promise<void> {
+  const lines = recorded('grok-subagent');
+  const subagent = lines.find((line) => line.params.update?.sessionUpdate === 'subagent_spawned')!.params.update.subagent_id as string;
+  const finished = notification({ sessionUpdate: 'subagent_finished', subagent_id: subagent, status: 'completed', will_wake: true });
+  const later = ['@gate go', finished, ...after, '@ping'].join(';');
+  hosted.call({ kind: 'message', text: `@play ${fixture('grok-subagent')} 0 ${turnEnd(lines)}\n@unprompted 0 ${later}`, first: false });
+  await until(() => ended(hosted)[0]);
+  await settle();
+  expect(activities(hosted).at(-1)).toEqual({ turn: 'ended', secret: false, background: true });
+  await writeFile(join(hosted.home, 'go'), '');
+  await until(async () => (await hosted.adapterLog()).some((entry) => entry.pinged === true));
+}
+
+it('takes a Grok Build sub-agent’s report as reaching the Agent in the turn Grok Build starts by itself while it ends, once that turn has ended', async () => {
+  const hosted = await opened('grok-build');
+  const idles = hosted.idles.length;
+
+  await subagentLeftRunning(hosted, [queue([], 'scheduled-1'), notification({ sessionUpdate: 'turn_completed', prompt_id: 'scheduled-1', stop_reason: 'end_turn' })]);
+
+  await until(() => hosted.idles[idles]);
+  expect(activities(hosted).at(-1)).toEqual(IDLE);
+});
+
+it('takes a Grok Build sub-agent’s report that ended between turns as reaching the Agent in the next prompt Kit sends, once its prompt_complete came', async () => {
+  const hosted = await opened('grok-build');
+  const idles = hosted.idles.length;
+  await subagentLeftRunning(hosted, []);
+  await settle();
+  expect(hosted.idles).toHaveLength(idles);
+  expect(activities(hosted).at(-1)).toEqual({ turn: 'ended', secret: false, background: true });
+
+  const end = [queue([], null), notification({ sessionUpdate: 'turn_completed', prompt_id: 'prompt-2', stop_reason: 'end_turn' })];
+  const complete = emit('_x.ai/session/prompt_complete', { promptId: 'prompt-2', stopReason: 'end_turn' });
+  hosted.call({ kind: 'message', text: [queue(['prompt-2'], null), queue([], 'prompt-2'), ...end, complete].join('\n'), first: false });
+
+  await until(() => hosted.idles[idles]);
+  expect(activities(hosted).at(-1)).toEqual(IDLE);
+});
+
 it.each([
   ['sub-agent whose report it took into the turn', 'grok-subagent-in-turn'],
   ['sub-agent it waited for', 'grok-subagent-foreground'],
