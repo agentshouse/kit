@@ -1057,7 +1057,7 @@ it('holds every message that reaches Grok Build mid-turn, which takes none, unti
   expect(new Set(hosted.turns.map((turn) => idOf(turn, 'turn'))).size).toBe(4);
 });
 
-it("holds the owner's command and House's compact message that reach Claude Code mid-turn until no turn runs and sends each as a turn's prompt, steering a message into the running turn past them but never into a command's turn", async () => {
+it("holds the owner's command and House's compact message that reach Claude Code mid-turn until no turn runs and sends each as a turn's prompt, and steers every other message into the running turn past them, a command's turn included", async () => {
   const hosted = await opened('claude-agent-acp');
   const release = gated(hosted, 'first');
   const reviewed = gated(hosted, 'review');
@@ -1072,12 +1072,12 @@ it("holds the owner's command and House's compact message that reach Claude Code
   await release();
   await until(async () => (await prompts(hosted)).length === 2);
   hosted.call({ kind: 'message', text: '@say after', first: false });
-  await settle();
+  expect(await hosted.result(lastCall())).toEqual({});
   await reviewed();
 
-  expect(await ends(hosted, 4)).toEqual([{ text: 'steeredfirst' }, { text: 'reviewed' }, { text: 'ok' }, { text: 'after' }]);
-  expect(await prompts(hosted)).toEqual(['@gate first\n@say first', '/review\n@gate review\n@say reviewed', '/compact Keep the plan', '@say after']);
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text)).toEqual(['@say steered']);
+  expect(await ends(hosted, 3)).toEqual([{ text: 'steeredfirst' }, { text: 'afterreviewed' }, { text: 'ok' }]);
+  expect(await prompts(hosted)).toEqual(['@gate first\n@say first', '/review\n@gate review\n@say reviewed', '/compact Keep the plan']);
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text)).toEqual(['@say steered', '@say after']);
   expect(await hosted.result(command)).toEqual({});
 });
 

@@ -336,7 +336,6 @@ class Turn {
   secrets = 0;
   prompted = false;
   unheard = false;
-  command = false;
   steered = false;
   stopped = false;
   tries = 0;
@@ -711,7 +710,7 @@ export class AgentSessions {
     const running = agentSession.running;
     if (running === null || running.adapter.connection.signal.aborted || !steers(running.adapter)) return null;
     if (agentSession.unsteeredAt === agentSession.moves) return null;
-    return [...agentSession.turns].some((turn) => turn.asking || turn.command) ? null : running;
+    return [...agentSession.turns].some((turn) => turn.asking) ? null : running;
   }
 
   private async steer(agentSession: AgentSession, running: Running, waiting: Waiting): Promise<void> {
@@ -826,7 +825,6 @@ export class AgentSessions {
     const turn = this.prompt(agentSession, [...prompt, ...waiting.content], call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );
-    turn.command = waiting.command;
     void turn.reported.then(() => waiting.settle(result));
   }
 
