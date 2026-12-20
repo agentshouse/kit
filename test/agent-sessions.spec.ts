@@ -731,6 +731,7 @@ it('keeps the start-up step of the message being started while a later one arriv
   const release = gated(hosted, 'first');
   const starting = () => hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'starting').map((oneWayCall) => oneWayCall.step);
   hosted.call({ kind: 'message', text: '@gate first\n@say first', first: true });
+  const first = lastCall();
   await until(() => starting().length > 0);
 
   hosted.call({ kind: 'message', text: '@say second', first: true });
@@ -738,7 +739,7 @@ it('keeps the start-up step of the message being started while a later one arriv
   expect(starting()).toEqual(['harness_session']);
 
   await rm(join(hosted.home, 'hold-new'));
-  expect(await hosted.result(lastCall())).toEqual({});
+  expect(await hosted.result(lastCall())).toEqual(await hosted.result(first));
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'secondfirst' }]);
   expect(starting()).toEqual(['harness_session', null]);

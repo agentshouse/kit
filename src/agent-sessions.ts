@@ -709,7 +709,8 @@ export class AgentSessions {
 
   private steerable(agentSession: AgentSession): Running | null {
     const running = agentSession.running;
-    if (running === null || !steers(running.adapter) || agentSession.unsteeredAt === agentSession.moves) return null;
+    if (running === null || running.adapter.connection.signal.aborted || !steers(running.adapter)) return null;
+    if (agentSession.unsteeredAt === agentSession.moves) return null;
     return [...agentSession.turns].some((turn) => turn.asking || turn.command) ? null : running;
   }
 
@@ -730,20 +731,23 @@ export class AgentSessions {
       outcome = error;
     }
     const took = outcome === 'injected' || outcome === 'startedNewTurn';
+    const lost = !took && agentSession.kills === 0 && running.adapter.connection.signal.aborted;
     opened.resolve(took ? waiting.call.message_id : null);
     if (agentSession.steering === steering && outcome === 'startedNewTurn' && agentSession.turn === null) this.begin(agentSession);
     const begun = agentSession.steering !== steering;
     if (!begun) agentSession.steering = null;
-    if (outcome === 'promptRequired') {
-      agentSession.unsteeredAt = moves;
+    if (outcome === 'promptRequired' || lost) {
+      if (!lost) agentSession.unsteeredAt = moves;
       this.putBack(agentSession, waiting);
     } else if (took) {
       if (outcome === 'injected') {
         for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
       }
-      this.kit.calls.keepResult(waiting.call.input_id, {});
-      if (begun) void claimed.promise.then((turn) => turn.reported).then(() => waiting.settle({}));
-      else waiting.settle({});
+      const { call } = waiting;
+      const result: KitCallResult = call.first === true && running.sessionId !== call.harness_session_id ? { harness_session_id: running.sessionId } : {};
+      this.kit.calls.keepResult(call.input_id, result);
+      if (begun) void claimed.promise.then((turn) => turn.reported).then(() => waiting.settle(result));
+      else waiting.settle(result);
     } else {
       const cause = outcome instanceof Error ? outcome : new Error(`the harness answered ${JSON.stringify(outcome)}`);
       waiting.settle({ refused: refusal(agentSession, new NotStarted(UNSTEERED, { cause })) });

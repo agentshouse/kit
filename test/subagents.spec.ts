@@ -230,6 +230,7 @@ it.each([
   await settle();
   expect(hosted.subagents.map(after)).toEqual([[{ ...(running(HELPER, ['First answer.']) as object), started: before!.started }]]);
   await writeFile(join(hosted.home, 'answered'), '');
+  await ends(hosted, 2);
   hosted.call({ kind: 'message', text: [words('Looking again.'), calling('call-read', 'Read'), task('task_notification', 2, AGAIN, { status, summary: 'Second answer.' }), '@say done'].join('\n'), first: false });
 
   const [, second, third] = await ends(hosted, 3);
