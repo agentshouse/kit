@@ -792,16 +792,17 @@ const app = agent({ name: 'adapter-double' })
     // A fifth of a second keeps the prompt out of what a steer finds running, as Claude Code's adapter queues a prompt only after awaits of its own.
     if (existsSync(join(home, 'queue-late'))) await new Promise((resolve) => setTimeout(resolve, 200));
     prompting.add(params.sessionId);
+    const [first] = params.prompt;
+    const planning = appServer !== null && first?.type === 'text' && first.text.trim() === '/plan';
+    if (!planning) turning.add(params.sessionId);
     await replaying;
     const text = promptText(params.prompt);
     written(params.sessionId);
     log({ method: 'session/prompt', params, text });
-    const [first] = params.prompt;
-    if (appServer !== null && first?.type === 'text' && first.text.trim() === '/plan') {
+    if (planning) {
       prompting.delete(params.sessionId);
       return plan(client, params.sessionId);
     }
-    turning.add(params.sessionId);
     spent = {};
     try {
       if (appServer !== null) await turnStart(params.sessionId, text);

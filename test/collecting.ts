@@ -1,4 +1,8 @@
 const collect = (globalThis as unknown as { gc: () => void }).gc;
+const fetching = globalThis.fetch;
 
-// A test-only Kit collects garbage every millisecond, so an object only a pending read still needs is gone before that read starts.
-setInterval(collect, 1).unref();
+globalThis.fetch = async (...asked: Parameters<typeof fetch>) => {
+  const answer = await fetching(...asked);
+  setImmediate(collect);
+  return answer;
+};
