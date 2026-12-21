@@ -89,7 +89,7 @@ export async function connect(argv: string[]): Promise<void> {
   if (other !== null) throw new Error(`this computer's Kit runs as ${other}; run this command as ${other} to update it`);
   const house = values.house ?? stored?.house ?? DEFAULT_HOUSE;
   if (stored !== null && stored.house !== house) {
-    throw new Error(`this account's Kit serves ${stored.house}; house logout disconnects it from there, then this command connects it to ${house}`);
+    throw new Error(`this account's Kit serves ${stored.house}; house logout disconnects it from there, then this command and house login connect it to ${house}`);
   }
   let connected = stored !== null && (await standing(stored.house, stored.credential));
   if (connected && values.code !== undefined) {

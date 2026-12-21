@@ -5,8 +5,8 @@ import { expect, it } from 'vitest';
 import { catalogue, serveCatalogue } from './catalogue.ts';
 import { startHouse, until, type House } from './double.ts';
 import { hostKit } from './environment.ts';
-import { accountOf, runKit, temporaryHome } from './kit.ts';
-import { loginLine, REDEEMED, redeems, serveLogin } from './login.ts';
+import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
+import { loginLine, redeems, serveLogin } from './login.ts';
 import { DARWIN, ROOTED, supervision, type Supervision } from './supervision.ts';
 
 const SKILLS = listSkills().map(({ name }) => name);
@@ -302,7 +302,7 @@ it('keeps the settings kit.json holds and places no Skill set its person decline
   await expect(readFile(join(home, 'skill-set.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
-it("refuses an install naming another Building on an account whose Kit serves one, changing nothing, and connects there after house logout", async () => {
+it('refuses an install naming another Building on an account whose Kit serves one, changing nothing, and after house logout names house login, which connects there', async () => {
   const first = await servingHouse();
   const second = await servingHouse();
   const home = await temporaryHome();
@@ -311,25 +311,47 @@ it("refuses an install naming another Building on an account whose Kit serves on
   redeems(first);
   expect((await connect(home, tools, ['--house', first.origin, '--code', 'ahk_code_one'])).status).toBe(0);
   const credential = await readFile(join(home, 'credential.json'), 'utf8');
-  redeems(second, { ...REDEEMED, environment: 'environment-two', credential: 'ahk_second' });
 
-  const refused = await connect(home, tools, ['--house', second.origin, '--code', 'ahk_code_two']);
+  const refused = await connect(home, tools, ['--house', second.origin]);
 
   expect(refused).toEqual({
     status: 1,
     stdout: '',
-    stderr: `house: this account's Kit serves ${first.origin}; house logout disconnects it from there, then this command connects it to ${second.origin}\n`,
+    stderr: `house: this account's Kit serves ${first.origin}; house logout disconnects it from there, then this command and house login connect it to ${second.origin}\n`,
   });
   expect(second.requests).toEqual([]);
   expect(await readFile(join(home, 'credential.json'), 'utf8')).toBe(credential);
   first.route('POST', '/kit/kits/log-out', () => ({ body: {} }));
   expect(await runKit(['logout'], { HOME: accountOf(home), ...tools.environment }).exited).toBe(0);
 
-  const moved = await connect(home, tools, ['--house', second.origin, '--code', 'ahk_code_two']);
+  expect(await connect(home, tools, ['--house', second.origin])).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  const served = serveLogin(second, 'environment-two', 'ahk_second');
 
-  expect(moved).toMatchObject({ status: 0, stderr: '' });
-  expect(moved.stdout).toContain('Kit connected for Environment environment-two.\n');
+  expect(await houseLogin(home, tools)).toMatchObject({ status: 0, stderr: '' });
+  expect(served.settled).toEqual([{ act: 'new_environment', environment: 'environment-two', name: 'Work laptop' }]);
+  expect(first.requests.filter((request) => request.path === '/kit')).toEqual([]);
   expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ house: second.origin, environment: 'environment-two' });
+});
+
+it('runs the Kit a restart started before any login once house login connects, and again after the next restart', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  expect(await connect(home, tools, ['--house', house.origin])).toMatchObject({ status: 0, stdout: INSTALLED });
+  const booted = runKit(['resident'], { HOME: accountOf(home) });
+  await until(() => booted.stderr().includes('run house login'));
+  serveLogin(house, 'environment-one', 'ahk_first');
+
+  expect(await houseLogin(home, tools)).toMatchObject({ status: 0, stderr: '' });
+
+  expect((await until(() => house.connections[0])).headers.authorization).toBe('Bearer ahk_first');
+  stop(booted.pid);
+  await booted.exited;
+  const restarted = runKit(['resident'], { HOME: accountOf(home) });
+  expect((await until(() => house.connections[1])).headers.authorization).toBe('Bearer ahk_first');
+  stop(restarted.pid);
+  await restarted.exited;
 });
 
 it('redeems the login code a run carries when House refuses the stored credential', async () => {
