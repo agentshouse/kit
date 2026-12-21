@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { until, type Received } from './double.ts';
-import { clocked, hostKit, lastCall, outcome, type Hosted, type Hosting } from './environment.ts';
+import { BACKGROUND_WAITED, clocked, hostKit, lastCall, outcome, waitedInBackground, type Hosted, type Hosting } from './environment.ts';
 import { alive, stop } from './kit.ts';
 
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
@@ -66,6 +66,13 @@ function runs(hosted: Hosted): unknown[] {
     .at(-1)!
     .oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'process')
     .map((oneWayCall) => oneWayCall.running);
+}
+
+function reported(hosted: Hosted, background: boolean | 'runs'): Promise<unknown> {
+  return until(() => {
+    const activity = hosted.house.connections.at(-1)!.oneWayCalls.findLast((oneWayCall) => oneWayCall.type === 'activity');
+    return activity?.turn === 'ended' && activity.background === background;
+  });
 }
 
 async function open(hosted: Hosted, gate: string): Promise<void> {
@@ -201,6 +208,37 @@ it('keeps a process with background work past the window and ends it once that w
 
   await until(() => !alive(pid));
   expect(ended(hosted)).toHaveLength(1);
+});
+
+it("ends at its idle end a process whose background house agent run waits only on Runs House says count as no work, and leaves those waits with House", async () => {
+  const { hosted, shift } = await staged();
+  hosted.idleEnd(WINDOW_SECONDS);
+  const tell = await waitedInBackground(hosted, (text) => said(hosted, text));
+  const pid = await processOf(hosted);
+  tell('waiting', false);
+  await reported(hosted, false);
+
+  await shift(HOUR + MINUTE);
+
+  await until(() => !alive(pid));
+  expect((await until(() => hosted.keeps[0])).body).toEqual({ session: 'agent-session-1', runs: [BACKGROUND_WAITED] });
+  expect((await until(() => hosted.processEnds[0])).body).toEqual({ session: 'agent-session-1' });
+  expect(hosted.keeps).toHaveLength(1);
+});
+
+it('keeps past the window a process whose background house agent run waits on a Run House says counts as work, and leaves nothing with House', async () => {
+  const { hosted, shift } = await staged();
+  hosted.idleEnd(WINDOW_SECONDS);
+  const tell = await waitedInBackground(hosted, (text) => said(hosted, text));
+  const pid = await processOf(hosted);
+  tell('working', true);
+  await reported(hosted, 'runs');
+
+  await shift(2 * HOUR);
+  await wakes();
+
+  expect(alive(pid)).toBe(true);
+  expect([hosted.keeps, hosted.processEnds]).toEqual([[], []]);
 });
 
 it('keeps a process whose background work ended past the window for the turn its harness then starts to answer that work', async () => {

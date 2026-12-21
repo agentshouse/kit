@@ -1,4 +1,4 @@
-import { DESIRED_AGENT_ROUTE, DESIRED_AGENTS, KIT_ACTS, KIT_CALLS, KIT_DOOR_ACTS, type HouseOneWayCall, type KitCall } from '@agentshouse/kit-wire';
+import { DESIRED_AGENT_ROUTE, DESIRED_AGENTS, HOUSE_ONE_WAY_CALLS, KIT_ACTS, KIT_CALLS, KIT_DOOR_ACTS, KIT_ONE_WAY_CALLS, type HouseOneWayCall, type KitCall } from '@agentshouse/kit-wire';
 import { KIT_DOOR_ARGUMENTS, KIT_TOOL_ARGUMENTS, KIT_TOOLS } from '@agentshouse/kit-wire/arguments';
 import { spawnSync } from 'node:child_process';
 import { createReadStream, mkdtempSync, readFileSync, statSync } from 'node:fs';
@@ -148,8 +148,20 @@ function sentFields(value: object): string[] {
 
 const SENT_CALLS: Readonly<Record<string, ZodType>> = KIT_CALLS;
 
+const SENT_ONE_WAY_CALLS: Readonly<Record<string, ZodType>> = HOUSE_ONE_WAY_CALLS;
+
+const TAKEN_ONE_WAY_CALLS: Readonly<Record<string, ZodType>> = KIT_ONE_WAY_CALLS;
+
+function refusedOneWayCall(declared: Readonly<Record<string, ZodType>>, frame: Record<string, unknown>): string | null {
+  const type = String(frame.type);
+  if (!Object.hasOwn(declared, type)) return null;
+  const shape = shapeOf(declared[type]!);
+  return shape === undefined ? null : refusedNames(`the ${type} call`, sentFields(frame), shape);
+}
+
 function refusedCall(frame: HouseOneWayCall | KitCall): string | null {
-  if (frame.type !== 'input' || !Object.hasOwn(SENT_CALLS, frame.kind)) return null;
+  if (frame.type !== 'input') return refusedOneWayCall(SENT_ONE_WAY_CALLS, frame as unknown as Record<string, unknown>);
+  if (!Object.hasOwn(SENT_CALLS, frame.kind)) return null;
   return refusedNames(`the ${frame.kind} call`, sentFields(frame), shapeOf(SENT_CALLS[frame.kind]!)!);
 }
 
@@ -335,7 +347,12 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
         },
         close: (code, reason) => transport.close(code, reason),
       };
-      transport.on('message', (data) => connection.oneWayCalls.push(JSON.parse(String(data)) as Record<string, unknown>));
+      transport.on('message', (data) => {
+        const oneWayCall = JSON.parse(String(data)) as Record<string, unknown>;
+        const untaken = refusedOneWayCall(TAKEN_ONE_WAY_CALLS, oneWayCall);
+        if (untaken !== null) refused.push(untaken);
+        connection.oneWayCalls.push(oneWayCall);
+      });
       connections.push(connection);
     });
   });

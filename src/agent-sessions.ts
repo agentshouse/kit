@@ -502,6 +502,15 @@ export class AgentSessions {
     return [...this.agentSessions.values()].some(({ activity }) => activity.turn !== 'ended');
   }
 
+  runsWaits(id: string): number {
+    return this.agentSessions.get(id)?.running?.work.runsWaits() ?? 0;
+  }
+
+  waited(id: string): void {
+    const agentSession = this.agentSessions.get(id);
+    if (agentSession !== undefined) this.changed(agentSession);
+  }
+
   idleEnd(seconds: number): void {
     this.idleWindowMs = seconds * 1000;
     this.timeIdleEnds();
@@ -1112,6 +1121,7 @@ export class AgentSessions {
   }
 
   private exited(agentSession: AgentSession, running: Running, cause: string): void {
+    this.kit.waits.leave(agentSession.id, !running.killed).catch(logged);
     this.detach(agentSession, running);
     if (agentSession.turn !== null) {
       this.end(agentSession, agentSession.turn, exitedWith(running, cause));
@@ -1147,6 +1157,7 @@ export class AgentSessions {
       turns: agentSession.turns.size,
       asking: turn === null || turn.questions === 0 ? null : { secret: turn.secrets > 0 },
       work: agentSession.running?.work ?? null,
+      waits: this.kit.waits.told(agentSession.id),
     });
     if (idle(agentSession.activity) !== was) {
       agentSession.idleSince = Date.now();

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until, type KitConnection } from './double.ts';
-import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
+import { hostKit, lastCall, waitedInBackground, type Hosted, type Hosting } from './environment.ts';
 import { alive, temporaryDirectory } from './kit.ts';
 
 type Reported = { turn: string; secret: boolean; background: boolean | 'runs' };
@@ -147,6 +147,20 @@ it.each([
   await said(hosted, '@jobdone job-1');
   await reporting(hosted, IDLE);
   await until(() => hosted.idles[idles]);
+});
+
+it("reports background work while House has not yet said whether a background house agent run's wait counts, idle while House says none counts, and waiting on Runs, which House takes for a Milestone, once House says one counts", async () => {
+  const hosted = await opened();
+  const idles = hosted.idles.length;
+
+  const tell = await waitedInBackground(hosted, (text) => said(hosted, text));
+
+  await reporting(hosted, WORKING);
+  tell('waiting', false);
+  await reporting(hosted, IDLE);
+  await until(() => hosted.idles[idles]);
+  tell('undelivered', true);
+  await reporting(hosted, WAITING);
 });
 
 it('reports the process idle once it crashes, though what it started still runs', async () => {

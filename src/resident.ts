@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { watch } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -33,6 +34,9 @@ import { codexLauncher } from './work.ts';
 import { WAIT_PATH } from './agent-run.ts';
 
 const RESIDENT_TITLE = 'house-resident';
+
+// Ten seconds lets House take the waits a stopping Kit leaves it and still ends the Kit well inside a Sandbox's stop.
+const LEAVING_MS = 10_000;
 
 function report(error: unknown): void {
   process.stderr.write(`kit: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -170,10 +174,15 @@ export async function resident(): Promise<void> {
     process.exit(1);
   });
   let connection: Connection | null = null;
-  const waits = new RunWaits(
-    (oneWayCall) => connection?.send(oneWayCall) ?? false,
-    async (refs, session, current) => (await house.deliver('runs/find', { refs, session }, current)).runs,
-  );
+  const waits = new RunWaits({
+    send: (oneWayCall) => connection?.send(oneWayCall) ?? false,
+    find: async (refs, session, current) => (await house.deliver('runs/find', { refs, session }, current)).runs,
+    keep: async (session, runs) => {
+      await house.deliver('waits/keep', { session, runs });
+    },
+    background: (session) => agentSessions.runsWaits(session),
+    changed: (session) => agentSessions.waited(session),
+  });
   await serveOwner(lock, copies, waits, { settle, answered });
   await started().catch((error: unknown) => {
     report(error);
@@ -188,6 +197,7 @@ export async function resident(): Promise<void> {
     if (stopping) return;
     stopping = true;
     recordPlannedRestart();
+    await Promise.race([waits.leaveAll().catch(report), delay(LEAVING_MS, undefined, { ref: false })]);
     waits.stop();
     agentSessions.stopped();
     killDescendants();

@@ -2,7 +2,7 @@ import { agent, ndJsonStream, RequestError, type AgentContext, type PromptRespon
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, closeSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable, Writable } from 'node:stream';
@@ -594,7 +594,14 @@ async function directive(
   }
   if (name === 'spawn') spawnJob();
   if (name === 'runs') {
-    const waiting = spawn(process.execPath, [HOUSE, 'agent', 'run', JSON.stringify({ refs: [WAITED_RUN] })], { detached: true, stdio: 'ignore' });
+    const output = argument === '' ? 'ignore' : openSync(join(home, argument), 'w');
+    const waiting = spawn(process.execPath, [HOUSE, 'agent', 'run', JSON.stringify({ refs: [WAITED_RUN] })], { detached: true, stdio: ['ignore', output, output] });
+    if (output !== 'ignore') closeSync(output);
+    waiting.unref();
+    log({ waiting: waiting.pid });
+  }
+  if (name === 'waits') {
+    const waiting = spawn(process.execPath, [HOUSE, 'agent', 'run', JSON.stringify({ refs: rest })], { detached: true, stdio: 'ignore' });
     waiting.unref();
     log({ waiting: waiting.pid });
   }

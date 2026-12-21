@@ -1,13 +1,15 @@
 import { SESSION_META_KEY, type KitRunState } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { once } from 'node:events';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { stringify } from 'yaml';
+import { WebSocket } from 'ws';
 import { settle, startHouse, until, type KitConnection, type Received } from './double.ts';
-import { hostKit, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
+import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
 import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -115,16 +117,29 @@ function agentRun(hosted: Hosted, input: unknown, bridge?: string): Command {
   return { pid: child.pid!, stdout: () => stdout, ended };
 }
 
-function waitings(connection: KitConnection): { wait: string; runs: string[] }[] {
-  return connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'waiting') as unknown as { wait: string; runs: string[] }[];
+interface Waiting {
+  wait: string;
+  session: string | null;
+  runs: string[];
 }
 
-function named(hosted: Hosted, runs: string[]): Promise<{ wait: string; runs: string[] }> {
+function waitings(connection: KitConnection): Waiting[] {
+  return connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'waiting') as unknown as Waiting[];
+}
+
+function named(hosted: Hosted, runs: string[]): Promise<Waiting> {
   return until(() => waitings(hosted.house.connections.at(-1)!).find((waiting) => JSON.stringify(waiting.runs) === JSON.stringify(runs)));
 }
 
-function told(hosted: Hosted, run: string, state: KitRunState, more: { name?: string; cause?: string } = {}): void {
-  hosted.house.connections.at(-1)!.send({ type: 'run', run, state, ...more });
+function naming(connection: KitConnection, run: string): string[] {
+  const latest = new Map(waitings(connection).map((waiting) => [waiting.wait, waiting.runs]));
+  return [...latest].filter(([, runs]) => runs.includes(run)).map(([wait]) => wait);
+}
+
+function told(hosted: Hosted, run: string, state: KitRunState, more: { name?: string; cause?: string; work?: boolean } = {}): void {
+  const connection = hosted.house.connections.at(-1)!;
+  const { work = true, ...said } = more;
+  for (const wait of naming(connection, run)) connection.send({ type: 'run', run, wait, state, work, ...said });
 }
 
 function records(hosted: Hosted): Promise<Record<string, unknown>[]> {
@@ -337,13 +352,131 @@ it('names its Runs again on a Kit connection that opens again and ends on the st
   hosted.house.connections.at(-1)!.close(1001, 'shutting_down');
   const reopened = await until(() => hosted.house.connections[1]);
 
-  expect(await named(hosted, [run(1), run(2)])).toEqual({ type: 'waiting', wait, runs: [run(1), run(2)] });
+  expect(await named(hosted, [run(1), run(2)])).toEqual({ type: 'waiting', wait, session: 'agent-session-1', runs: [run(1), run(2)] });
   told(hosted, run(2), 'idle', { name: 'plan-1' });
   await settle();
   expect(existsSync(`/proc/${command.pid}`)).toBe(true);
   told(hosted, run(1), 'idle', { name: 'rev-1' });
   expect((await command.ended).status).toBe(0);
   expect(reopened).toBe(hosted.house.connections.at(-1));
+});
+
+const HELD_LINE = "waits for its owner's yes; House tells this Session when it ends";
+const ANOTHER_LINE = 'was not started by this Session; House tells this Session when it ends';
+
+function kept(hosted: Hosted): unknown[] {
+  return hosted.keeps.map((request) => request.body).sort((one, other) => JSON.stringify(one).localeCompare(JSON.stringify(other)));
+}
+
+async function waitingInBackground(hosted: Hosted, output = ''): Promise<void> {
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: `@job job-1 house agent run -\n@runs ${output}\n@say waiting`.replace(' \n', '\n'), first: true });
+  await named(hosted, [run(9)]);
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+}
+
+it("in the foreground of a Session prints a held Run and a Run this Session did not start, leaves each with House at once and waits on the others, and outside a Session waits on both", async () => {
+  const hosted = await hostKit();
+  const [held, theirs, own] = [1, 2, 3].map((at) => `rooms/${ROOM}/house/agent-runs/review/2026-12-03-10000${at}.md`);
+  holding(hosted, { [held!]: run(1), [theirs!]: run(2), [own!]: run(3) });
+  const bridge = await bridgeOf(hosted);
+
+  const inside = agentRun(hosted, { refs: [held, theirs, own] }, bridge);
+  await named(hosted, [run(1), run(2), run(3)]);
+  told(hosted, run(1), 'waiting', { name: 'rev-1', work: false });
+  told(hosted, run(2), 'working', { name: 'rev-2', work: false });
+  told(hosted, run(3), 'working', { name: 'rev-3' });
+
+  await until(() => hosted.keeps.length === 2);
+  expect(kept(hosted)).toEqual([
+    { session: 'agent-session-1', runs: [run(1)] },
+    { session: 'agent-session-1', runs: [run(2)] },
+  ]);
+  await named(hosted, [run(3)]);
+  await until(async () => JSON.stringify(await records(hosted)) === JSON.stringify([{ conversation_id: 'agent-session-1', runs: [own] }]));
+  expect(inside.stdout()).toBe(`rev-1 ${held} ${HELD_LINE}\nrev-2 ${theirs} ${ANOTHER_LINE}\n`);
+  told(hosted, run(3), 'idle', { name: 'rev-3' });
+  expect(await inside.ended).toEqual({
+    status: 1,
+    stdout: `rev-1 ${held} ${HELD_LINE}\nrev-2 ${theirs} ${ANOTHER_LINE}\nrev-3 ${own} idle\n`,
+    stderr: '',
+  });
+
+  const outside = agentRun(hosted, { refs: [held, theirs] });
+  const { wait } = await until(() => waitings(hosted.house.connections.at(-1)!).find((waiting) => waiting.session === null));
+  expect(wait).toBeDefined();
+  told(hosted, run(1), 'waiting', { name: 'rev-1', work: false });
+  told(hosted, run(2), 'working', { name: 'rev-2', work: false });
+  await settle();
+  expect(outside.stdout()).toBe('');
+  told(hosted, run(1), 'declined', { name: 'rev-1', work: false });
+  told(hosted, run(2), 'idle', { name: 'rev-2', work: false });
+  expect(await outside.ended).toEqual({ status: 1, stdout: `rev-1 ${held} declined\nrev-2 ${theirs} idle\n`, stderr: '' });
+  expect(hosted.keeps).toHaveLength(2);
+});
+
+it("in the background of a Session waits on a held Run and a Run another Session started as no work, printing nothing, and leaves them with House only at its process's end", async () => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted, 'runs.out');
+
+  told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  await settle();
+  expect(hosted.keeps).toEqual([]);
+  expect(await readFile(join(hosted.home, 'runs.out'), 'utf8')).toBe('');
+  expect(await records(hosted)).toEqual([{ conversation_id: 'agent-session-1', runs: [WAITED_RUN] }]);
+
+  hosted.call({ kind: 'message', text: '@exit 1', first: false });
+
+  await until(() => hosted.keeps[0]);
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+});
+
+it('leaves with House the no-work waits of a Session process the stopping Kit ends, as at its Sandbox\'s stop, and reports none of them at its next start', async () => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
+  await settle();
+  const reports = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').length;
+
+  await restarted(hosted, 'SIGTERM');
+
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+  const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(reports);
+  expect(report!.body).toEqual({ planned: true });
+});
+
+it('leaves nothing with House for a killed process', async () => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
+  await settle();
+
+  hosted.call({ kind: 'kill' });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
+  await until(() => waitings(hosted.house.connections.at(-1)!).findLast((waiting) => waiting.runs.length === 0));
+  await settle();
+  expect(hosted.keeps).toEqual([]);
+});
+
+it("is refused by the House double in the earlier wire's shape, a run call naming no wait and no work and a waiting call naming no Session", async () => {
+  const hosted = await hostKit();
+  const connection = hosted.house.connections.at(-1)!;
+
+  expect(() => connection.send({ type: 'run', run: run(1), state: 'idle' } as never)).toThrow(
+    'the House double sends nothing outside the pinned wire: the run call needs wait, work',
+  );
+  const kit = new WebSocket(`${hosted.house.origin.replace('http', 'ws')}/kit/stream`, ['house.kit.stream.earlier']);
+  await once(kit, 'open');
+  kit.send(JSON.stringify({ type: 'waiting', wait: run(1), runs: [] }));
+  await until(() => hosted.house.refused.length > 0);
+  kit.close();
+  expect(hosted.house.refused.splice(0)).toEqual(['the waiting call needs session']);
 });
 
 async function restarted(hosted: Hosted, signal: NodeJS.Signals): Promise<void> {

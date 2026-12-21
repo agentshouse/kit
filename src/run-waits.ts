@@ -4,11 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import type { Again, Found, Heard } from './agent-run.ts';
+import { ENDS, type Again, type Found, type Heard } from './agent-run.ts';
 import { received } from './bridge.ts';
 import { kitHome, readHome, writeHome } from './home.ts';
 
 const RECORDS = 'run-waits';
+
+// A process's end closes the commands it holds moments before the Kit sees that end, so a wait closed this recently is still the ending process's.
+const CLOSED_WITH_PROCESS_MS = 10_000;
 
 interface WaitRecord {
   conversation_id: string;
@@ -17,13 +20,38 @@ interface WaitRecord {
 
 interface Wait {
   id: string;
-  documents: ReadonlyMap<string, string>;
+  session: string | null;
+  documents: Map<string, string>;
+  work: Map<string, boolean>;
+  ended: Set<string>;
+  background: boolean;
+  left: boolean;
+  records: Promise<void>;
   heard(line: string): void;
+}
+
+interface Closed {
+  runs: string[];
+  at: number;
 }
 
 export type FoundRuns = KitActAnswer<'runs/find'>['runs'];
 
 export type FindRuns = (refs: string[], agentSession: string | null, current: () => boolean) => Promise<FoundRuns>;
+
+export interface WaitsHeld {
+  send(oneWayCall: KitOneWayCall): boolean;
+  find: FindRuns;
+  keep(agentSession: string, runs: string[]): Promise<void>;
+  background(agentSession: string): number;
+  changed(agentSession: string): void;
+}
+
+export interface Told {
+  none: number;
+  counts: number;
+  unknown: number;
+}
 
 export interface EndedWaits {
   waits: { session_id: string; runs: string[] }[];
@@ -40,6 +68,14 @@ function isRoomPath(ref: string): boolean {
 
 function isFound(one: FoundRuns[number]): one is Extract<FoundRuns[number], { run: string }> {
   return 'run' in one;
+}
+
+function unworked(wait: Wait): string[] {
+  return [...wait.documents.keys()].filter((run) => wait.work.get(run) === false && !wait.ended.has(run));
+}
+
+function logged(error: unknown): void {
+  process.stderr.write(`kit: ${error instanceof Error ? error.message : String(error)}\n`);
 }
 
 export async function endedWaits(): Promise<EndedWaits> {
@@ -66,13 +102,12 @@ export async function endedWaits(): Promise<EndedWaits> {
 
 export class RunWaits {
   private readonly waits = new Map<string, Wait>();
+  private readonly closed = new Map<string, Closed[]>();
   private stopping = false;
-  private readonly send: (oneWayCall: KitOneWayCall) => boolean;
-  private readonly find: FindRuns;
+  private readonly held: WaitsHeld;
 
-  constructor(send: (oneWayCall: KitOneWayCall) => boolean, find: FindRuns) {
-    this.send = send;
-    this.find = find;
+  constructor(held: WaitsHeld) {
+    this.held = held;
   }
 
   async serve(agentSession: string | null, request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -80,7 +115,7 @@ export class RunWaits {
     let gone = false;
     response.on('close', () => {
       gone = true;
-      if (wait !== null) void this.end(wait, agentSession !== null);
+      if (wait !== null) void this.end(wait);
     });
     let refs: string[];
     try {
@@ -89,7 +124,7 @@ export class RunWaits {
       response.writeHead(400).end('house agent run sent no Runs to wait on');
       return;
     }
-    const found = await this.find(refs, agentSession, () => !gone);
+    const found = await this.held.find(refs, agentSession, () => !gone);
     const documents = new Map(found.filter(isFound).map((one) => [one.run, one.document] as const));
     const answered: Found = {
       documents: found.filter(isFound).map((one) => one.document),
@@ -112,12 +147,24 @@ export class RunWaits {
         .end(`this computer's waiting house agent run commands already wait on ${held} Runs, and together they wait on at most ${KIT_WAITED_RUNS_MAX}; wait on these ${documents.size} once one ends`);
       return;
     }
-    wait = { id, documents, heard: (line) => response.write(line) };
+    wait = {
+      id,
+      session: agentSession,
+      documents,
+      work: new Map(),
+      ended: new Set(),
+      background: agentSession !== null && this.held.background(agentSession) > this.backgrounded(agentSession),
+      left: false,
+      records: Promise.resolve(),
+      heard: (line) => response.write(line),
+    };
+    if (agentSession !== null) this.unclose(agentSession, documents);
     this.waits.set(id, wait);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });
     response.write(`${JSON.stringify(answered)}\n`);
     this.name(wait);
-    if (gone) void this.end(wait, agentSession !== null);
+    if (agentSession !== null) this.held.changed(agentSession);
+    if (gone) void this.end(wait);
   }
 
   opened(): void {
@@ -128,25 +175,123 @@ export class RunWaits {
   }
 
   heard(call: HouseOneWayCallOf<'run'>): void {
-    const { type: _type, run, ...state } = call;
+    const { type: _type, run, wait: id, work, ...state } = call;
+    const wait = this.waits.get(id);
+    const document = wait?.documents.get(run);
+    if (wait === undefined || document === undefined) return;
+    wait.work.set(run, work);
+    if (ENDS.has(state.state)) wait.ended.add(run);
+    else wait.ended.delete(run);
+    if (wait.session !== null && !wait.background && !wait.left && !work && !ENDS.has(state.state)) this.leaveAtOnce(wait, wait.session, run, { document, ...state, left: true });
+    else wait.heard(`${JSON.stringify({ document, ...state } satisfies Heard)}\n`);
+    if (wait.session !== null) this.held.changed(wait.session);
+  }
+
+  told(agentSession: string): Told {
+    const told: Told = { none: 0, counts: 0, unknown: 0 };
     for (const wait of this.waits.values()) {
-      const document = wait.documents.get(run);
-      if (document !== undefined) wait.heard(`${JSON.stringify({ document, ...state } satisfies Heard)}\n`);
+      if (wait.session !== agentSession || !wait.background || wait.left || wait.documents.size === 0) continue;
+      const flags = [...wait.documents.keys()].map((run) => wait.work.get(run));
+      if (flags.includes(true)) told.counts++;
+      else if (flags.every((flag) => flag === false)) told.none++;
+      else told.unknown++;
     }
+    return told;
+  }
+
+  async leave(agentSession: string, handOver: boolean): Promise<void> {
+    if (this.stopping) return;
+    const runs = this.left(agentSession);
+    if (handOver && runs.length > 0) await this.held.keep(agentSession, runs);
+  }
+
+  async leaveAll(): Promise<void> {
+    const agentSessions = new Set([...this.waits.values()].flatMap((wait) => (wait.session === null ? [] : [wait.session])));
+    for (const agentSession of this.closed.keys()) agentSessions.add(agentSession);
+    await Promise.all(
+      [...agentSessions].map(async (agentSession) => {
+        const waits = [...this.waits.values()].filter((wait) => wait.session === agentSession);
+        const runs = this.left(agentSession);
+        if (runs.length === 0) return;
+        await this.held.keep(agentSession, runs);
+        for (const wait of waits) {
+          for (const run of runs) wait.documents.delete(run);
+          await this.recorded(wait);
+        }
+      }),
+    );
   }
 
   stop(): void {
     this.stopping = true;
   }
 
-  private name(wait: Wait): void {
-    this.send({ type: 'waiting', wait: wait.id, runs: [...wait.documents.keys()] });
+  private backgrounded(agentSession: string): number {
+    return [...this.waits.values()].filter((wait) => wait.session === agentSession && wait.background).length;
   }
 
-  private async end(wait: Wait, recorded: boolean): Promise<void> {
+  private leaveAtOnce(wait: Wait, agentSession: string, run: string, heard: Heard): void {
+    wait.documents.delete(run);
+    wait.work.delete(run);
+    wait.ended.delete(run);
+    wait.heard(`${JSON.stringify(heard)}\n`);
+    this.name(wait);
+    this.held
+      .keep(agentSession, [run])
+      .then(() => this.recorded(wait))
+      .catch(logged);
+  }
+
+  private left(agentSession: string): string[] {
+    const runs = new Set<string>();
+    for (const wait of this.waits.values()) {
+      if (wait.session !== agentSession) continue;
+      wait.left = true;
+      for (const run of unworked(wait)) runs.add(run);
+    }
+    for (const closed of this.recentlyClosed(agentSession)) for (const run of closed.runs) runs.add(run);
+    this.closed.delete(agentSession);
+    return [...runs];
+  }
+
+  private recentlyClosed(agentSession: string): Closed[] {
+    const now = Date.now();
+    return (this.closed.get(agentSession) ?? []).filter((closed) => now - closed.at <= CLOSED_WITH_PROCESS_MS);
+  }
+
+  private unclose(agentSession: string, documents: ReadonlyMap<string, string>): void {
+    const closed = this.recentlyClosed(agentSession)
+      .map((one) => ({ ...one, runs: one.runs.filter((run) => !documents.has(run)) }))
+      .filter((one) => one.runs.length > 0);
+    if (closed.length === 0) this.closed.delete(agentSession);
+    else this.closed.set(agentSession, closed);
+  }
+
+  private name(wait: Wait): void {
+    this.held.send({ type: 'waiting', wait: wait.id, session: wait.session, runs: [...wait.documents.keys()] });
+  }
+
+  private recorded(wait: Wait): Promise<void> {
+    if (wait.session === null) return Promise.resolve();
+    const session = wait.session;
+    wait.records = wait.records.then(async () => {
+      if (!this.waits.has(wait.id)) return;
+      const runs = [...new Set(wait.documents.values())];
+      if (runs.length === 0) await rm(join(kitHome(), recordOf(wait.id)), { force: true });
+      else await writeHome(recordOf(wait.id), { conversation_id: session, runs } satisfies WaitRecord);
+    });
+    return wait.records;
+  }
+
+  private async end(wait: Wait): Promise<void> {
     if (this.stopping) return;
     this.waits.delete(wait.id);
-    this.send({ type: 'waiting', wait: wait.id, runs: [] });
-    if (recorded) await rm(join(kitHome(), recordOf(wait.id)), { force: true });
+    this.held.send({ type: 'waiting', wait: wait.id, session: wait.session, runs: [] });
+    if (wait.session === null) return;
+    const runs = wait.left ? [] : unworked(wait);
+    if (runs.length > 0) this.closed.set(wait.session, [...this.recentlyClosed(wait.session), { runs, at: Date.now() }]);
+    wait.records = wait.records.then(() => rm(join(kitHome(), recordOf(wait.id)), { force: true }));
+    this.held.changed(wait.session);
+    await wait.records;
   }
 }

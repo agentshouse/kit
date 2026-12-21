@@ -1,4 +1,4 @@
-import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitSkills } from '@agentshouse/kit-wire';
+import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitRunState, type KitSkills } from '@agentshouse/kit-wire';
 import { isSubagents, isTurn, type PartOf } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -128,6 +128,7 @@ export interface Hosted {
   subagentsKept: () => Answer | Promise<Answer>;
   processEnds: Received[];
   processEnded: () => Answer | Promise<Answer>;
+  keeps: Received[];
   starts: Record<string, unknown>[];
   activity: () => Answer | Promise<Answer>;
   interactions: Received[];
@@ -265,6 +266,11 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     processEnds.push(request);
     return hosted.processEnded();
   });
+  const keeps: Received[] = [];
+  house.route('POST', '/kit/waits/keep', (request) => {
+    keeps.push(request);
+    return { body: {} };
+  });
   house.route('POST', '/kit/turns/activity/report', (request) => {
     turns.push(request);
     return hosted.activity();
@@ -319,6 +325,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     subagentsKept: () => ({ body: {} }),
     processEnds,
     processEnded: () => ({ body: {} }),
+    keeps,
     interactions,
     images,
     finishes,
@@ -424,6 +431,21 @@ export function textPart(text: string | RegExp): PartOf<'text'> {
 
 export function emit(method: string, params: Record<string, unknown>, session = '$SESSION'): string {
   return `@emit ${JSON.stringify({ method, params: { sessionId: session, ...params } })}`;
+}
+
+export const BACKGROUND_WAITED = '019a0000-0000-7000-8000-000000000b09';
+
+export type TellWaited = (state: KitRunState, work: boolean) => void;
+
+export async function waitedInBackground(hosted: Hosted, said: (text: string) => Promise<void>): Promise<TellWaited> {
+  hosted.house.route('POST', '/kit/runs/find', (request) => ({
+    body: { runs: (request.body as { refs: string[] }).refs.map((document) => ({ run: BACKGROUND_WAITED, document })) },
+  }));
+  await said('@job job-1 house agent run -\n@runs\n@say waiting');
+  const named = await until(() =>
+    hosted.house.connections.at(-1)!.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'waiting' && (oneWayCall.runs as string[]).includes(BACKGROUND_WAITED)),
+  );
+  return (state, work) => hosted.house.connections.at(-1)!.send({ type: 'run', run: BACKGROUND_WAITED, wait: String(named.wait), state, work });
 }
 
 export function lastCall(): string {

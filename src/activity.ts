@@ -1,4 +1,5 @@
 import type { KitOneWayCallOf } from '@agentshouse/kit-wire';
+import type { Told } from './run-waits.ts';
 import type { Work } from './work.ts';
 
 export type Activity = Omit<KitOneWayCallOf<'activity'>, 'type' | 'session_id'>;
@@ -9,12 +10,15 @@ export interface Observed {
   turns: number;
   asking: { secret: boolean } | null;
   work: Work | null;
+  waits: Told;
 }
 
-function background({ work }: Observed, turn: Activity['turn']): Activity['background'] {
+function background({ work, waits }: Observed, turn: Activity['turn']): Activity['background'] {
   if (turn === 'running') return true;
   const shown = work?.shown() ?? 'none';
-  return shown === 'none' ? false : shown === 'runs' ? 'runs' : true;
+  if (shown !== 'runs') return shown !== 'none';
+  if (work!.runsWaits() <= waits.none) return false;
+  return waits.counts === 0 && waits.unknown > 0 ? true : 'runs';
 }
 
 export function activityOf(process: Observed): Activity {

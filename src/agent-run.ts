@@ -22,7 +22,7 @@ const BRIEF_FIELDS = ['model', 'effort', 'repository', 'code', 'branch', 'worktr
 
 const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function', 'payload', ...BRIEF_FIELDS]);
 
-const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
+export const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
 
 const WORDS: Readonly<Record<KitRunState, string>> = {
   waiting: 'waiting',
@@ -45,6 +45,7 @@ export interface Heard {
   name?: string;
   state: KitRunState;
   cause?: string;
+  left?: true;
 }
 
 export interface Again {
@@ -213,10 +214,18 @@ function ended(waited: Waited[]): boolean {
   return waited.length > 0 && waited.every(({ state }) => state !== null && ENDS.has(state));
 }
 
-function stateLine({ document, name, state, cause }: Waited): string {
-  const word = WORDS[state!];
-  const named = name === null ? document : `${name} ${document}`;
-  return cause === null ? `${named} ${word}` : `${named} ${word}: ${cause}`;
+function namedOf({ document, name }: Waited): string {
+  return name === null ? document : `${name} ${document}`;
+}
+
+function stateLine(waited: Waited): string {
+  const word = WORDS[waited.state!];
+  return waited.cause === null ? `${namedOf(waited)} ${word}` : `${namedOf(waited)} ${word}: ${waited.cause}`;
+}
+
+function leftLine(waited: Waited): string {
+  const said = waited.state === 'waiting' ? "waits for its owner's yes" : 'was not started by this Session';
+  return `${namedOf(waited)} ${said}; House tells this Session when it ends`;
 }
 
 function refusedWait(answer: IncomingMessage, text: string): Error {
@@ -225,7 +234,14 @@ function refusedWait(answer: IncomingMessage, text: string): Error {
 
 class Lost extends Error {}
 
-function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (one: Waited) => void, refused: (all: Refused[]) => void): Promise<void> {
+function waitedOnce(
+  asking: Asking,
+  refs: string[],
+  waited: Waited[],
+  named: (one: Waited) => void,
+  refused: (all: Refused[]) => void,
+  left: (one: Waited) => void,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     let sent: ClientRequest;
     let settled = false;
@@ -259,6 +275,14 @@ function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (on
           for (const one of waited) one.state = null;
           return;
         }
+        if (heard.left === true) {
+          const at = waited.findIndex((one) => one.document === heard.document);
+          if (at === -1) return;
+          const [one] = waited.splice(at, 1);
+          left({ ...one!, name: heard.name ?? one!.name, state: heard.state, cause: heard.cause ?? null });
+          if (waited.length === 0 || ended(waited)) settle();
+          return;
+        }
         for (const one of waited) {
           if (one.document !== heard.document) continue;
           one.state = heard.state;
@@ -279,16 +303,28 @@ function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (on
   });
 }
 
-async function waitedOn(asking: Asking, refs: string[], printed: Printed, named: (one: Waited) => void, refused: (all: Refused[]) => void): Promise<Waited[] | null> {
+async function waitedOn(
+  asking: Asking,
+  refs: string[],
+  printed: Printed,
+  named: (one: Waited) => void,
+  refused: (all: Refused[]) => void,
+): Promise<{ waited: Waited[]; left: boolean } | null> {
   const waited: Waited[] = [];
+  let left = false;
+  const leaving = (one: Waited) => {
+    left = true;
+    printed.line(leftLine(one), WRITES_MAX);
+  };
   let told = false;
   for (;;) {
+    if (left && waited.length === 0) return { waited, left };
     try {
-      await waitedOnce(asking, waited.length === 0 ? refs : waited.map(({ document }) => document), waited, named, refused);
-      return waited;
+      await waitedOnce(asking, waited.length === 0 ? refs : waited.map(({ document }) => document), waited, named, refused, leaving);
+      return { waited, left };
     } catch (error) {
       if (!(error instanceof Lost)) throw error;
-      if (asking.inside) return waited.length === 0 ? null : waited;
+      if (asking.inside) return waited.length === 0 && !left ? null : { waited, left };
       if (!told) printed.note('the Kit process does not answer on this computer; house agent run waits until it does');
       told = true;
     }
@@ -334,22 +370,23 @@ export async function agentRun(args: string[], asking: Asking, about: string): P
     refusedRef = all.length > 0;
     for (const { ref, refusal } of all) printed.line(`${ref} refused: ${refusal}`, WRITES_MAX);
   };
-  let waited: Waited[] | null;
+  let held: { waited: Waited[]; left: boolean } | null;
   try {
-    waited = await waitedOn(asking, refs, printed, named, refusedRefs);
+    held = await waitedOn(asking, refs, printed, named, refusedRefs);
   } catch (error) {
     printed.end();
     throw new Error(cutTo(error instanceof Error ? error.message : String(error), printed.left()));
   }
-  if (waited !== null && waited.length === 0 && found) {
+  if (held !== null && held.waited.length === 0 && (found || held.left)) {
     printed.end();
     return;
   }
-  if (waited === null || !ended(waited)) {
+  if (held === null || !ended(held.waited)) {
     printed.end();
-    throw new Error(waitAgain(waited ?? [], refs, printed.left()));
+    throw new Error(waitAgain(held?.waited ?? [], refs, printed.left()));
   }
+  const { waited, left } = held;
   for (const one of waited) printed.line(stateLine(one), OUTPUT_MAX - CUT_NOTE);
   printed.end();
-  if (!refused && !refusedRef && waited.every(({ state }) => state === 'idle')) process.exitCode = 0;
+  if (!refused && !refusedRef && !left && waited.every(({ state }) => state === 'idle')) process.exitCode = 0;
 }

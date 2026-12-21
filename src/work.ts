@@ -82,6 +82,10 @@ export class Work {
     return shown(this.jobs.values());
   }
 
+  runsWaits(): number {
+    return [...this.jobs.values()].filter(Boolean).length;
+  }
+
   runsTurn(): boolean {
     return true;
   }
@@ -478,6 +482,10 @@ class GrokWork extends Work {
       return 'work';
     }
     return joined(jobs, shown(this.tasks.values()));
+  }
+
+  override runsWaits(): number {
+    return super.runsWaits() + [...this.tasks.values()].filter(Boolean).length;
   }
 
   private notified(session: string, update: Fields): void {
