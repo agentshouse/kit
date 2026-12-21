@@ -149,7 +149,7 @@ place_release() {
         rm -rf "$prefix/placing/release/lib/node_modules/@agentshouse" "$prefix/placing/release/bin/kit" "$prefix/placing/release/bin/house" ||
         refuse "Kit could not be placed in $prefix"
     else
-      printf 'Downloading House’s program %s and its own Node.js from %s.\n' "$VERSION" "$HOUSE"
+      printf 'Downloading House\342\200\231s program %s and its own Node.js from %s.\n' "$VERSION" "$HOUSE"
       download Node.js "node-v$NODE_VERSION-$NODE_PLATFORM.tar.gz" "$NODE_SHA256" "$prefix/placing/node.tar.gz" "$NODE_BYTES"
       tar -xzf "$prefix/placing/node.tar.gz" -C "$prefix/placing/release" --strip-components=1 --no-same-owner || refuse 'Node.js could not be unpacked'
       printf '%s\n' "$NODE_SHA256" > "$prefix/placing/release/node.sha256" || refuse "Kit could not be placed in $prefix"
