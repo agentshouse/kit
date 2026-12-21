@@ -5,7 +5,7 @@ import { until } from './double.ts';
 import { hostKit, type Hosted } from './environment.ts';
 import { accountOf, runKit, stop, temporaryDirectory, unmarked } from './kit.ts';
 import { asides } from './refused-writes.ts';
-import { house, manifestOf, manifestPath, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { manifestOf, manifestPath, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const KIT = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -72,21 +72,21 @@ async function started(hosted: Hosted): Promise<{ status: number | null; stderr:
   return { status, stderr: kit.stderr() };
 }
 
-async function agentBase(hosted: Hosted): Promise<unknown> {
+async function reportedAgain(hosted: Hosted): Promise<Record<string, unknown>> {
   const reported = hosted.reports.length;
   await hosted.restart();
-  return (await until(() => hosted.reports.slice(reported).find((report) => report.agent_base !== undefined))).agent_base;
+  return until(() => hosted.reports.slice(reported).find((report) => report.settings !== undefined));
 }
 
-it('lays out a fresh install in ~/house, its rooms and agents, and reports the Agent base there', async () => {
-  const hosted = await hostKit();
+it('lays out a fresh install in ~/house holding its rooms, and reports no Agent base', async () => {
+  const hosted = await hostKit([{}], { folders: false });
   const folder = join(accountOf(hosted.home), 'house');
 
-  expect((await readdir(folder)).sort()).toEqual(['agents', 'rooms']);
-  for (const made of [folder, join(folder, 'agents')]) expect((await stat(made)).mode & 0o777).toBe(0o700);
+  expect(await readdir(folder)).toEqual(['rooms']);
+  expect((await stat(folder)).mode & 0o777).toBe(0o700);
   expect((await stat(join(folder, 'rooms'))).mode & 0o777).toBe(0o500);
   expect(await settings(hosted)).toMatchObject({ workspace: folder });
-  expect((await until(() => hosted.reports[0])).agent_base).toBe(join(folder, 'agents'));
+  expect(await until(() => hosted.reports[0])).not.toHaveProperty('agent_base');
   await absent(join(hosted.home, 'agents'));
   await absent(join(hosted.home, 'rooms'));
 });
@@ -96,7 +96,6 @@ it("moves an earlier workspace in Kit home to ~/house at its first start, each c
   const rooms = serveRooms(hosted);
   const { notes, design } = await copied(rooms);
   const manifest = await manifestOf(notes);
-  await mkdir(join(hosted.workspace, 'agents', 'agent-1'));
   await writeFile(join(hosted.workspace, 'agents', 'agent-1', 'notes.md'), 'kept\n');
   await earlierKit(hosted, [notes, design], hosted.home);
 
@@ -118,7 +117,7 @@ it("moves an earlier workspace in Kit home to ~/house at its first start, each c
   await absent(join(hosted.home, 'agents'));
   await absent(join(hosted.home, 'rooms'));
 
-  expect(await agentBase(hosted)).toBe(join(hosted.workspace, 'agents'));
+  expect(await reportedAgain(hosted)).toMatchObject({ settings: { workspace: hosted.workspace } });
 
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual([`${design.ref} (kept)`, 'notebook'].sort());
   await until(async () => (await asides(hosted.workspace, 'notebook'))[0]);
@@ -145,7 +144,7 @@ it('keeps a workspace its person set elsewhere at its path and lays its Local co
   await absent(join(workspace, 'local-copies'));
   await absent(join(accountOf(hosted.home), 'house'));
   expect(await settings(hosted)).toMatchObject({ workspace });
-  expect(await agentBase(hosted)).toBe(join(workspace, 'agents'));
+  expect(await reportedAgain(hosted)).toMatchObject({ settings: { workspace } });
 });
 
 it("keeps an earlier workspace in Kit home where ~/house holds what is not Kit's, lays it out there and names it as the setting, and moves nothing at the next start", async () => {
@@ -165,21 +164,12 @@ it("keeps an earlier workspace in Kit home where ~/house holds what is not Kit's
   expect(await readdir(folder)).toEqual(['mine.txt']);
   expect(await settings(hosted)).toMatchObject({ workspace: hosted.home });
 
-  expect(await agentBase(hosted)).toBe(join(hosted.home, 'agents'));
+  expect(await reportedAgain(hosted)).toMatchObject({ settings: { workspace: hosted.home } });
   expect(await readdir(folder)).toEqual(['mine.txt']);
   expect((await readdir(join(hosted.home, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual([`${design.ref} (kept)`, 'notebook'].sort());
 });
 
-function routed(hosted: Hosted, routes: { agent_id: string; working_directory: string }[]): void {
-  hosted.house.route('POST', '/kit/agents/desired/list', () => ({
-    body: {
-      agents: ['codex-acp'],
-      routes,
-    },
-  }));
-}
-
-it("keeps where they are the folders an Agent's owner chose inside the earlier workspace, a copy one names among them, and moves every other", async () => {
+it("moves every folder of an earlier workspace at its first start, one an Agent's owner chose among them, reading no Agent from House, and a Session's record of its folder with it", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const { notes, design } = await copied(rooms);
@@ -187,50 +177,20 @@ it("keeps where they are the folders an Agent's owner chose inside the earlier w
   const reader = join(hosted.home, 'agents', 'reader');
   await mkdir(reader, { recursive: true });
   await writeFile(join(reader, 'chosen.md'), 'chosen\n');
-  await mkdir(join(hosted.home, 'agents', 'agent-2'));
-  await writeFile(join(hosted.home, 'agents', 'agent-2', 'default.md'), 'default\n');
-  const chosenCopy = join(hosted.home, 'local-copies', 'rooms', notes.ref);
-  routed(hosted, [
-    { agent_id: 'agent-1', working_directory: reader },
-    { agent_id: 'agent-2', working_directory: join(hosted.home, 'agents', 'agent-2') },
-    { agent_id: 'agent-3', working_directory: join(chosenCopy, 'drafts') },
-  ]);
+  const place = join(hosted.home, 'local-copies', 'places', 'session-in-reader.json');
+  await mkdir(dirname(place), { recursive: true });
+  await writeFile(place, JSON.stringify({ session: reader }));
+  const desired = () => hosted.house.requests.filter((request) => request.path === '/kit/agents/desired/list').length;
+  const read = desired();
 
   const moved = await started(hosted);
 
   expect(moved.status).toBe(1);
   expect(moved.stderr.split('\n').at(-2)).toBe(`kit: Kit ${KIT.version} moved its workspace to ${hosted.workspace}; its supervisor starts it there`);
-  expect(await readFile(join(reader, 'chosen.md'), 'utf8')).toBe('chosen\n');
-  expect(await readFile(join(hosted.workspace, 'agents', 'agent-2', 'default.md'), 'utf8')).toBe('default\n');
-  await absent(join(hosted.workspace, 'agents', 'reader'));
-  expect(await readFile(join(chosenCopy, 'new.md'), 'utf8')).toBe('new here\n');
-  expect(JSON.parse(await readFile(recordOf(hosted, notes), 'utf8'))).toMatchObject({ repository: chosenCopy });
-  expect(await readFile(join(hosted.workspace, 'rooms', `${design.ref} (kept)`, 'draft.md'), 'utf8')).toBe('draft\n');
-  routed(hosted, []);
-  await hosted.restart();
-  expect(await house(hosted, chosenCopy, 'upload')).toMatchObject({
-    status: 1,
-    stderr: `house: usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files\n`,
-  });
-});
-
-it("stays where it is and moves at its next start while House does not answer which folders its Agents' owners chose", async () => {
-  const hosted = await hostKit();
-  const rooms = serveRooms(hosted);
-  const { notes, design } = await copied(rooms);
-  await earlierKit(hosted, [notes, design], hosted.home);
-  hosted.house.route('POST', '/kit/agents/desired/list', () => ({ status: 503, body: { error: { code: 'house_unavailable', retryable: true } } }));
-  const waiting = runKit(['resident'], hosted.environment);
-  hosted.kit = waiting;
-
-  await until(() => waiting.stderr().includes(`kit: the workspace stays at ${hosted.home} and moves at the next start: `) || undefined);
-
-  expect(await readFile(join(hosted.home, 'local-copies', 'rooms', notes.ref, 'new.md'), 'utf8')).toBe('new here\n');
-  await absent(join(hosted.workspace, 'rooms'));
-  expect(await settings(hosted)).toMatchObject({ workspace: hosted.home });
-  stop(waiting.pid);
-  await waiting.exited;
-  routed(hosted, []);
-  expect((await started(hosted)).status).toBe(1);
+  expect(await readFile(join(hosted.workspace, 'agents', 'reader', 'chosen.md'), 'utf8')).toBe('chosen\n');
+  await absent(reader);
+  expect(JSON.parse(await readFile(place, 'utf8'))).toEqual({ session: join(hosted.workspace, 'agents', 'reader') });
   expect(await readFile(join(hosted.workspace, 'rooms', 'notebook', 'new.md'), 'utf8')).toBe('new here\n');
+  expect(await readFile(join(hosted.workspace, 'rooms', `${design.ref} (kept)`, 'draft.md'), 'utf8')).toBe('draft\n');
+  expect(desired()).toBe(read);
 });

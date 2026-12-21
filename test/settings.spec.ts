@@ -37,6 +37,8 @@ function houseOf(home: string): string {
 async function filled(home: string, workspace = houseOf(home)): Promise<void> {
   await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: false, workspace }));
   await put(join(workspace, 'agents', 'agent-1', 'notes.md'), 'kept\n');
+  await put(join(workspace, 'sessions', 'scout-1', 'draft.md'), 'mine\n');
+  await put(join(home, 'local-copies', 'places', 'session-1.json'), JSON.stringify({ session: join(workspace, 'sessions', 'scout-1') }));
   const repository = join(workspace, 'rooms', 'notebook');
   await put(join(repository, 'plan.md'), 'plan\n');
   git(repository, 'init', '--quiet');
@@ -51,6 +53,8 @@ async function filled(home: string, workspace = houseOf(home)): Promise<void> {
 
 async function followed(home: string, workspace: string): Promise<void> {
   expect(await readFile(join(workspace, 'agents', 'agent-1', 'notes.md'), 'utf8')).toBe('kept\n');
+  expect(await readFile(join(workspace, 'sessions', 'scout-1', 'draft.md'), 'utf8')).toBe('mine\n');
+  expect(JSON.parse(await readFile(join(home, 'local-copies', 'places', 'session-1.json'), 'utf8'))).toEqual({ session: join(workspace, 'sessions', 'scout-1') });
   const repository = join(workspace, 'rooms', 'notebook');
   expect(git(repository, 'log', '--format=%s')).toBe('the plan\n');
   expect(git(repository, 'status', '--porcelain')).toBe('?? draft.md\n');
@@ -59,8 +63,7 @@ async function followed(home: string, workspace: string): Promise<void> {
   expect(record.repository).toBe(repository);
   expect(record.moves[0]!.worktree).toBe(repository);
   expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toMatchObject({ workspace });
-  await absent(join(houseOf(home), 'agents'));
-  await absent(join(houseOf(home), 'rooms'));
+  for (const name of ['agents', 'rooms', 'sessions']) await absent(join(houseOf(home), name));
   expect(await readdir(join(home, 'local-copies', 'rooms'))).toEqual(['r_notes.json']);
 }
 
@@ -164,21 +167,17 @@ it('changes a setting through a Kit process that waits for a login', async () =>
   expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toEqual({ skills: [FIRST], workspace: home });
 });
 
-it('refuses to move the workspace of a Kit logged out of its Environment, which cannot tell the folders its Agents’ owners chose, changing nothing', async () => {
+it('moves the workspace of a Kit logged out of its Environment whole, a folder an Agent’s owner chose among its folders, reading nothing from House', async () => {
   const home = await temporaryHome();
-  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: false, workspace: houseOf(home) }));
   await writeFile(join(home, 'disconnected.json'), JSON.stringify({ house: HOUSE, environment: 'environment-one' }));
+  await filled(home);
   await put(join(houseOf(home), 'agents', 'reader', 'chosen.md'), 'chosen\n');
   const workspace = join(await temporaryDirectory(), 'workspace');
 
-  expect(await kitSettings(home, 'workspace', workspace)).toEqual({
-    status: 1,
-    stdout: '',
-    stderr: "house: Kit is logged out, so it cannot tell which Agents' folders their owners chose; run house login, then change its workspace\n",
-  });
-  expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toEqual({ skills: false, workspace: houseOf(home) });
-  expect(await readFile(join(houseOf(home), 'agents', 'reader', 'chosen.md'), 'utf8')).toBe('chosen\n');
-  await absent(workspace);
+  expect(await kitSettings(home, 'workspace', workspace)).toEqual({ status: 0, stdout: `skills\nworkspace ${workspace}\n`, stderr: '' });
+
+  await followed(home, workspace);
+  expect(await readFile(join(workspace, 'agents', 'reader', 'chosen.md'), 'utf8')).toBe('chosen\n');
 });
 
 it('declares its skills as all or a list and changes them for a settings Kit call and for house settings, declaring them again', async () => {
@@ -214,7 +213,8 @@ it('moves the workspace for house settings within one filesystem, keeping a Loca
   await followed(hosted.home, workspace);
   const reported = hosted.reports.length;
   await hosted.restart();
-  expect(await until(() => hosted.reports[reported])).toMatchObject({ agent_base: join(workspace, 'agents'), settings: { skills: [], workspace } });
+  expect(await until(() => hosted.reports[reported])).toMatchObject({ settings: { skills: [], workspace } });
+  expect(hosted.reports[reported]).not.toHaveProperty('agent_base');
   expect(restartReports(hosted.house)).toEqual([{}, { planned: true }]);
 });
 
@@ -232,41 +232,6 @@ it('moves the workspace for a settings Kit call across filesystems, copying and 
   callSettings(hosted, { workspace }, call);
   expect(await hosted.result(call)).toEqual({ settings: { skills: [], workspace } });
   expect(alive(hosted.kit.pid)).toBe(true);
-});
-
-it('keeps where they are the folders inside the workspace its owner chose for an Agent, and the Local copy an Agent works in with its record, moving every other', async () => {
-  const workspace = join(await temporaryDirectory(), 'workspace');
-  const home = await temporaryHome();
-  const house = houseOf(home);
-  const routes = [
-    { working_directory: join(house, 'agents', 'reader') },
-    { agent_id: 'agent-2', working_directory: join(house, 'agents', 'agent-2') },
-    { agent_id: 'agent-3', working_directory: join(house, 'rooms', 'notebook') },
-  ];
-  const hosted = await hostKit(routes, {
-    home,
-    skills: [],
-    prepare: async () => {
-      await filled(home);
-      await put(join(house, 'agents', 'reader', 'chosen.md'), 'chosen\n');
-      await put(join(house, 'agents', 'agent-2', 'default.md'), 'default\n');
-    },
-  });
-
-  const call = callSettings(hosted, { workspace });
-
-  expect(await hosted.kit.exited).toBe(1);
-  expect(await readFile(join(house, 'agents', 'reader', 'chosen.md'), 'utf8')).toBe('chosen\n');
-  expect(await readFile(join(workspace, 'agents', 'agent-2', 'default.md'), 'utf8')).toBe('default\n');
-  expect(await readFile(join(workspace, 'agents', 'agent-1', 'notes.md'), 'utf8')).toBe('kept\n');
-  await absent(join(workspace, 'agents', 'reader'));
-  const repository = join(house, 'rooms', 'notebook');
-  expect(git(repository, 'status', '--porcelain')).toBe('?? draft.md\n');
-  const record = JSON.parse(await readFile(join(hosted.home, 'local-copies', 'rooms', 'r_notes.json'), 'utf8')) as { repository: string };
-  expect(record.repository).toBe(repository);
-  await hosted.restart();
-  callSettings(hosted, { workspace }, call);
-  expect(await hosted.result(call)).toEqual({ settings: { skills: [], workspace } });
 });
 
 it('moves every folder back and answers why when a move across filesystems fails, ending, with the restart recorded planned, so it runs on the root it had', async () => {
@@ -300,6 +265,7 @@ it('moves every folder back and answers why when a move across filesystems fails
 it('finishes a move an ended Kit process left unfinished when it starts, from what it finds', async () => {
   const workspace = await otherFilesystem();
   const hosted = await hostKit([{}], {
+    folders: false,
     prepare: async (home) => {
       await filled(home);
       await put(join(workspace, 'agents', 'agent-1.moving', 'notes.md'), 'ke');
@@ -310,7 +276,8 @@ it('finishes a move an ended Kit process left unfinished when it starts, from wh
   await followed(hosted.home, workspace);
   await absent(join(workspace, 'agents', 'agent-1.moving'));
   await absent(join(hosted.home, 'workspace-move.json'));
-  expect(hosted.reports[0]).toMatchObject({ agent_base: join(workspace, 'agents'), settings: { skills: [], workspace } });
+  expect(hosted.reports[0]).toMatchObject({ settings: { skills: [], workspace } });
+  expect(hosted.reports[0]).not.toHaveProperty('agent_base');
 });
 
 it('refuses a workspace that already holds an agents or rooms folder, changing nothing', async () => {

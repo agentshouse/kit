@@ -218,7 +218,7 @@ it("reads the folder's AGENTS.md for a harness that reads neither file where a r
   expect(await prompt(hosted, 1)).toBe(`${agentInstructions().join('\n')}\n\n${INSTRUCTIONS.trimEnd()}\n\n${roleOf('Agent 1')}\n@say again`);
 });
 
-it("runs a Session in a Room held at the Open level in its folder holding the two files alone, and one with no Room or in a Room no longer reached in its launch directory with what House sent alone", async () => {
+it("runs a Session in a Room held at the Open level in its folder holding the two files alone, one with no Room in sessions/<its name> holding the two files alone, and starts none in a Room no longer reached, saying why", async () => {
   const hosted = await hostKit([{}, {}, {}]);
   const rooms = serveRooms(hosted);
   const garden = rooms.room('garden');
@@ -230,11 +230,15 @@ it("runs a Session in a Room held at the Open level in its folder holding the tw
 
   await opened(hosted, 1, garden);
   await opened(hosted, 2, null);
-  await opened(hosted, 3, elsewhere);
+  hosted.call({ kind: 'open', session_id: 'agent-session-3', agent_id: 'agent-3', room_ref: elsewhere.ref, name: 'chat-3' });
+  expect(await hosted.result(lastCall())).toMatchObject({ refused: "this Environment does not reach the chat's Room, so Kit has no folder to start it in" });
   await turn(hosted, 2, '@say hello', { first: true, head: headOf('Agent 2') });
 
-  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, hosted.workingDirectory, hosted.workingDirectory]);
+  const own = join(hosted.workspace, 'sessions', 'chat-2');
+  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, own]);
   expect((await readdir(garden.repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  expect((await readdir(own)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  await expect(readdir(join(hosted.workspace, 'sessions', 'chat-3'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await prompt(hosted, 0)).toBe(`${headOf('Agent 2')}\n@say hello`);
 });
 

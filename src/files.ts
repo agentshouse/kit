@@ -6,7 +6,7 @@ import { request as httpsRequest } from 'node:https';
 import { basename, dirname, extname, join, relative, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { destinationText, isRoomHandle, linkSpans, parseRoomPath, relativePath, retarget, roomPathLink, writeRoomPath, type LinkSpan } from '@agentshouse/mdmodel';
+import { classifyHref, destinationText, isRoomHandle, linkSpans, parseRoomPath, relativePath, retarget, roomPathLink, writeRoomPath, type LinkSpan, type RoomTarget } from '@agentshouse/mdmodel';
 import { parseDocument } from 'yaml';
 import { resendDelay, retryDelay } from './api.ts';
 import { resent, unreached } from './hold.ts';
@@ -116,6 +116,30 @@ export function linkedFrom(file: string, folder: string, text: string): string {
     const to = roomPathLink(span.href);
     if (to === null || !isRoomHandle(to.handle)) continue;
     const path = to.handle === from.handle ? relativePath(from, to) || '.' : relative(folder, join(workspaceRoot(), writeRoomPath(to))).split(sep).join('/');
+    const destination = destinationText(retarget(span.href, path), span.bracketed);
+    if (destination === null) continue;
+    written += text.slice(cursor, span.destination.start) + destination;
+    cursor = span.destination.end;
+  }
+  return written + text.slice(cursor);
+}
+
+function documentTarget(document: RoomTarget, href: string): RoomTarget | null {
+  const named = roomPathLink(href);
+  if (named !== null) return named;
+  if (href.trim().startsWith('/')) return null;
+  const resolved = classifyHref(document.path, href, document.handle);
+  if (resolved.kind === 'path') return { handle: document.handle, path: resolved.path };
+  return resolved.kind === 'room' ? resolved : null;
+}
+
+export function linkedOut(document: RoomTarget, folder: string, text: string): string {
+  let written = '';
+  let cursor = 0;
+  for (const span of destinations(text)) {
+    const to = documentTarget(document, span.href);
+    if (to === null || !isRoomHandle(to.handle)) continue;
+    const path = relative(folder, join(workspaceRoot(), writeRoomPath(to))).split(sep).join('/');
     const destination = destinationText(retarget(span.href, path), span.bracketed);
     if (destination === null) continue;
     written += text.slice(cursor, span.destination.start) + destination;

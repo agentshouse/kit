@@ -1,4 +1,4 @@
-import type { DesiredAgentRoute, KitSettings, KitSkills } from '@agentshouse/kit-wire';
+import type { KitSettings, KitSkills } from '@agentshouse/kit-wire';
 import { constants } from 'node:fs';
 import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -7,10 +7,8 @@ import { KIT_RELEASE } from './harnesses.ts';
 import { LocalCopies, sweptIn } from './copies.ts';
 import {
   earlierPrefix,
-  enrolled,
   houseFolder,
   kitHome,
-  readDisconnected,
   oneFolder,
   ownRooms,
   readConfiguration,
@@ -35,7 +33,6 @@ export interface SettingsChange {
 export interface Working {
   working(): boolean;
   end(): void;
-  routes(): Promise<readonly DesiredAgentRoute[] | null>;
 }
 
 export type Applied = { settings: KitSettings; moved: boolean } | { refused: string; ended: boolean };
@@ -46,24 +43,13 @@ interface Move {
   kept?: string[];
 }
 
-const FOLDERS = ['agents', 'rooms', 'set-aside'] as const;
+const FOLDERS = ['agents', 'rooms', 'sessions', 'set-aside'] as const;
 const RECORDS = join('local-copies', 'rooms');
 const FOLLOWED = [RECORDS, ...['places', 'set-aside'].map((records) => join('local-copies', records))];
 const MOVE = 'workspace-move.json';
 const WORKING = 'an Agent is working; change the workspace once its turn ends';
-const UNCHOSEN = "Kit is logged out, so it cannot tell which Agents' folders their owners chose";
-const LOGGED_OUT = `${UNCHOSEN}; run house login, then change its workspace`;
 export const SETTINGS_USAGE = 'usage: house settings [skills all|<name>... | workspace <absolute path>]';
-export async function enrolledRoutes(): Promise<readonly DesiredAgentRoute[] | null> {
-  if (enrolled()) return (await house.act('agents/desired/list', {})).routes;
-  return (await readDisconnected()) === null ? [] : null;
-}
-
-export async function launchDirectories(): Promise<readonly string[]> {
-  return ((await enrolledRoutes()) ?? []).map(({ working_directory }) => resolve(working_directory));
-}
-
-const IDLE: Working = { working: () => false, end: () => undefined, routes: enrolledRoutes };
+const IDLE: Working = { working: () => false, end: () => undefined };
 
 export async function heldSettings(): Promise<KitSettings> {
   return { skills: (await readConfiguration()).skills, workspace: workspaceRoot() };
@@ -179,15 +165,6 @@ export async function houseRoot(): Promise<string | null> {
   return (await free(houseFolder(), kitHome())) ? houseFolder() : null;
 }
 
-function chosenFolders(routes: readonly DesiredAgentRoute[], from: string): string[] {
-  const agents = join(from, 'agents');
-  const roots = [agents, ...FOLDERS.filter((name) => name !== 'agents').map((name) => join(from, name)), join(from, RECORDS)];
-  return routes
-    .filter(({ agent_id, working_directory }) => resolve(working_directory) !== join(agents, agent_id))
-    .map(({ working_directory }) => resolve(working_directory))
-    .filter((folder) => roots.some((root) => folder.startsWith(`${root}/`)));
-}
-
 export async function moveIntoHouse(copies: LocalCopies): Promise<string | null> {
   if (earlierPrefix() !== null) return null;
   const stored = await storedConfiguration();
@@ -200,20 +177,10 @@ export async function moveIntoHouse(copies: LocalCopies): Promise<string | null>
     return null;
   }
   if (stored.workspace === undefined) await writeConfiguration({ ...stored, workspace: from });
-  const routes = await enrolledRoutes().catch((error: unknown) => {
-    process.stderr.write(`kit: the workspace stays at ${from} and moves at the next start: ${causeOf(error)}\n`);
-    return undefined;
-  });
-  if (routes === undefined) return null;
-  if (routes === null) {
-    process.stderr.write(`kit: the workspace stays at ${from} and moves at the next start: ${UNCHOSEN}; run house login\n`);
-    return null;
-  }
-  const chosen = chosenFolders(routes, from);
   const to = from === kitHome() && (await free(houseFolder(), from)) ? houseFolder() : from;
-  const laid = await copies.laidOut(join(from, RECORDS), join(from, 'rooms'), chosen);
-  if (to === from) return laid.moved ? `Kit ${KIT_RELEASE} laid out its workspace ${from}; its supervisor starts it again` : null;
-  const move = { from, to, kept: [...chosen, ...laid.kept] };
+  const moved = await copies.laidOut(join(from, RECORDS), join(from, 'rooms'));
+  if (to === from) return moved ? `Kit ${KIT_RELEASE} laid out its workspace ${from}; its supervisor starts it again` : null;
+  const move = { from, to };
   await writeHome(MOVE, move);
   const failure = await finished(move);
   if (failure === null) return `Kit ${KIT_RELEASE} moved its workspace to ${to}; its supervisor starts it there`;
@@ -238,9 +205,7 @@ export async function applySettings(change: SettingsChange, kit: Working, copies
     if (to !== from) {
       const refused = (await clonesHeld()) ?? (await refusedRoot(from, to));
       if (refused !== null) return { refused, ended: false };
-      const routes = await kit.routes();
-      if (routes === null) return { refused: LOGGED_OUT, ended: false };
-      move = { from, to, kept: chosenFolders(routes, from) };
+      move = { from, to };
     }
   }
   if (move !== null) {
@@ -271,7 +236,7 @@ async function appliedHere(change: SettingsChange): Promise<Applied> {
   const lock = await holdOwner();
   try {
     await resumeWorkspaceMove();
-    const copies = new LocalCopies(house, launchDirectories);
+    const copies = new LocalCopies(house);
     await copies.load();
     await moveIntoHouse(copies);
     return await applySettings(change, IDLE, copies);

@@ -1,15 +1,15 @@
 import type { KitBinaryChange, KitRun, LocalCopyRoom } from '@agentshouse/kit-wire';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { parseRoomPath, writeRoomPath } from '@agentshouse/mdmodel';
 import { HouseRefusal, type House } from './api.ts';
 import { eachAtOnce, isDocument, receivedBinary } from './binaries.ts';
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
 import { linkedFrom, revisionInfo, roomInstructions, versionPath, type FileInfo, type RoomInstructions } from './files.ts';
 import { doubled } from './hold.ts';
-import { houseLines } from './instructions.ts';
-import { kitHome, roomFolder, roomsFolder, workspaceRoot } from './home.ts';
+import { everyRoomInstructions, houseLines, sessionInstructions } from './instructions.ts';
+import { agentFolder, kitHome, roomFolder, roomsFolder, sessionFolder, sessionsFolder, workspaceRoot } from './home.ts';
 import {
   covered,
   digest,
@@ -70,6 +70,7 @@ const UNKEPT: LocalCopyRoom['level'] = 'open';
 const NOTHING_NEW = 'Nothing new from House.';
 const NEXT = 'the next download';
 const RECORDS = 'rooms';
+const unreached = (what: string) => `this Environment does not reach the ${what}'s Room, so Kit has no folder to start it in`;
 // A copy an earlier Kit kept whose conversion failed is tried again no sooner than a minute later, since each try reads its Room whole from House.
 const CONVERSION_WAIT_MS = MINUTE_MS;
 // Each further failure in a row doubles that wait up to an hour, so a conversion House keeps refusing reads its Room at most once an hour.
@@ -398,10 +399,6 @@ async function staging(copy: string): Promise<string> {
   const folder = join(stagedIn(copy), `${stagingPrefix()}work`);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   return `${folder}/`;
-}
-
-function leftForAgents(path: string, chosen: readonly string[]): void {
-  if (chosen.some((folder) => within(folder, path))) throw new Error(`${path} holds a folder an Agent works in, so Kit leaves it as it is`);
 }
 
 function rootOf(handle: string): string {
@@ -833,7 +830,6 @@ class Applying {
 export class LocalCopies {
   readonly owner: Caller;
   private readonly house: House;
-  private readonly launched: () => Promise<readonly string[]>;
   private kept: Set<string> | null = null;
   private readonly copies = new Map<string, Held>();
   private readonly folders = new Map<string, RoomFolder>();
@@ -849,9 +845,8 @@ export class LocalCopies {
   private reskilling: Promise<void> = Promise.resolve();
   private reskill: Promise<void> | null = null;
 
-  constructor(house: House, launched: () => Promise<readonly string[]>) {
+  constructor(house: House) {
     this.house = house;
-    this.launched = launched;
     this.owner = {
       key: 'owner',
       revision: (handle, revision) => revisionInfo((args) => environmentTool('info', args), handle, revision),
@@ -1060,7 +1055,6 @@ export class LocalCopies {
     const synced = new Map(rooms.filter((room) => room.level === 'keep').map((room) => [`${ROOMS}${room.room_ref}`, room.room_handle]));
     const asked = notice === null ? synced : new Map([...synced].filter(([key]) => key === `${ROOMS}${notice}`));
     return this.holding([...new Set([...this.roomCopies().map((copy) => copy.key), ...synced.keys()])].sort(), async () => {
-      const chosen = (await this.launched()).map(heldAt);
       const said: string[] = [];
       const made = new Set<string>();
       let refused = false;
@@ -1081,7 +1075,7 @@ export class LocalCopies {
           }
           const { unfollowed, ...followed } = held;
           const named = unfollowed === undefined && held.room_handle === handle ? held : await this.save({ ...followed, room_handle: handle });
-          current.push(await this.renamed(named, chosen));
+          current.push(await this.renamed(named));
         } catch (error) {
           refused = true;
           said.push(`${rootOf(handle)}: ${causeOf(error)}`);
@@ -1096,7 +1090,7 @@ export class LocalCopies {
           try {
             if (authority === undefined) throw new Error('House serves nothing of it to copy');
             const wanted = { key, handle, authority };
-            const copy = await this.copied(wanted, fetching, this.owner, (whole) => this.materialized(wanted, whole, chosen));
+            const copy = await this.copied(wanted, fetching, this.owner, (whole) => this.materialized(wanted, whole));
             said.push(`${rootOf(handle)}: copied to ${shownAt(copy.repository)}`);
             made.add(authority.room_ref);
           } catch (error) {
@@ -1132,7 +1126,10 @@ export class LocalCopies {
         }
       }
       const rewrites = (ref: string) => refreshing || notice === null || notice === ref || notice === this.privateRoom || made.has(ref);
-      const unwritten = await this.foldered(reached, new Set(synced.keys()), rewrites, caller, chosen);
+      const unwritten = [
+        ...(await this.foldered(reached, new Set(synced.keys()), rewrites, caller)),
+        ...(refreshing || notice === null || notice === this.privateRoom ? await this.ownFoldersInstructed() : []),
+      ];
       if (refreshing) said.push(...unwritten);
       else unwritten.forEach(logged);
       for (const room of notice === null ? [...this.waiting] : [notice]) {
@@ -1308,15 +1305,16 @@ export class LocalCopies {
     return lines;
   }
 
-  async placed(agentSession: string, opening: Opening | null, launch: string, read: Reader): Promise<Place> {
+  async placed(agentSession: string, opening: Opening | null, agentId: string, read: Reader): Promise<Place> {
     const held = this.places.get(agentSession) ?? {};
     if (opening === null) {
       if (held.room !== undefined) await this.entered(held.room).catch(logged);
-      return { directory: held.session ?? launch, name: null, code: held.run?.code ?? null };
+      return { directory: held.session ?? agentFolder(agentId), name: null, code: held.run?.code ?? null };
     }
     const reached = opening.room_ref === null ? null : await this.reachedRoom(opening.room_ref);
+    if (opening.room_ref !== null && reached === null) throw new PlaceRefused(unreached(opening.run === undefined ? 'chat' : 'Run'));
     if (reached !== null) await this.entered(reached.room_ref).catch(logged);
-    const directory = reached === null ? launch : await this.roomFolderOf(reached);
+    const directory = reached === null ? await this.ownFolder(opening.name) : await this.roomFolderOf(reached);
     const repository = opening.run?.repository ?? null;
     const code =
       held.run?.code ??
@@ -1336,6 +1334,34 @@ export class LocalCopies {
       }),
     );
     return { directory, name: opening.run?.name ?? opening.name, code: code ?? null };
+  }
+
+  private async ownFolder(name: string): Promise<string> {
+    const folder = sessionFolder(name);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    const unwritten = await this.ownInstructed([folder]);
+    if (unwritten !== null) {
+      logged(unwritten);
+      if (!(await exists(join(folder, 'AGENTS.md')))) await kitFiles(folder, '');
+    }
+    return folder;
+  }
+
+  private async ownInstructed(folders: readonly string[]): Promise<string | null> {
+    try {
+      const everyRoom = this.privateRoom === null ? null : await everyRoomInstructions();
+      for (const folder of folders) await kitFiles(folder, sessionInstructions(folder, everyRoom));
+      return null;
+    } catch (error) {
+      return `${folders.map((folder) => relative(workspaceRoot(), folder)).join(', ')}: AGENTS.md kept as it was: ${houseCause(error)}`;
+    }
+  }
+
+  private async ownFoldersInstructed(): Promise<string[]> {
+    const folders = new Set([...this.places.values()].flatMap(({ session, room }) => (room === undefined && session !== undefined && within(session, sessionsFolder()) ? [session] : [])));
+    if (folders.size === 0) return [];
+    const unwritten = await this.ownInstructed([...folders].sort());
+    return unwritten === null ? [] : [unwritten];
   }
 
   roomFolderAt(agentSession: string): string | null {
@@ -1544,10 +1570,9 @@ export class LocalCopies {
     return join(stagedIn(heldRooms()), `${stagingPrefix()}${randomUUID()}`);
   }
 
-  private async vacated(path: string, chosen: readonly string[], own?: string): Promise<void> {
+  private async vacated(path: string, own?: string): Promise<void> {
     const standing = await found(path);
     if (standing === null) return;
-    leftForAgents(path, chosen);
     const recorded = [...this.copies.values()].some((copy) => copy.key !== own && within(copy.repository, path)) || [...this.folders.values()].some(({ name }) => join(heldRooms(), name) === path);
     if (!recorded && within(path, heldRooms())) {
       const [handle, ...inside] = path.slice(heldRooms().length + 1).split('/');
@@ -1568,17 +1593,17 @@ export class LocalCopies {
     await keptFile(join(kitHome(), 'local-copies', FOLDERS), JSON.stringify(Object.fromEntries(this.folders)));
   }
 
-  private async heldFolder(ref: string, handle: string, chosen: readonly string[]): Promise<string | null> {
+  private async heldFolder(ref: string, handle: string): Promise<string | null> {
     const record = this.folders.get(ref);
     const held = record === undefined ? null : join(heldRooms(), record.name);
     if (record === undefined || held === null || !(await found(held))?.isDirectory()) return null;
     const { lost: _lost, ...kept } = record;
     const target = heldAt(roomFolder(handle));
-    if (held === target || chosen.some((launch) => within(launch, held))) {
+    if (held === target) {
       this.folders.set(ref, kept);
       return held;
     }
-    await this.vacated(target, chosen);
+    await this.vacated(target);
     await put(held, target);
     await this.placesMoved(held, target);
     this.folders.set(ref, { ...kept, name: handle });
@@ -1586,11 +1611,9 @@ export class LocalCopies {
     return target;
   }
 
-  private async placedIn(staged: string, folder: string, chosen: readonly string[]): Promise<void> {
-    const names = await readdir(staged);
-    for (const name of names) if ((await found(join(folder, name))) !== null) leftForAgents(join(folder, name), chosen);
-    for (const name of names) {
-      await this.vacated(join(folder, name), chosen);
+  private async placedIn(staged: string, folder: string): Promise<void> {
+    for (const name of await readdir(staged)) {
+      await this.vacated(join(folder, name));
       await put(join(staged, name), join(folder, name));
     }
     await removeFolder(staged);
@@ -1601,7 +1624,6 @@ export class LocalCopies {
     synced: ReadonlySet<string>,
     rewrites: (ref: string) => boolean,
     caller: Caller,
-    chosen: readonly string[],
   ): Promise<string[]> {
     const lines: string[] = [];
     for (const copy of this.roomCopies()) {
@@ -1623,18 +1645,18 @@ export class LocalCopies {
         if (copy !== undefined && (await exists(copy.repository))) {
           if (earlier(copy)) continue;
           const named = copy.unfollowed === undefined || copy.room_handle === handle ? copy : await this.save({ ...copy, room_handle: handle });
-          const current = copy.unfollowed === undefined ? named : await this.renamed(named, chosen);
+          const current = copy.unfollowed === undefined ? named : await this.renamed(named);
           if (rewrites(ref)) due.push({ root: rootOf(handle), folder: current.repository, key });
           continue;
         }
         if (synced.has(key)) continue;
-        const held = await this.heldFolder(ref, handle, chosen);
+        const held = await this.heldFolder(ref, handle);
         if (held !== null) {
           if (rewrites(ref)) due.push({ root: rootOf(handle), folder: held, key: null });
           continue;
         }
         const target = heldAt(roomFolder(handle));
-        await this.vacated(target, chosen);
+        await this.vacated(target);
         await folderMade(target, 0o700);
         this.folders.set(ref, { name: handle });
         due.push({ root: rootOf(handle), folder: target, key: null });
@@ -1696,21 +1718,19 @@ export class LocalCopies {
     this.skillRecords.set(key, skillRecord(manifest));
   }
 
-  async laidOut(earlier: string, rooms: string, kept: readonly string[]): Promise<{ moved: boolean; kept: string[] }> {
+  async laidOut(earlier: string, rooms: string): Promise<boolean> {
     const folders = (await readdir(earlier, { withFileTypes: true }).catch(() => []))
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => join(earlier, entry.name));
     const held = (folder: string) => [...this.copies.values()].find((copy) => copy.repository === folder);
     const followed = (folder: string) => held(folder)?.unfollowed === undefined && held(folder) !== undefined;
-    const staying = folders.filter((folder) => kept.some((chosen) => within(chosen, folder)));
-    const moving = folders.filter((folder) => !staying.includes(folder));
     await mkdir(rooms, { recursive: true, mode: 0o700 });
-    for (const source of [...moving.filter(followed), ...moving.filter((folder) => !followed(folder))]) {
+    for (const source of [...folders.filter(followed), ...folders.filter((folder) => !followed(folder))]) {
       const copy = held(source);
       let target: string;
       if (copy !== undefined && copy.unfollowed === undefined) {
         target = join(rooms, copy.room_handle);
-        await this.vacated(target, kept);
+        await this.vacated(target);
       } else {
         target = await keptName(join(rooms, basename(source)));
       }
@@ -1720,14 +1740,13 @@ export class LocalCopies {
     await sweptIn(earlier);
     await removeFolder(earlier);
     await removeFolder(dirname(earlier));
-    return { moved: moving.length > 0, kept: staying };
+    return folders.length > 0;
   }
 
-  private async renamed<T extends Held>(copy: T, chosen: readonly string[]): Promise<T> {
+  private async renamed<T extends Held>(copy: T): Promise<T> {
     const folder = heldAt(roomFolder(copy.room_handle));
     if (dirname(copy.repository) !== heldRooms() || basename(copy.repository) === copy.room_handle) return copy;
-    if (chosen.some((launch) => within(launch, copy.repository))) return copy;
-    await this.vacated(folder, chosen);
+    await this.vacated(folder);
     await put(copy.repository, folder);
     await this.placesMoved(copy.repository, folder);
     return this.save(rerooted(copy, copy.repository, folder));
@@ -1742,12 +1761,12 @@ export class LocalCopies {
     });
   }
 
-  private async materialized(wanted: Wanted, whole: (directory: string) => Promise<Whole>, chosen: readonly string[]): Promise<Copy> {
+  private async materialized(wanted: Wanted, whole: (directory: string) => Promise<Whole>): Promise<Copy> {
     const { handle, authority } = wanted;
-    const held = await this.heldFolder(authority.room_ref, handle, chosen);
+    const held = await this.heldFolder(authority.room_ref, handle);
     const repository = held ?? heldAt(roomFolder(handle));
-    if (held === null) await this.vacated(repository, chosen, `${ROOMS}${authority.room_ref}`);
-    const placing = (folder: string) => (held === null ? put(folder, repository) : this.placedIn(folder, repository, chosen));
+    if (held === null) await this.vacated(repository, `${ROOMS}${authority.room_ref}`);
+    const placing = (folder: string) => (held === null ? put(folder, repository) : this.placedIn(folder, repository));
     const saved = await this.madeIn(wanted, repository, whole, placing);
     const record = this.folders.get(authority.room_ref);
     if (record === undefined) return saved;

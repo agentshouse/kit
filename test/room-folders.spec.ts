@@ -4,7 +4,7 @@ import { agentInstructions } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
-import { accountOf, temporaryHome, unmarked } from './kit.ts';
+import { unmarked } from './kit.ts';
 import { asides } from './refused-writes.ts';
 import { manifestOf, manifestPath, roomRootReads, serveRooms, type Room } from './rooms.ts';
 
@@ -134,54 +134,30 @@ it("makes the folder of a Room held at the Open level holding the two files alon
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['garden-club', 'notebook']);
 });
 
-it("copies a Room raised from the Open to the Keep level into its folder beside what else the folder holds, an Agent's chosen launch directory, setting aside only what a document of the Room takes the name of", async () => {
-  const home = await temporaryHome();
-  const chosen = join(accountOf(home), 'house', 'rooms', 'garden');
-  const hosted = await hostKit([{ working_directory: chosen }], { home });
+it("copies a Room raised from the Open to the Keep level into its folder beside what else the folder holds, setting aside only what a document of the Room takes the name of", async () => {
+  const hosted = await hostKit();
+  const folder = folderOf(hosted, 'garden');
   const rooms = serveRooms(hosted);
   const garden = rooms.room('garden');
   garden.put('plan.md', 'Plant beans\n');
   garden.instructions = FIRST;
   rooms.open = [garden];
   await rooms.download([]);
-  await unmarked(chosen);
-  await mkdir(join(chosen, '.claude'));
-  await writeFile(join(chosen, '.claude', 'settings.local.json'), '{}\n');
-  await writeFile(join(chosen, 'plan.md'), 'my plan\n');
+  await unmarked(folder);
+  await mkdir(join(folder, '.claude'));
+  await writeFile(join(folder, '.claude', 'settings.local.json'), '{}\n');
+  await writeFile(join(folder, 'plan.md'), 'my plan\n');
   rooms.open = [];
 
-  expect(await rooms.download([garden])).toMatchObject({ status: 0, stdout: `${garden.root}: copied to ${chosen}\n` });
+  expect(await rooms.download([garden])).toMatchObject({ status: 0, stdout: `${garden.root}: copied to ${folder}\n` });
 
-  expect(await held(chosen)).toEqual(['.claude', 'AGENTS.md', 'CLAUDE.md', 'plan.md']);
-  expect(await readFile(join(chosen, 'plan.md'), 'utf8')).toBe('Plant beans\n');
+  expect(await held(folder)).toEqual(['.claude', 'AGENTS.md', 'CLAUDE.md', 'plan.md']);
+  expect(await readFile(join(folder, 'plan.md'), 'utf8')).toBe('Plant beans\n');
   expect((await asides(hosted.workspace, 'garden')).map(({ files }) => files)).toEqual([{ 'plan.md': 'my plan\n' }]);
-  expect(await readFile(join(chosen, '.claude', 'settings.local.json'), 'utf8')).toBe('{}\n');
-  expect(await readFile(join(chosen, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
+  expect(await readFile(join(folder, '.claude', 'settings.local.json'), 'utf8')).toBe('{}\n');
+  expect(await readFile(join(folder, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(await manifestOf(garden)).toMatchObject({ kit: ['AGENTS.md', 'CLAUDE.md'] });
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.'))).toEqual(['garden']);
-});
-
-it("leaves a raised Room's folder as it was where a document of the Room takes the name of an entry holding an Agent's chosen launch directory, saying so at each download", async () => {
-  const home = await temporaryHome();
-  const chosen = join(accountOf(home), 'house', 'rooms', 'garden', 'docs', 'work');
-  const hosted = await hostKit([{ working_directory: chosen }], { home });
-  const rooms = serveRooms(hosted);
-  const garden = rooms.room('garden');
-  for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) garden.put(`${name}.md`, `${name}\n`);
-  garden.put('docs/x.md', 'x\n');
-  garden.instructions = FIRST;
-  rooms.open = [garden];
-  await rooms.download([]);
-  await unmarked(folderOf(hosted, 'garden'));
-  await mkdir(chosen, { recursive: true });
-  rooms.open = [];
-  const refused = { status: 1, stderr: `house: ${garden.root}: ${join(folderOf(hosted, 'garden'), 'docs')} holds a folder an Agent works in, so Kit leaves it as it is\n` };
-
-  expect(await rooms.download([garden])).toMatchObject(refused);
-  expect(await rooms.download([garden])).toMatchObject(refused);
-
-  expect(await held(folderOf(hosted, 'garden'))).toEqual(['AGENTS.md', 'CLAUDE.md', 'docs']);
-  expect(await held(join(folderOf(hosted, 'garden'), 'docs'))).toEqual(['work']);
 });
 
 it('changes AGENTS.md at the next connection after an approval or a new version, and leaves it at the download after it', async () => {

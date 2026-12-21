@@ -1,23 +1,23 @@
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesiredAgentRoute, KitCall } from '@agentshouse/kit-wire';
 import { isState, isTurn, withSubagents, type Operation, type Part, type SessionState, type Subagents, type Turn } from '@agentshouse/session-content';
+import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
-import { emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, textPart, userBin, type Hosted } from './environment.ts';
-import { accountOf, alive, placeHostKey, runKit, temporaryHome } from './kit.ts';
+import { emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, shelled, textPart, userBin, type Hosted } from './environment.ts';
+import { accountOf, alive, placeHostKey, runKit } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
 const UNASKED_FAILURES = fileURLToPath(new URL('./unasked-failures.ts', import.meta.url));
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-it("opens a Run's harness session in the launch directory with the route settings and the full access its call names, and reports its id", async () => {
+it("opens a Session's harness session in its own folder with the route settings and the full access its call names, and reports its id", async () => {
   const hosted = await hostKit([{ model: 'gpt-route', effort: 'high' }]);
 
   hosted.call({ kind: 'open', mode: null });
@@ -173,7 +173,7 @@ it("starts Grok approving every tool in a Run's full access, since it offers no 
 it('opens a Session of an Agent House added after the Kit read its Agents', async () => {
   const hosted = await hostKit();
   await until(() => hosted.house.requests.find((request) => request.path === '/kit/agents/report'));
-  const added: DesiredAgentRoute = { agent_id: 'agent-2', working_directory: hosted.workingDirectory };
+  const added: DesiredAgentRoute = { agent_id: 'agent-2' };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [added] } }));
 
   hosted.call({ kind: 'open', agent_id: 'agent-2' });
@@ -203,7 +203,7 @@ function autoCompactOf(log: Record<string, unknown>[]): unknown {
 it('opens a Session with the launch settings House changed while the Kit was still reading them', async () => {
   const hosted = await hostKit();
   await until(() => hosted.house.requests.find((request) => request.path === '/kit/agents/report'));
-  const changed: DesiredAgentRoute = { agent_id: 'agent-1', working_directory: hosted.workingDirectory, auto_compact: 90_000 };
+  const changed: DesiredAgentRoute = { agent_id: 'agent-1', auto_compact: 90_000 };
   hosted.house.route('POST', '/kit/agents/desired/list', async () => {
     // House answers the read half a second late, so the open arrives while the Kit is still reading.
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -282,7 +282,7 @@ it("asks House for no transcript of a link in House's compaction words that a ha
 it('opens a Session with the launch settings House changed while the Kit was still reporting its harnesses', async () => {
   const hosted = await hostKit();
   await reportHeld(hosted);
-  const changed: DesiredAgentRoute = { agent_id: 'agent-1', working_directory: hosted.workingDirectory, auto_compact: 90_000 };
+  const changed: DesiredAgentRoute = { agent_id: 'agent-1', auto_compact: 90_000 };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [changed] } }));
 
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
@@ -292,44 +292,80 @@ it('opens a Session with the launch settings House changed while the Kit was sti
   expect(autoCompactOf(await hosted.adapterLog())).toBe(90_000);
 });
 
-it("creates an absent default launch directory beneath the workspace's agents before it opens the session there", async () => {
-  const agentId = `agent-${randomUUID()}`;
-  const home = await temporaryHome();
-  const directory = join(accountOf(home), 'house', 'agents', agentId);
-  const hosted = await hostKit([{ agent_id: agentId, working_directory: directory }], { home, skills: [] });
+it("starts a Session with no Room in sessions/<its name> of the workspace, which it makes holding the generated instruction file alone, House's lines alone where the Environment does not reach the Private Room, makes nothing in agents, and resumes it there after a restart", async () => {
+  const hosted = await hostKit([{}, { agent_id: 'agent-2' }], {
+    tools: { shell: (args) => (args.command === 'cat rooms/private/my-instructions-for-every-room.md' ? shelled('Answer briefly.') : shelled('', 1, ['cat: path_not_found'])) },
+  });
+  const folder = join(hosted.workspace, 'sessions', 'scout-1');
+  const agents = await readdir(join(hosted.workspace, 'agents'));
 
-  hosted.call({ kind: 'open', agent_id: agentId });
+  hosted.call({ kind: 'open', agent_id: 'agent-2', session_id: 'agent-session-2', name: 'scout-1' });
 
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
-  expect((await stat(directory)).isDirectory()).toBe(true);
-  const opened = (await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!;
-  expect(opened.params).toMatchObject({ cwd: directory });
+  expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/new')!.params).toMatchObject({ cwd: folder });
+  expect((await readdir(folder)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  expect(await readFile(join(folder, 'AGENTS.md'), 'utf8')).toBe(`${agentInstructions().join('\n')}\n`);
+  expect(await readFile(join(folder, 'CLAUDE.md'), 'utf8')).toBe('@AGENTS.md\n');
+  expect(await readdir(join(hosted.workspace, 'agents'))).toEqual(agents);
+  expect(hosted.reports.every((report) => !Object.hasOwn(report, 'agent_base'))).toBe(true);
+
+  await hosted.restart();
+  hosted.call({ kind: 'message', agent_id: 'agent-2', session_id: 'agent-session-2', harness_session_id: 'session-stored', text: 'again', first: false });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  const resumed = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/resume'));
+  expect(resumed.params).toMatchObject({ sessionId: 'session-stored', cwd: folder });
 });
 
-it('creates an absent default launch directory beneath the native workspace root\'s agents folder and none directly in the root', async () => {
-  const workspace = await temporaryHome();
-  const [agentId, rootAgentId] = [`agent-${randomUUID()}`, `agent-${randomUUID()}`];
-  const hosted = await hostKit(
-    [
-      { agent_id: agentId, working_directory: join(workspace, 'agents', agentId) },
-      { agent_id: rootAgentId, working_directory: join(workspace, rootAgentId) },
-    ],
-    { workspace },
-  );
+it("writes its owner's instructions for every Room into a Session's own folder where the Environment reaches the Private Room, each link made relative to that folder, and keeps them current at a notice naming the Private Room", async () => {
+  let everyRoom = 'Answer briefly. See [the plan](house/plan.md) and [the club](rooms/garden-club/notes.md).';
+  const hosted = await hostKit([{}], {
+    tools: {
+      shell: (args) =>
+        args.command === 'cat rooms/private/my-instructions-for-every-room.md'
+          ? shelled(everyRoom)
+          : shelled('', 1, [`cat: path_not_found ${String(args.command).replace(/^cat /u, '')}`]),
+    },
+  });
+  hosted.house.route('POST', '/kit/local-copies/selection/read', () => ({
+    body: { local_copy: { rooms: [{ room_ref: 'private-room', room_handle: 'private', level: 'open' }] } },
+  }));
+  const selections = () => hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
+  const read = selections();
+  hosted.connection.send({ type: 'work_available', subject: 'rooms', room_ref: 'private-room' });
+  await until(() => selections() > read || undefined);
+  await settle();
+  const agents = join(hosted.workingDirectory, 'AGENTS.md');
+  const written = (text: string) =>
+    `${agentInstructions().join('\n')}\n\nThese instructions come after House’s; where two disagree, the later holds.\n\n# Your instructions for every Room\n\n${text}\n`;
 
-  hosted.call({ kind: 'open', agent_id: agentId });
+  hosted.call({ kind: 'open' });
+
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
-  hosted.call({ kind: 'open', agent_id: rootAgentId, session_id: 'agent-session-2' });
-  expect(await hosted.result(lastCall())).toEqual({ refused: expect.any(String) });
-
-  expect((await stat(join(workspace, 'agents', agentId))).isDirectory()).toBe(true);
-  await expect(stat(join(workspace, rootAgentId))).rejects.toMatchObject({ code: 'ENOENT' });
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new').map((entry) => entry.params)).toEqual([
-    expect.objectContaining({ cwd: join(workspace, 'agents', agentId) }),
-  ]);
+  expect(await readFile(agents, 'utf8')).toBe(written('Answer briefly. See [the plan](../../rooms/private/house/plan.md) and [the club](../../rooms/garden-club/notes.md).'));
+  everyRoom = 'Answer at length.';
+  hosted.connection.send({ type: 'work_available', subject: 'rooms', room_ref: 'private-room' });
+  await until(async () => (await readFile(agents, 'utf8')) === written('Answer at length.'));
 });
 
-it('resumes the stored harness session for a message with no process and prompts it', async () => {
+it('resumes a Session in the folder its record names, a launch directory an earlier Kit opened it in included', async () => {
+  const hosted = await hostKit([{}], {
+    prepare: async (home) => {
+      const chosen = join(accountOf(home), 'shop');
+      await mkdir(chosen, { recursive: true });
+      await mkdir(join(home, 'local-copies', 'places'), { recursive: true });
+      await writeFile(join(home, 'local-copies', 'places', 'agent-session-1.json'), JSON.stringify({ session: chosen }));
+    },
+  });
+
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  const resumed = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/resume'));
+  expect(resumed.params).toMatchObject({ sessionId: 'session-stored', cwd: join(accountOf(hosted.home), 'shop') });
+});
+
+it('resumes the stored harness session for a message with no process and prompts it, in agents/<agent id> where no record names its folder', async () => {
   const hosted = await hostKit();
 
   hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
@@ -341,7 +377,7 @@ it('resumes the stored harness session for a message with no process and prompts
   });
   expect(log.find((entry) => entry.method === 'session/resume')!.params).toMatchObject({
     sessionId: 'session-stored',
-    cwd: hosted.workingDirectory,
+    cwd: hosted.agentFolder,
   });
   expect(log.find((entry) => entry.method === 'session/prompt')).toMatchObject({
     text: 'hello',
@@ -393,7 +429,10 @@ async function launches(hosted: Hosted): Promise<Launched[]> {
   const log = await hosted.adapterLog();
   return log
     .filter((entry) => ['session/new', 'session/resume'].includes(entry.method as string))
-    .filter((entry) => (entry.params as { cwd: string }).cwd === hosted.workingDirectory)
+    .filter((entry) => {
+      const { cwd } = entry.params as { cwd: string };
+      return cwd === hosted.agentFolder || dirname(cwd) === join(hosted.workspace, 'sessions');
+    })
     .map((opened) => ({
       harness: opened.kind,
       opened: opened.method,
@@ -703,10 +742,9 @@ it('starts no harness once it stops while House has not answered its close, neit
   const listing = () => hosted.house.requests.filter((request) => request.path === '/kit/agents/desired/list').length;
   const listed = listing();
   const { promise: answered, resolve: answer } = Promise.withResolvers<void>();
-  const route = { working_directory: hosted.workingDirectory };
   hosted.house.route('POST', '/kit/agents/desired/list', async () => {
     await answered;
-    return { body: { agents: ['codex-acp'], routes: [{ agent_id: 'agent-1', ...route }, { agent_id: 'agent-2', ...route }] } };
+    return { body: { agents: ['codex-acp'], routes: [{ agent_id: 'agent-1' }, { agent_id: 'agent-2' }] } };
   });
   hosted.call({ kind: 'open', session_id: 'agent-session-2', agent_id: 'agent-2' });
   await until(() => listing() > listed);
@@ -1850,7 +1888,7 @@ it('reports a turn start, naming the message its prompt carries, and end once ea
   expect(saved(ended)).toEqual({ parts: [textPart('Hello')] });
 });
 
-it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wire it pins, House refusing a route that names its Agent's harness, model and effort, a call that names none and a message that names no head", async () => {
+it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wire it pins, House refusing a route that names a working directory or its Agent's harness, model and effort, a report that names an Agent base, a call that names none and a message that names no head", async () => {
   const hosted = await hostKit();
   const earlier = { agent_id: 'agent-1', kind: 'codex-acp', working_directory: hosted.workingDirectory, model: 'session-model', effort: 'session-effort' };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [earlier] } }));
@@ -1858,7 +1896,10 @@ it("takes its Agents' routes and its Sessions' calls in the shapes of the Kit wi
   hosted.refresh();
 
   await until(() => hosted.house.refused.length > 0);
-  expect(hosted.house.refused.splice(0)).toEqual(['the route names no kind, model, effort']);
+  expect(hosted.house.refused.splice(0)).toEqual(['the route names no kind, working_directory, model, effort']);
+  const report = { ...(await until(() => hosted.reports[0])), agent_base: join(hosted.workspace, 'agents') };
+  const reported = await fetch(`${hosted.house.origin}/kit/agents/report`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
+  expect([reported.status, hosted.reports.length]).toEqual([400, 1]);
   const open = { type: 'input', input_id: 'call-earlier', kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', harness_session_id: null, room_ref: null, name: 'agent-session-1' };
   expect(() => hosted.connection.send(open as KitCall)).toThrow('the House double sends nothing outside the pinned wire: the open call needs harness, model');
   const message = { ...open, ...ENGINE, kind: 'message', message_id: 'message-earlier', text: 'hello', first: true, room_ref: undefined, name: undefined };

@@ -11,7 +11,7 @@ import { environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
-import { agentBase, enrolled, forgetRecordedRelay, kitHome, ownerSocket } from './home.ts';
+import { enrolled, forgetRecordedRelay, kitHome, ownerSocket } from './home.ts';
 import { plannedRestart, recordPlannedRestart, recordRestarts } from './planned-restart.ts';
 import { Calls } from './calls.ts';
 import { KIT_RELEASE } from './harnesses.ts';
@@ -21,7 +21,7 @@ import { holdOwner } from './owner.ts';
 import { killDescendants } from './kill.ts';
 import { endedWaits, RunWaits } from './run-waits.ts';
 import { removeInputs, Scripts } from './scripts.ts';
-import { applySettings, enrolledRoutes, launchDirectories, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
+import { applySettings, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
 import { installShim } from './shell.ts';
 import { SignIns } from './sign-in.ts';
 import { readOnlyStep, reportReadOnlyStep } from './read-only-step.ts';
@@ -112,7 +112,6 @@ function connected(): Promise<void> {
 
 async function started(): Promise<void> {
   await connected();
-  await mkdir(agentBase(), { recursive: true, mode: 0o700 });
   await rm(join(kitHome(), 'shim'), { recursive: true, force: true });
   await rm(join(kitHome(), 'transcription'), { recursive: true, force: true });
   await installShim(codexLauncher(), 'codex-main');
@@ -129,7 +128,7 @@ export async function resident(): Promise<void> {
   const forgotten = await forgetRecordedRelay();
   if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
-  const copies = new LocalCopies(house, launchDirectories);
+  const copies = new LocalCopies(house);
   await copies.load();
   const moved = await moveIntoHouse(copies);
   if (moved !== null) restart(moved);
@@ -145,11 +144,6 @@ export async function resident(): Promise<void> {
         end: () => {
           running?.agentSessions.stopped();
           killDescendants();
-        },
-        routes: async () => {
-          if (running === null) return enrolledRoutes();
-          await running.agents.read();
-          return running.agents.desired.routes;
         },
       }, copies),
     );

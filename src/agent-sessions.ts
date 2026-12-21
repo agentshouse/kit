@@ -23,8 +23,6 @@ import type {
 } from '@agentshouse/kit-wire';
 import type { Operation, SessionState, Subagents as SubagentsContent, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import { unlessAborted } from './abort.ts';
 import { signedOut, startAdapter, type Adapter } from './acp.ts';
 import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
@@ -36,7 +34,6 @@ import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
-import { agentBase } from './home.ts';
 import type { Calls } from './calls.ts';
 import { folderThenHead, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
@@ -965,9 +962,6 @@ export class AgentSessions {
     if (this.kit.agents.route(agentId) === undefined) await unlessAborted(this.kit.agents.refresh(), signal);
     const route = this.kit.agents.route(agentId);
     if (route === undefined) throw new Error(`this Environment hosts no Agent ${agentId}`);
-    if (route.working_directory === join(agentBase(), route.agent_id)) {
-      await mkdir(route.working_directory, { recursive: true });
-    }
     return route;
   }
 
@@ -1016,7 +1010,7 @@ export class AgentSessions {
       if (agentSession.kills > 0) throw new Error(KILLED);
       place = await step(
         unplaced,
-        this.kit.copies.placed(agentSession.id, opening, route.working_directory, (path) => shellDocument(bridge, path)),
+        this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path)),
       );
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {

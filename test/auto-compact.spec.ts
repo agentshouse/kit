@@ -56,7 +56,10 @@ async function processes(hosted: Hosted): Promise<Record<string, unknown>[]> {
   const log = await hosted.adapterLog();
   return log
     .filter((entry) => ['session/new', 'session/resume'].includes(entry.method as string))
-    .filter((entry) => (entry.params as SessionParams).cwd === hosted.workingDirectory)
+    .filter((entry) => {
+      const { cwd } = entry.params as SessionParams;
+      return cwd === hosted.agentFolder || dirname(cwd) === join(hosted.workspace, 'sessions');
+    })
     .map((started) => {
       const initialized = log.find((entry) => entry.method === 'initialize' && entry.pid === started.pid)!;
       return handed(initialized.env as Record<string, string | undefined>, started.params as SessionParams);
@@ -141,7 +144,7 @@ it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's Session on it
   hosted.call({ kind: 'message', text: '@say first', first: true });
   await turnsEnded(hosted, 1);
   const read = desiredReads(hosted);
-  const changed: DesiredAgentRoute = { agent_id: 'agent-1', working_directory: hosted.workingDirectory, auto_compact: CHANGED[kind] };
+  const changed: DesiredAgentRoute = { agent_id: 'agent-1', auto_compact: CHANGED[kind] };
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [kind], routes: [changed] } }));
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
   await until(() => desiredReads(hosted) > read);

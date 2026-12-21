@@ -390,5 +390,6 @@ it.each([
 
   const report = await until(() => hosted.reports[0]);
   expect(report.reinstall).toBe(reinstall);
-  expect(report.agent_base).toBe('/agents/house/agents');
+  expect(report).not.toHaveProperty('agent_base');
+  expect(report.settings).toMatchObject({ workspace: '/agents/house' });
 });

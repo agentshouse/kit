@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
-import { accountOf, runKit, stop, temporaryDirectory, temporaryHome } from './kit.ts';
+import { accountOf, temporaryDirectory, temporaryHome } from './kit.ts';
 import { digest, fileReads, house, manifestOf, manifestPath, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const DISK_WRITES = fileURLToPath(new URL('./disk-writes.ts', import.meta.url));
@@ -368,52 +368,6 @@ it("sets aside the folder of a Room it no longer follows as ' (kept)' where anot
   expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`), 'utf8'))).toMatchObject({ repository: kept });
   expect(await text(lowered, 'a.md')).toBe('a of lowered\n');
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['lowered', 'notebook', 'notebook (kept)']);
-});
-
-it("keeps a Room's folder an Agent's owner chose as its launch directory through a handle change, and leaves it where another Room's folder is to take its name, saying so", async () => {
-  const home = await temporaryHome();
-  const chosen = join(accountOf(home), 'house', 'rooms', 'notebook');
-  const hosted = await hostKit([{ working_directory: chosen }], { home });
-  const rooms = serveRooms(hosted);
-  const [notes, design] = ['notebook', 'design'].map((handle) => rooms.room(handle)) as [Room, Room];
-  notes.put('a.md', 'a\n');
-  design.put('brief.md', 'Brief\n');
-  await rooms.download([notes, design]);
-
-  notes.rehandle('renamed-notes');
-  expect((await rooms.download([notes, design])).status).toBe(0);
-
-  expect(await readFile(join(chosen, 'a.md'), 'utf8')).toBe('a\n');
-  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'renamed-notes', repository: chosen });
-  design.rehandle('notebook');
-  expect(await rooms.download([notes, design])).toMatchObject({
-    status: 1,
-    stderr: `house: rooms/notebook: ${chosen} holds a folder an Agent works in, so Kit leaves it as it is\n`,
-  });
-  expect(await readFile(join(chosen, 'a.md'), 'utf8')).toBe('a\n');
-  expect(await readFile(join(hosted.workspace, 'rooms', 'design', 'brief.md'), 'utf8')).toBe('Brief\n');
-});
-
-it("reads which folders its Agents' owners chose from House for a download before its first read of the Agents, so the chosen folder keeps its path", async () => {
-  const home = await temporaryHome();
-  const chosen = join(accountOf(home), 'house', 'rooms', 'notebook');
-  const hosted = await hostKit([{ working_directory: chosen }], { home });
-  const rooms = serveRooms(hosted);
-  const notes = rooms.room('notebook');
-  notes.put('a.md', 'a\n');
-  await rooms.download([notes]);
-  stop(hosted.kit.pid);
-  await hosted.kit.exited;
-  hosted.house.route('POST', '/kit/kits/report-restart', () => new Promise<never>(() => undefined));
-  const restarts = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').length;
-  hosted.kit = runKit(['resident'], hosted.environment);
-  await until(() => hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').length > restarts || undefined);
-
-  notes.rehandle('renamed-notes');
-  expect((await rooms.download([notes])).status).toBe(0);
-
-  expect(await readFile(join(chosen, 'a.md'), 'utf8')).toBe('a\n');
-  expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`), 'utf8'))).toMatchObject({ room_handle: 'renamed-notes', repository: chosen });
 });
 
 async function unfollowed(rooms: Rooms, held: (notes: Room) => Promise<void> = async () => {}): Promise<{ notes: Room; design: Room }> {

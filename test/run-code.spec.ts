@@ -229,7 +229,7 @@ it("leaves a Run not started, naming the cause, where its clone is missing or it
     refused: `the Room's settings/repositories.md lists no repository ${app.url}`,
   });
   expect(await opened(hosted, 4, garden, 'imp-4', { url: app.url, code: worktree() })).toEqual({
-    refused: "this Environment does not reach the Run's Room, so Kit cannot read its settings/repositories.md",
+    refused: "this Environment does not reach the Run's Room, so Kit has no folder to start it in",
   });
   listed(hosted, listing([{ url: app.url, ref: 'nowhere' }]));
   expect(await opened(hosted, 5, notes, 'imp-5', { url: app.url, code: worktree() })).toEqual({ refused: expect.stringContaining("couldn't find remote ref nowhere") });

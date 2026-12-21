@@ -128,7 +128,6 @@ it("reports the release of each harness the login shell finds, its sign-in state
     ...('form' in report ? { form: expect.stringMatching(/^(laptop|desktop|server)$/) } : {}),
     kit_release: KIT_PACKAGE.version,
     wire: KIT_WIRE,
-    agent_base: join(accountOf(home), 'house', 'agents'),
     settings: { skills: [], workspace: join(accountOf(home), 'house') },
     agents: [
       {
@@ -439,16 +438,16 @@ it('reports the SHA256 fingerprint of the host SSH key when the host has one', a
   expect(report.ssh_host_key).toBe(HOST_KEY);
 });
 
-it('creates and reports the agents folder of the native workspace root as its Agent base', async () => {
+it('reports no Agent base and makes no agents folder in its workspace, which its settings name', async () => {
   desired = [];
   const workspace = await temporaryHome();
   await start(() => writeFile(join(home, 'kit.json'), JSON.stringify({ skills: false, workspace })));
 
   const report = await until(() => completeReports()[0]);
 
-  expect(report.agent_base).toBe(join(workspace, 'agents'));
+  expect(report).not.toHaveProperty('agent_base');
   expect(report.settings).toEqual({ skills: [], workspace });
-  expect((await stat(join(workspace, 'agents'))).isDirectory()).toBe(true);
+  await expect(stat(join(workspace, 'agents'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 

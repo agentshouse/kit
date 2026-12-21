@@ -102,8 +102,16 @@ export function workspaceRoot(): string {
   return configuredWorkspace() ?? houseFolder();
 }
 
-export function agentBase(): string {
-  return join(workspaceRoot(), 'agents');
+export function agentFolder(agentId: string): string {
+  return join(workspaceRoot(), 'agents', agentId);
+}
+
+export function sessionsFolder(): string {
+  return join(workspaceRoot(), 'sessions');
+}
+
+export function sessionFolder(name: string): string {
+  return join(sessionsFolder(), name);
 }
 
 export function roomsFolder(): string {

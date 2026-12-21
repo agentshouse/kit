@@ -1,9 +1,8 @@
 import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitRunState, type KitSkills } from '@agentshouse/kit-wire';
 import { isSubagents, isTurn, type PartOf } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import { HARNESSES } from '../src/harnesses.ts';
@@ -112,6 +111,7 @@ export interface Hosting {
   prepare?: (home: string) => Promise<void>;
   untilIdle?: boolean;
   signedIn?: boolean;
+  folders?: boolean;
 }
 
 export interface Hosted {
@@ -122,6 +122,7 @@ export interface Hosted {
   kit: KitRun;
   connection: KitConnection;
   workingDirectory: string;
+  agentFolder: string;
   results: Received[];
   turns: Received[];
   subagents: Received[];
@@ -184,8 +185,9 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
       }
     }
   });
-  const workingDirectory = await mkdtemp(join(tmpdir(), 'kit-agent-'));
-  onTestFinished(() => rm(workingDirectory, { recursive: true, force: true }));
+  const workspace = hosting.workspace ?? join(accountOf(home), 'house');
+  const workingDirectory = join(workspace, 'sessions', 'agent-session-1');
+  const agentFolder = join(workspace, 'agents', 'agent-1');
   await writeFile(
     join(home, 'credential.json'),
     JSON.stringify({ house: house.origin, environment: 'environment-one', credential: 'ahk_held' }),
@@ -202,7 +204,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     const { harness = ENGINE.harness, api_key, provider, model = ENGINE.model, effort = ENGINE.effort, ...route } = agent;
     const agentId = route.agent_id ?? `agent-${index + 1}`;
     engines.set(agentId, { harness, model, ...(api_key === undefined ? {} : { api_key }), ...(provider === undefined ? {} : { provider }), ...(effort === null ? {} : { effort }) });
-    return { agent_id: agentId, working_directory: workingDirectory, ...route };
+    return { agent_id: agentId, ...route };
   });
   const kinds = [...new Set([...engines.values()].map((engine) => engine.harness))];
   const placed = await placeRelease(home);
@@ -311,14 +313,16 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
   const kit = runKit(['resident'], environment, hosting.node);
   const connection = await until(() => house.connections[0]);
   await until(() => house.requests.find((request) => request.path === '/kit/local-copies/selection/read'));
+  if (hosting.folders !== false) for (const folder of [workingDirectory, ...resolved.map(({ agent_id }) => join(workspace, 'agents', agent_id))]) await mkdir(folder, { recursive: true });
   const hosted: Hosted = {
     house,
     home,
-    workspace: hosting.workspace ?? join(accountOf(home), 'house'),
+    workspace,
     environment,
     kit,
     connection,
     workingDirectory,
+    agentFolder,
     results,
     turns,
     subagents,
@@ -461,7 +465,7 @@ export async function installHeld(hosted: Hosted): Promise<string> {
   await writeFile(hold, '');
   onTestFinished(() => rm(hold, { force: true }));
   await rm(join(userBin(hosted.home), BINS['claude-agent-acp']!), { force: true });
-  const added: DesiredAgentRoute = { agent_id: 'agent-2', working_directory: hosted.workingDirectory };
+  const added: DesiredAgentRoute = { agent_id: 'agent-2' };
   hosted.engines.set('agent-2', { ...ENGINE, harness: 'claude-agent-acp' });
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({
     body: { agents: ['codex-acp', 'claude-agent-acp'], routes: [added] },

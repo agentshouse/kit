@@ -1,8 +1,24 @@
 import { agentInstructions } from '@agentshouse/skills';
+import { compiledInstructions } from '@agentshouse/skills/instructions';
+import { writeRoomPath } from '@agentshouse/mdmodel';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Bridge } from './bridge.ts';
+import { linkedOut } from './files.ts';
 import { houseFolder, workspaceRoot } from './home.ts';
+import { environmentTool } from './mcp.ts';
+
+const EVERY_ROOM = { handle: 'private', path: 'my-instructions-for-every-room.md' };
+
+const ENVIRONMENT: Pick<Bridge, 'tool'> = {
+  tool: async (name, args) => {
+    try {
+      return { content: [{ type: 'text', text: await environmentTool(name, args) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
+    }
+  },
+};
 
 const UNREADABLE = /^(?:\S+: )?(?:path_not_found|room_not_found|operation_denied)\b/;
 const FAILED = /^exit: [1-9]\d*$/;
@@ -41,4 +57,15 @@ export async function folderThenHead(folder: string, head: string): Promise<stri
   const repeated = [agentInstructions(workspaceRoot()), agentInstructions()].map((lines) => lines.join('\n')).find((lines) => head.endsWith(lines));
   const rest = repeated !== undefined && read.startsWith(houseLines().join('\n')) ? head.slice(0, -repeated.length).trim() : head;
   return [read, rest].filter((part) => part !== '').join('\n\n');
+}
+
+export function everyRoomInstructions(): Promise<string | null> {
+  return shellDocument(ENVIRONMENT, writeRoomPath(EVERY_ROOM));
+}
+
+export function sessionInstructions(folder: string, everyRoom: string | null): string {
+  return compiledInstructions({
+    owner: { name: '', reader: true },
+    ...(everyRoom === null ? {} : { everyRoom: linkedOut(EVERY_ROOM, folder, everyRoom) }),
+  }).folder;
 }

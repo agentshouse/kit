@@ -169,8 +169,8 @@ it.each([
 it('stays busy while the working directory holds a durable schedule when a session resumes', async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
   await until(() => hosted.idles[0]);
-  await mkdir(join(hosted.workingDirectory, '.claude'));
-  const tasks = join(hosted.workingDirectory, '.claude', 'scheduled_tasks.json');
+  await mkdir(join(hosted.agentFolder, '.claude'));
+  const tasks = join(hosted.agentFolder, '.claude', 'scheduled_tasks.json');
   await writeFile(tasks, JSON.stringify({ tasks: [{ id: '7b99af94', cron: '0 3 1 1 *', prompt: 'say hi', createdAt: 1791648534000, recurring: true }] }));
 
   hosted.call({ kind: 'message', text: '@say resumed', first: false, harness_session_id: 'session-earlier' });

@@ -93,7 +93,7 @@ it("asks House for each file a message links, one at a time in link order, then 
   expect(asked(hosted)).toEqual([NOTE, PLAN, VOICE].map((path) => ['agent-session-1', lastMessage(), path]));
   expect(infoReads(hosted)).toEqual([]);
   expect(hosted.store.requests).toEqual([]);
-  expect(await readdir(hosted.workingDirectory)).toEqual([]);
+  expect(await readdir(hosted.agentFolder)).toEqual([]);
 });
 
 it('asks House once for a file the message links twice', async () => {

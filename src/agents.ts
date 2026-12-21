@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 import { signedOut, startAdapter, type Adapter } from './acp.ts';
 import type { House } from './api.ts';
 import { HARNESSES, KIT_RELEASE, below, harnessEnvironment, installHarness, locate, run, updateHarness, versionOf } from './harnesses.ts';
-import { agentBase, kitHome, reinstall } from './home.ts';
+import { kitHome, reinstall } from './home.ts';
 import { heldSettings } from './settings.ts';
 
 type Model = ReportedAgentKind['models'][number];
@@ -504,7 +504,6 @@ export class Agents {
       ...(form === undefined ? {} : { form }),
       kit_release: KIT_RELEASE,
       wire: KIT_WIRE,
-      agent_base: agentBase(),
       ...(reinstall() === undefined ? {} : { reinstall: reinstall() }),
       settings: await heldSettings(),
       agents,
