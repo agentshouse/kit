@@ -1,6 +1,6 @@
-import { lstat, mkdir, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { ADAPTER_ARCHIVES, fakeHost, PUBLISHED_VERSION, type Host, type Platform } from './host.ts';
 
 const NEWER = '0.2.1-alpha.2';
@@ -99,6 +99,22 @@ it('moves its link into /usr/local/bin once this account can write it, removing 
   await absent(join(userBin(host), 'house'));
   expect(await readFile(join(host.systemBin, 'kit'), 'utf8')).toBe('mine\n');
   expect(await readlink(join(userBin(host), 'kit'))).toBe(join(host.home, 'elsewhere', 'kit'));
+});
+
+it("keeps the link to its launcher in a /usr/local/bin this account cannot write, as the Windows command makes it in Ubuntu, removing its own link from ~/.local/bin and saying nothing of a link", async () => {
+  const host = await fakeHost(LINUX);
+  expect(host.run(['--house', 'https://agents.house'])).toMatchObject({ status: 0, stderr: '' });
+  await mkdir(host.systemBin);
+  await symlink(join(host.kitHome, 'bin', 'house'), join(host.systemBin, 'house'));
+  await chmod(host.systemBin, 0o555);
+  onTestFinished(() => chmod(host.systemBin, 0o755));
+
+  const ran = host.run(['--house', 'https://agents.house']);
+
+  expect(ran).toMatchObject({ status: 0, stderr: '' });
+  expect(ran.stdout).not.toContain('Placed ');
+  expect(await readlink(join(host.systemBin, 'house'))).toBe(join(host.kitHome, 'bin', 'house'));
+  await absent(join(userBin(host), 'house'));
 });
 
 const LINE = (host: Host) => `export PATH="${join(host.kitHome, 'bin')}:$PATH"`;
@@ -274,7 +290,7 @@ it('installs nothing in WSL where it has no terminal to ask in, in one line nami
 it('asks nothing in a WSL terminal the Windows command hands its install to, and installs and starts Kit', async () => {
   const host = await fakeHost(LINUX);
 
-  const asked = await host.ask(['--house', 'https://agents.house'], { ...WSL, HOUSE_KIT_FROM_WINDOWS: '1' }, 'n');
+  const asked = await host.ask(['--house', 'https://agents.house'], { ...WSL, HOUSE_KIT_FROM_WINDOWS: 'Ubuntu' }, 'n');
 
   expect(asked.status).toBe(0);
   expect(asked.shown).not.toContain('Install here anyway?');

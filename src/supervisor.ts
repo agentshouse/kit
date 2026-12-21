@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { restart } from './end.ts';
+import { KIT_RELEASE } from './harnesses.ts';
 import { earlierPrefix, oneFolder } from './home.ts';
+import { quoted } from './shell.ts';
 
 const SERVICE = 'house-kit';
 const UNIT = `${SERVICE}.service`;
@@ -38,6 +40,14 @@ function kitLog(): string {
 
 export function systemd(): boolean {
   return existsSync('/run/systemd/system');
+}
+
+export function serviceManaged(): boolean {
+  return process.platform === 'darwin' || systemd();
+}
+
+export function unsupervisedLine(environment: string): string {
+  return `Kit ${KIT_RELEASE} is installed for Environment ${environment}, but no systemd runs on this host to start it; run ${quoted(launcher())} resident under your own service manager, restarting it whenever it ends with a failure.\n`;
 }
 
 function userBus(): NodeJS.ProcessEnv {
@@ -179,18 +189,24 @@ function macos(): { target: string; service: string } {
   return { target, service: `${target}/${SERVICE}` };
 }
 
-export async function supervise(changed: boolean, restart: boolean): Promise<void> {
+function load(target: string, service: string): void {
+  manage('launchctl', ['enable', service]);
+  required('launchctl', ['bootstrap', target, launchAgent()], 'the Kit service could not be started');
+}
+
+export async function supervise(changed: boolean, restart: boolean, start: boolean): Promise<void> {
   if (process.platform === 'darwin') {
     const { target, service } = macos();
     const printed = manage('launchctl', ['print', service]);
     const loaded = printed.status === 0;
-    if (loaded && changed) required('launchctl', ['bootout', service], 'the Kit service could not be stopped');
-    if (!loaded || changed) {
-      manage('launchctl', ['enable', service]);
-      required('launchctl', ['bootstrap', target, launchAgent()], 'the Kit service could not be started');
+    if (loaded && changed) {
+      required('launchctl', ['bootout', service], 'the Kit service could not be stopped');
+      load(target, service);
+    } else if (!loaded) {
+      if (start) load(target, service);
     } else if (restart) {
       required('launchctl', ['kickstart', '-k', service], 'the Kit service could not be restarted');
-    } else if (!/^\tstate = running$/m.test(printed.stdout)) {
+    } else if (start && !/^\tstate = running$/m.test(printed.stdout)) {
       required('launchctl', ['kickstart', service], 'the Kit service could not be started');
     }
     return;
@@ -199,7 +215,7 @@ export async function supervise(changed: boolean, restart: boolean): Promise<voi
   if (changed) required('systemctl', ['--user', 'daemon-reload'], 'systemd could not read the Kit service');
   required('systemctl', ['--user', '--quiet', 'enable', UNIT], 'the Kit service could not be enabled');
   if (manage('systemctl', ['--user', '--quiet', 'is-active', UNIT]).status !== 0) {
-    required('systemctl', ['--user', 'start', UNIT], 'the Kit service could not be started');
+    if (start) required('systemctl', ['--user', 'start', UNIT], 'the Kit service could not be started');
   } else if (changed || restart) {
     required('systemctl', ['--user', 'restart', UNIT], 'the Kit service could not be restarted');
   }
@@ -207,9 +223,14 @@ export async function supervise(changed: boolean, restart: boolean): Promise<voi
 
 export function startService(): boolean {
   if (process.platform === 'darwin') {
-    const { service } = macos();
+    const { target, service } = macos();
     const printed = manage('launchctl', ['print', service]);
-    if (printed.status !== 0 || /^\tstate = running$/m.test(printed.stdout)) return false;
+    if (printed.status !== 0) {
+      if (!existsSync(launchAgent())) return false;
+      load(target, service);
+      return true;
+    }
+    if (/^\tstate = running$/m.test(printed.stdout)) return false;
     required('launchctl', ['kickstart', service], 'the Kit service could not be started');
     return true;
   }

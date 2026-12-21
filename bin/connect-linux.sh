@@ -149,7 +149,7 @@ place_release() {
         rm -rf "$prefix/placing/release/lib/node_modules/@agentshouse" "$prefix/placing/release/bin/kit" "$prefix/placing/release/bin/house" ||
         refuse "Kit could not be placed in $prefix"
     else
-      printf 'Downloading Node.js %s and Kit %s from %s.\n' "$NODE_VERSION" "$VERSION" "$HOUSE"
+      printf 'Downloading House’s program %s and its own Node.js from %s.\n' "$VERSION" "$HOUSE"
       download Node.js "node-v$NODE_VERSION-$NODE_PLATFORM.tar.gz" "$NODE_SHA256" "$prefix/placing/node.tar.gz" "$NODE_BYTES"
       tar -xzf "$prefix/placing/node.tar.gz" -C "$prefix/placing/release" --strip-components=1 --no-same-owner || refuse 'Node.js could not be unpacked'
       printf '%s\n' "$NODE_SHA256" > "$prefix/placing/release/node.sha256" || refuse "Kit could not be placed in $prefix"
@@ -180,9 +180,11 @@ linked() {
 }
 
 place_links() {
-  local into="$HOME/.local/bin" folder command names placed=()
-  [[ ! -d "$SYSTEM_BIN" || ! -w "$SYSTEM_BIN" ]] || into=$SYSTEM_BIN
+  local writable="$HOME/.local/bin" into folder command names placed=()
+  [[ ! -d "$SYSTEM_BIN" || ! -w "$SYSTEM_BIN" ]] || writable=$SYSTEM_BIN
   for command in house kit; do
+    into=$writable
+    ! linked "$SYSTEM_BIN" "$command" || into=$SYSTEM_BIN
     for folder in "$SYSTEM_BIN" "$HOME/.local/bin"; do
       [[ "$folder" == "$into" && -e "$KIT_HOME/bin/$command" ]] || ! linked "$folder" "$command" ||
         rm -f "$folder/$command" || refuse "$folder/$command could not be removed"
@@ -194,8 +196,8 @@ place_links() {
   ((${#placed[@]})) || return 0
   names=$(named "${placed[@]}")
   case ":$PATH:" in
-    *":$into:"*) printf 'Placed %s in %s.\n' "$names" "$into" ;;
-    *) printf 'Placed %s in %s, which is not on your PATH; add %s to your PATH to run %s by name.\n' "$names" "$into" "$into" "$names" ;;
+    *":$writable:"*) printf 'Placed %s in %s.\n' "$names" "$writable" ;;
+    *) printf 'Placed %s in %s, which is not on your PATH; add %s to your PATH to run %s by name.\n' "$names" "$writable" "$writable" "$names" ;;
   esac
 }
 

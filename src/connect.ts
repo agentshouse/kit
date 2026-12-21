@@ -6,12 +6,11 @@ import { HouseRefusal, kitAct } from './api.ts';
 import { Unreached } from './hold.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { otherAccountKit, takeOverEarlier } from './earlier.ts';
-import { kitHome, readDisconnected, readEnrolment, storedConfiguration, writeConfiguration } from './home.ts';
-import { DEFAULT_HOUSE, enrol, placeConnection } from './login.ts';
+import { kitHome, readDisconnected, readEnrolment, storedConfiguration, writeBuilding, writeConfiguration } from './home.ts';
+import { DEFAULT_HOUSE, placeConnection, redeem } from './login.ts';
 import { runningRelease } from './owner.ts';
 import { HOUSE_NOT_KITS, houseRoot } from './settings.ts';
-import { quoted } from './shell.ts';
-import { defineSupervisor, launcher, supervise, systemd } from './supervisor.ts';
+import { defineSupervisor, serviceManaged, supervise, unsupervisedLine } from './supervisor.ts';
 
 const USAGE = `usage: house connect [--house <origin>] [--code <code>]
   --house <origin>  the Building this account's Kit serves, ${DEFAULT_HOUSE} unless one is stored
@@ -64,6 +63,12 @@ async function heldWhile(work: () => Promise<unknown>): Promise<void> {
   }
 }
 
+function loginNamed(): string {
+  const distribution = process.env.HOUSE_KIT_FROM_WINDOWS;
+  if (distribution === undefined || distribution === '') return 'House’s program is installed. Run house login to connect this computer to your House.\n';
+  return `House’s program is installed in ${distribution}. Run wsl -d ${distribution} house login to connect this computer to your House.\n`;
+}
+
 export async function connect(argv: string[]): Promise<void> {
   const { values } = parseArgs({
     args: argv,
@@ -86,12 +91,15 @@ export async function connect(argv: string[]): Promise<void> {
   if (stored !== null && stored.house !== house) {
     throw new Error(`this account's Kit serves ${stored.house}; house logout disconnects it from there, then this command connects it to ${house}`);
   }
-  if (stored === null || !(await standing(stored.house, stored.credential))) {
-    if (values.code === undefined) await enrol({ house, 'no-private': false });
-    else await heldWhile(() => enrol({ house, code: values.code, 'no-private': false }));
-    if ((await readEnrolment()) === null) throw new Error('house login connected no Environment');
+  let connected = stored !== null && (await standing(stored.house, stored.credential));
+  if (connected && values.code !== undefined) {
+    process.stdout.write(`This computer is already connected as Environment ${stored!.environment}; the login code was not used.\n`);
   } else if (values.code !== undefined) {
-    process.stdout.write(`This computer is already connected as Environment ${stored.environment}; the login code was not used.\n`);
+    const code = values.code;
+    await heldWhile(() => redeem(house, code));
+    connected = true;
+  } else if (!connected) {
+    await writeBuilding(house);
   }
   const install = process.env.HOUSE_KIT_INSTALL_COMMAND;
   if (install !== undefined && install !== '') await writeFile(join(kitHome(), 'install-command'), `${install}\n`, { mode: 0o600 });
@@ -99,16 +107,14 @@ export async function connect(argv: string[]): Promise<void> {
   if (settings.workspace === undefined || (first && settings.skills === undefined)) {
     await writeConfiguration({ ...(first ? { skills: [] } : {}), workspace, ...settings });
   }
-  await placeConnection(house);
-  const { environment } = (await readEnrolment())!;
-  if (process.platform !== 'darwin' && !systemd()) {
-    process.stdout.write(
-      `Kit ${KIT_RELEASE} is installed for Environment ${environment}, but no systemd runs on this host to start it; run ${quoted(launcher())} resident under your own service manager, restarting it whenever it ends with a failure.\n`,
-    );
+  if (connected) await placeConnection(house);
+  const environment = connected ? (await readEnrolment())!.environment : null;
+  if (!serviceManaged()) {
+    process.stdout.write(environment === null ? loginNamed() : unsupervisedLine(environment));
     return;
   }
   const changed = await defineSupervisor();
   const running = await runningRelease();
-  await supervise(changed, running !== null && running !== KIT_RELEASE);
-  process.stdout.write(`Kit connected for Environment ${environment}.\n`);
+  await supervise(changed, running !== null && running !== KIT_RELEASE, connected);
+  process.stdout.write(environment === null ? loginNamed() : `Kit connected for Environment ${environment}.\n`);
 }

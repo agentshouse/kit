@@ -105,6 +105,7 @@ case "$1" in
   id) if [ -e "$FAKE/root-default" ]; then echo 0; else echo 1001; fi; exit 0 ;;
   getent) [ -e "$FAKE/user-exists" ]; exit ;;
   /usr/sbin/useradd) exit 0 ;;
+  sh) printf '%s\n' "$4" >> "$FAKE/linked"; exit 0 ;;
 esac
 for name in $(printf '%s' "${WSLENV:-}" | tr ':' ' '); do
   name=${name%%/*}
@@ -240,8 +241,8 @@ if ($refused -cne 'kit_bootstrap_refused: Kit runs in Docker Desktop on this com
 Remove-Item -LiteralPath (Join-Path $profileFolder 'AgentsHouse')
 
 foreach ($case in @(
-  @{ Name = 'an install with a code'; Given = @{ '--house' = 'https://agents.house'; '--code' = 'ahk_code_one' }; Url = '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh'; Arguments = '--house https://agents.house --code ahk_code_one'; Environment = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'|1" },
-  @{ Name = 'an install with no code'; Given = @{ '--house' = 'https://agents.house' }; Url = '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh'; Arguments = '--house https://agents.house'; Environment = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'|1" }
+  @{ Name = 'an install with a code'; Given = @{ '--house' = 'https://agents.house'; '--code' = 'ahk_code_one' }; Url = '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh'; Arguments = '--house https://agents.house --code ahk_code_one'; Environment = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'|Ubuntu" },
+  @{ Name = 'an install with no code'; Given = @{ '--house' = 'https://agents.house' }; Url = '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh'; Arguments = '--house https://agents.house'; Environment = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'|Ubuntu" }
 )) {
   Reset-Fake
   $env:HOUSE_KIT_INSTALL_COMMAND = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'"
@@ -295,7 +296,15 @@ foreach ($case in @(
   if ($refused -cne $case.Refusal) { $findings += "$($case.Name) ended with: $refused" }
   if (($script:Elevated -join '|') -cne $case.Elevated) { $findings += "$($case.Name) ran elevated: $($script:Elevated -join '|')" }
   $ran = @(Read-Fake 'wsl.log' | Where-Object { -not $_.Contains('bash -c') })
-  if (($ran -join '|') -cne ($case.Wsl -join '|').Replace(' --cd ~ ', " --cd $HOME ")) { $findings += "$($case.Name) ran wsl.exe as: $($ran -join '|')" }
+  $expectedWsl = $case.Wsl
+  $expectedLink = ''
+  if ($case.Refusal -ceq 'no refusal') {
+    $expectedWsl += @("--distribution $($case.Users) --cd ~ --exec printenv HOME", "--distribution $($case.Users) --user root --cd ~ --exec sh -c $LinkScript $ubuntuHome")
+    $expectedLink = $ubuntuHome
+  }
+  if (($ran -join '|') -cne ($expectedWsl -join '|').Replace(' --cd ~ ', " --cd $HOME ")) { $findings += "$($case.Name) ran wsl.exe as: $($ran -join '|')" }
+  $linked = (Read-Fake 'linked') -join '|'
+  if ($linked -cne $expectedLink) { $findings += "$($case.Name) linked house into /usr/local/bin for: $linked" }
   if (($script:Registered -join '|') -cne $case.Users) { $findings += "$($case.Name) registered a start of: $($script:Registered -join '|')" }
   $handed = (Read-Fake 'bootstrap.args') -join '|'
   $expected = ''

@@ -8,6 +8,7 @@ import { certificate, startHouse, until, type House } from './double.ts';
 import { LOGIN_SHELL } from './environment.ts';
 import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
 import { LOGIN, logIn, loginLine, loginLink, opener, serveLogin } from './login.ts';
+import { ROOTED } from './supervision.ts';
 
 const SKILLS = listSkills().map(({ name }) => name);
 
@@ -104,27 +105,6 @@ it('ends with the cause and no credential when House refuses the exchange', asyn
   await expect(access(join(home, 'credential.json'))).rejects.toThrow();
 });
 
-it('redeems a login code once with nothing but the code, stores the Kit credential alone and prints no link', async () => {
-  const house = await startHouse();
-  serveCatalogue(house, SKILLS);
-  const home = await temporaryHome();
-  house.route('POST', '/kit/token', () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
-
-  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], {
-    HOME: accountOf(home),
-  });
-
-  expect(await login.exited).toBe(0);
-  expect(login.stdout()).toBe(`Environment environment-one is connected to ${house.origin}.\n`);
-  expect(house.requests.filter((request) => request.path !== '/').map((request) => [request.path, request.body])).toEqual([['/kit/token', { code: 'ahk_code_one' }]]);
-  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({
-    house: house.origin,
-    environment: 'environment-one',
-    credential: 'ahk_code_credential',
-  });
-  await expect(access(join(home, 'own-agent.json'))).rejects.toMatchObject({ code: 'ENOENT' });
-});
-
 async function placeHouse(directory: string): Promise<string> {
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, 'house'), '#!/bin/sh\n', { mode: 0o755 });
@@ -135,21 +115,20 @@ function codexRule(houses: string[]): string {
   return `prefix_rule(pattern = ["house"], decision = "allow")\nhost_executable(name = "house", paths = ${JSON.stringify(houses)})\n`;
 }
 
-it("writes Codex's rule for a lone house at a login by code from a Kit home of its own, naming each house on the caller's and the login shell's PATH", async () => {
+it("writes Codex's rule for a lone house at a login from a Kit home of its own, naming each house on the caller's and the login shell's PATH", async () => {
   const house = await startHouse();
   const home = await temporaryHome();
   const onPath = await placeHouse(join(home, 'bin'));
   const inUserBin = await placeHouse(join(accountOf(home), '.local', 'bin'));
-  house.route('POST', '/kit/token', () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
+  serveLogin(house, 'environment-one', 'ahk_first');
 
-  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], {
-    HOME: accountOf(home),
+  const { exit } = await logIn(house, home, {
     CODEX_HOME: '',
     PATH: `${join(home, 'bin')}:${join(home, 'empty')}`,
     ...LOGIN_SHELL,
   });
 
-  expect(await login.exited).toBe(0);
+  expect(exit).toBe(0);
   expect(await readFile(join(accountOf(home), '.codex', 'rules', 'house.rules'), 'utf8')).toBe(codexRule([onPath, inUserBin]));
 });
 
@@ -172,25 +151,7 @@ it("keeps each house another Kit home's Codex rule names and drops one that is g
   expect(await readFile(join(accountOf(home), '.codex', 'rules', 'house.rules'), 'utf8')).toBe(codexRule([otherKit, onPath]));
 });
 
-it.each(['kit_code_used', 'kit_code_cancelled', 'kit_code_expired'])("ends with House's %s refusal after one login-code exchange", async (cause) => {
-  const house = await startHouse();
-  const home = await temporaryHome();
-  house.route('POST', '/kit/token', () => ({
-    status: 400,
-    body: { error: { code: cause, retryable: false } },
-  }));
-
-  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], {
-    HOME: accountOf(home),
-  });
-
-  expect(await login.exited).toBe(1);
-  expect(login.stderr()).toContain(cause);
-  expect(house.requests.map((request) => request.path)).toEqual(['/kit/token']);
-  await expect(access(join(home, 'credential.json'))).rejects.toThrow();
-});
-
-it('logs in through the relay HOUSE_KIT_RELAY names and records none, so its resident calls House directly', async () => {
+it("connects a create act's login code through the relay HOUSE_KIT_RELAY names and records none, so its resident calls House directly", async () => {
   const house = await startHouse();
   const tls = certificate();
   const prefix = `/${new URL(house.origin).host}`;
@@ -200,7 +161,7 @@ it('logs in through the relay HOUSE_KIT_RELAY names and records none, so its res
   serveCatalogue(relay, SKILLS, undefined, `${prefix}/`);
   await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
 
-  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], {
+  const login = runKit(['connect', '--house', house.origin, '--code', 'ahk_code_one'], {
     HOME: accountOf(home),
     HOUSE_KIT_RELAY: relay.origin,
     NODE_EXTRA_CA_CERTS: tls.path,
@@ -275,40 +236,17 @@ it("forgets the relay an earlier Kit recorded in its Kit credential's record onc
   expect(second.stderr()).not.toContain(recorded);
 });
 
-it.each([
-  [['--code', 'ahk_code_one', '--rooms', 'r_k2v.4'], '--code cannot be used with --rooms'],
-  [['--code', 'ahk_code_one', '--no-private'], '--code cannot be used with --no-private'],
-  [['--code', 'ahk_code_one', '--environment', 'environment-one'], '--code cannot be used with --environment'],
-])('refuses %j before sending any request', async (argv, reason) => {
+it('refuses --code as an unknown option before starting a login, storing no credential', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
+  house.route('POST', '/kit/token', () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
 
-  const login = runKit(['login', '--house', house.origin, ...argv], { HOME: accountOf(home) });
-
-  expect(await login.exited).toBe(1);
-  expect(login.stderr()).toBe(`house: ${reason}\n`);
-  expect(house.requests).toEqual([]);
-});
-
-it.each(['credential.json', 'disconnected.json'])('refuses a login code when Kit home records an Environment in %s', async (record) => {
-  const house = await startHouse();
-  const home = await temporaryHome();
-  await writeFile(
-    join(home, record),
-    JSON.stringify({
-      house: house.origin,
-      environment: 'environment-one',
-      credential: 'ahk_held',
-    }),
-  );
-
-  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], {
-    HOME: accountOf(home),
-  });
+  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], { HOME: accountOf(home) });
 
   expect(await login.exited).toBe(1);
-  expect(login.stderr()).toBe('house: --code connects a new machine; this Kit home records Environment environment-one, so run house login to reconnect it\n');
+  expect(login.stderr()).toContain("Unknown option '--code'");
   expect(house.requests).toEqual([]);
+  await expect(access(join(home, 'credential.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it.each(['credential.json', 'disconnected.json'])(
@@ -426,19 +364,17 @@ it('ends with the cause and no credential when House refuses a Room the login na
   await expect(access(join(home, 'credential.json'))).rejects.toThrow();
 });
 
-it('names --code, --rooms and --no-private in house login --help, --code in a form apart from the other choices, and starts no login', async () => {
+it('names --environment, --rooms and --no-private in house login --help and no --code, and starts no login', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
 
   const login = runKit(['login', '--house', house.origin, '--help'], { HOME: accountOf(home) });
 
   expect(await login.exited).toBe(0);
-  expect(login.stdout()).toMatch(/^ +--code <code> +\S/m);
+  expect(login.stdout()).toMatch(/^ +--environment <id> +\S/m);
   expect(login.stdout()).toMatch(/^ +--rooms <ref>\[,<ref>\.\.\.\] +\S/m);
   expect(login.stdout()).toMatch(/^ +--no-private +\S/m);
-  const forms = login.stdout().split('\n').filter((line) => line.includes('house login'));
-  expect(forms).toContainEqual(expect.stringMatching(/house login \[--house <origin>\] --code <code>$/));
-  expect(forms.filter((form) => form.includes('--code') && /--environment|--rooms|--no-private/.test(form))).toEqual([]);
+  expect(login.stdout()).not.toContain('--code');
   expect(house.requests).toEqual([]);
 });
 
@@ -636,9 +572,11 @@ async function serviceManager(
   home: string,
   tool: string,
   script: string,
-): Promise<{ path: string; starts: () => Promise<string[]> }> {
+): Promise<{ environment: Record<string, string>; starts: () => Promise<string[]> }> {
   const bin = join(home, 'manager');
   await mkdir(bin);
+  const root = join(home, 'root');
+  await mkdir(join(root, 'run', 'systemd', 'system'), { recursive: true });
   const log = join(home, 'manager.log');
   await writeFile(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n${script}`);
   await chmod(join(bin, tool), 0o755);
@@ -646,37 +584,37 @@ async function serviceManager(
     (await readFile(log, 'utf8').catch(() => ''))
       .split('\n')
       .filter((call) => /^(--user )?(start|kickstart) /.test(call));
-  return { path: `${bin}:${process.env.PATH}`, starts };
+  return { environment: { PATH: `${bin}:${process.env.PATH}`, KIT_TEST_ROOT: root }, starts };
 }
 
-async function loginWithCode(house: House, home: string, path: string, node: string[] = []) {
-  house.route('POST', '/kit/token', () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
-  return runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], { HOME: accountOf(home), PATH: path }, node);
+async function confirmedLogin(house: House, home: string, environment: Record<string, string>, node: string[] = ROOTED) {
+  serveLogin(house, 'environment-one', 'ahk_first');
+  return runKit(['login', '--house', house.origin], { HOME: accountOf(home), ...environment }, node);
 }
 
 it.each([
-  ['systemd user service on Linux', 'systemctl', SYSTEMD(false), [], ['--user start house-kit.service']],
+  ['systemd user service on Linux', 'systemctl', SYSTEMD(false), ROOTED, ['--user start house-kit.service']],
   ['LaunchAgent on macOS', 'launchctl', LAUNCHD(false), MACOS, [`kickstart gui/${UID}/house-kit`]],
 ] as const)('starts the loaded %s that is not running once it stores the credential', async (_name, tool, script, node, started) => {
   const house = await startHouse();
   const home = await temporaryHome();
-  const { path, starts } = await serviceManager(home, tool, script);
+  const { environment, starts } = await serviceManager(home, tool, script);
 
-  const login = await loginWithCode(house, home, path, [...node]);
+  const login = await confirmedLogin(house, home, environment, [...node]);
 
   expect(await login.exited).toBe(0);
   expect(await starts()).toEqual(started);
 });
 
 it.each([
-  ['systemd user service on Linux', 'systemctl', SYSTEMD(true), []],
+  ['systemd user service on Linux', 'systemctl', SYSTEMD(true), ROOTED],
   ['LaunchAgent on macOS', 'launchctl', LAUNCHD(true), MACOS],
 ] as const)('leaves the running %s alone, for it reads the stored credential itself', async (_name, tool, script, node) => {
   const house = await startHouse();
   const home = await temporaryHome();
-  const { path, starts } = await serviceManager(home, tool, script);
+  const { environment, starts } = await serviceManager(home, tool, script);
 
-  const login = await loginWithCode(house, home, path, [...node]);
+  const login = await confirmedLogin(house, home, environment, [...node]);
 
   expect(await login.exited).toBe(0);
   expect(await starts()).toEqual([]);
@@ -687,11 +625,11 @@ it('keeps the stored credential and names the cause when the stopped service doe
   serveCatalogue(house, SKILLS);
   const home = await temporaryHome();
   const refusing = SYSTEMD(false).replace('  start) ;;', "  start) echo 'Failed to start house-kit.service: Unit house-kit.service is masked.' >&2; exit 1 ;;");
-  const { path } = await serviceManager(home, 'systemctl', refusing);
+  const { environment } = await serviceManager(home, 'systemctl', refusing);
 
-  const login = await loginWithCode(house, home, path);
+  const login = await confirmedLogin(house, home, environment);
 
   expect(await login.exited).toBe(0);
   expect(login.stderr()).toBe('kit: the Kit service could not be started: Failed to start house-kit.service: Unit house-kit.service is masked.\n');
-  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ credential: 'ahk_code_credential' });
+  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ credential: 'ahk_first' });
 });

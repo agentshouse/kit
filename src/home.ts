@@ -21,6 +21,7 @@ type Stored = Partial<Omit<Configuration, 'skills'>> & { skills?: KitSkills | bo
 
 const ENROLMENT = 'credential.json';
 const DISCONNECTED = 'disconnected.json';
+const BUILDING = 'building.json';
 const CONFIGURATION = 'kit.json';
 export const SKILLS_RECORD = 'skill-set.json';
 
@@ -159,6 +160,15 @@ export function readEnrolment(): Promise<Enrolment | null> {
 export async function writeEnrolment(enrolment: Enrolment): Promise<void> {
   await writeHome(ENROLMENT, enrolment);
   await rm(join(kitHome(), DISCONNECTED), { force: true });
+  await rm(join(kitHome(), BUILDING), { force: true });
+}
+
+export async function readBuilding(): Promise<string | null> {
+  return (await readHome<{ house: string }>(BUILDING))?.house ?? null;
+}
+
+export function writeBuilding(house: string): Promise<void> {
+  return writeHome(BUILDING, { house });
 }
 
 export function readDisconnected(): Promise<Omit<Enrolment, 'credential'> | null> {

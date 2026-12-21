@@ -58,7 +58,7 @@ it('places a release in a directory of its own beside the launchers that start i
 
   const ran = await place(await placing(one), house.origin, prefix);
 
-  expect(ran).toEqual({ status: 0, stdout: `Downloading Node.js 24.22.1 and Kit ${one.version} from ${house.origin}.\n`, stderr: '' });
+  expect(ran).toEqual({ status: 0, stdout: `Downloading House’s program ${one.version} and its own Node.js from ${house.origin}.\n`, stderr: '' });
   expect(await readFile(join(prefix, 'current'), 'utf8')).toBe(`${one.version}\n`);
   expect((await readdir(prefix)).sort()).toEqual(['bin', 'current', 'releases']);
   expect(await readdir(join(prefix, 'bin'))).toEqual(['house']);
@@ -137,7 +137,7 @@ it('downloads Node.js again for a newer release that pins another Node.js than t
 
   const ran = await place(await placing(two), house.origin, prefix);
 
-  expect(ran).toEqual({ status: 0, stdout: `Downloading Node.js 24.22.1 and Kit ${two.version} from ${house.origin}.\n`, stderr: '' });
+  expect(ran).toEqual({ status: 0, stdout: `Downloading House’s program ${two.version} and its own Node.js from ${house.origin}.\n`, stderr: '' });
   expect(house.requests[0]).toBe('/kit-installer/node-v24.22.1-linux-x64.tar.gz');
   expect(await readFile(join(prefix, 'releases', two.version, 'bin', 'node'), 'utf8')).toContain('rebuilt');
 });

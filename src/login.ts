@@ -13,9 +13,9 @@ import type { z } from 'zod';
 import { HouseRefusal, post, retrying } from './api.ts';
 import { placeAppGit } from './app-git.ts';
 import { writeCodexRule } from './harnesses.ts';
-import { forgetDisconnected, readDisconnected, readEnrolment, writeEnrolment } from './home.ts';
+import { forgetDisconnected, readBuilding, readDisconnected, readEnrolment, writeEnrolment } from './home.ts';
 import { refusalOf } from './refusals.ts';
-import { startService } from './supervisor.ts';
+import { serviceManaged, startService, unsupervisedLine } from './supervisor.ts';
 import { placeSkills } from './skills.ts';
 
 export const DEFAULT_HOUSE = 'https://agents.house';
@@ -42,12 +42,10 @@ function open(link: string): void {
 }
 
 const USAGE = `usage: house login [--house <origin>] [--environment <id>] [--rooms <ref>[,<ref>...] | --no-private]
-       house login [--house <origin>] --code <code>
   --house <origin>          the House to connect to, ${DEFAULT_HOUSE} unless one is stored
   --environment <id>        reconnect this Environment
   --rooms <ref>[,<ref>...]  give this Environment only these Rooms
   --no-private              give this Environment every Room but your Private Room
-  --code <code>             connect this machine with a login code
 `;
 
 function connected(house: string, named: string | undefined, environment: string): string {
@@ -66,12 +64,11 @@ function chosenRooms(rooms: string | undefined, noPrivate: boolean): { rooms?: E
   return noPrivate ? { rooms: { reach: 'all_but_private' } } : {};
 }
 
-export interface Chosen {
+interface Chosen {
   house?: string;
   environment?: string;
   rooms?: string;
   'no-private': boolean;
-  code?: string;
 }
 
 export async function login(argv: string[]): Promise<void> {
@@ -82,7 +79,6 @@ export async function login(argv: string[]): Promise<void> {
       environment: { type: 'string' },
       rooms: { type: 'string' },
       'no-private': { type: 'boolean', default: false },
-      code: { type: 'string' },
       help: { type: 'boolean', default: false },
     },
   });
@@ -90,8 +86,12 @@ export async function login(argv: string[]): Promise<void> {
     process.stdout.write(USAGE);
     return;
   }
-  const house = await enrol(values);
+  const { house, environment } = await enrol(values);
   await placeConnection(house);
+  if (!serviceManaged()) {
+    process.stdout.write(unsupervisedLine(environment));
+    return;
+  }
   try {
     startService();
   } catch (error) {
@@ -105,62 +105,59 @@ export async function placeConnection(house: string): Promise<void> {
   await placeAppGit(house).catch((error: Error) => process.stderr.write(`kit: ${error.message}\n`));
 }
 
-export async function enrol(values: Chosen): Promise<string> {
-  if (values.code !== undefined && values.rooms !== undefined) throw new Error('--code cannot be used with --rooms');
-  if (values.code !== undefined && values['no-private']) throw new Error('--code cannot be used with --no-private');
-  if (values.code !== undefined && values.environment !== undefined) throw new Error('--code cannot be used with --environment');
-  const rooms = chosenRooms(values.rooms, values['no-private']);
-  const enrolled = (await readEnrolment()) ?? (await readDisconnected());
-  if (values.code !== undefined && enrolled !== null) {
-    throw new Error(`--code connects a new machine; this Kit home records Environment ${enrolled.environment}, so run house login to reconnect it`);
-  }
-  const house = values.house ?? enrolled?.house ?? DEFAULT_HOUSE;
-  const remembered = values.environment === undefined && enrolled?.house === house ? enrolled.environment : undefined;
-  const environment = values.environment ?? remembered;
-  if (environment !== undefined && rooms.rooms !== undefined) {
-    throw new Error(`Environment ${environment} keeps its Rooms; change them on its page in House`);
-  }
-  let named = environment;
-  let exchanged: Issued;
-  if (values.code !== undefined) {
-    exchanged = await pollLogin(house, { code: values.code });
-  } else {
-    const verifier = randomBytes(32).toString('base64url');
-    const start = () =>
-      retrying(() =>
-        startLogin(house, {
-          ...(named === undefined ? { act: 'new_environment' } : { act: 'existing_environment', environment_id: named }),
-          ...rooms,
-          code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-          shows_code: true,
-        }),
-      );
-    let started: Started;
-    try {
-      started = await start();
-    } catch (error) {
-      if (remembered === undefined || !refusedAs(error, 'kit_environment_not_found')) throw error;
-      await forgetDisconnected();
-      process.stdout.write(`House no longer holds Environment ${remembered}; connecting this computer as a new one.\n`);
-      named = undefined;
-      started = await start();
-    }
-    process.stdout.write(`Open this link in a browser where you are signed in to House, and enter ${started.code}: ${started.start_url}\n`);
-    open(started.start_url);
-
-    exchanged = await retrying(
-      () => pollLogin(house, { login: started.login, code_verifier: verifier }),
-      undefined,
-      () => POLL_INTERVAL_MS,
-    ).catch((error: unknown) => {
-      throw refusedAs(error, 'kit_login_ended') ? new Error('This login has ended. Run house login again.') : error;
-    });
-  }
+async function stored(house: string, named: string | undefined, exchanged: Issued): Promise<void> {
   await writeEnrolment({
     house,
     environment: exchanged.environment,
     credential: exchanged.credential,
   });
   process.stdout.write(connected(house, named, exchanged.environment));
-  return house;
+}
+
+export async function redeem(house: string, code: string): Promise<void> {
+  await stored(house, undefined, await pollLogin(house, { code }));
+}
+
+async function enrol(values: Chosen): Promise<{ house: string; environment: string }> {
+  const rooms = chosenRooms(values.rooms, values['no-private']);
+  const enrolled = (await readEnrolment()) ?? (await readDisconnected());
+  const house = values.house ?? (await readBuilding()) ?? enrolled?.house ?? DEFAULT_HOUSE;
+  const remembered = values.environment === undefined && enrolled?.house === house ? enrolled.environment : undefined;
+  const environment = values.environment ?? remembered;
+  if (environment !== undefined && rooms.rooms !== undefined) {
+    throw new Error(`Environment ${environment} keeps its Rooms; change them on its page in House`);
+  }
+  let named = environment;
+  const verifier = randomBytes(32).toString('base64url');
+  const start = () =>
+    retrying(() =>
+      startLogin(house, {
+        ...(named === undefined ? { act: 'new_environment' } : { act: 'existing_environment', environment_id: named }),
+        ...rooms,
+        code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+        shows_code: true,
+      }),
+    );
+  let started: Started;
+  try {
+    started = await start();
+  } catch (error) {
+    if (remembered === undefined || !refusedAs(error, 'kit_environment_not_found')) throw error;
+    await forgetDisconnected();
+    process.stdout.write(`House no longer holds Environment ${remembered}; connecting this computer as a new one.\n`);
+    named = undefined;
+    started = await start();
+  }
+  process.stdout.write(`Open this link in a browser where you are signed in to House, and enter ${started.code}: ${started.start_url}\n`);
+  open(started.start_url);
+
+  const exchanged = await retrying(
+    () => pollLogin(house, { login: started.login, code_verifier: verifier }),
+    undefined,
+    () => POLL_INTERVAL_MS,
+  ).catch((error: unknown) => {
+    throw refusedAs(error, 'kit_login_ended') ? new Error('This login has ended. Run house login again.') : error;
+  });
+  await stored(house, named, exchanged);
+  return { house, environment: exchanged.environment };
 }

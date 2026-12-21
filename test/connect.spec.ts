@@ -39,6 +39,14 @@ async function connect(home: string, tools: Supervision, argv: string[], node: s
   return { status, stdout: kit.stdout(), stderr: kit.stderr() };
 }
 
+const INSTALLED = 'House’s program is installed. Run house login to connect this computer to your House.\n';
+
+async function houseLogin(home: string, tools: Supervision, node: string[] = ROOTED) {
+  const kit = runKit(['login'], { HOME: accountOf(home), CODEX_HOME: join(accountOf(home), '.codex'), ...tools.environment }, node);
+  const status = await kit.exited;
+  return { status, stdout: kit.stdout(), stderr: kit.stderr() };
+}
+
 function unit(home: string): Promise<string> {
   return readFile(join(accountOf(home), '.config', 'systemd', 'user', 'house-kit.service'), 'utf8');
 }
@@ -58,6 +66,7 @@ it('connects a fresh Linux account with a login code, writes the absent settings
 
   expect(ran).toMatchObject({ status: 0, stderr: '' });
   expect(ran.stdout.split('\n').at(-2)).toBe('Kit connected for Environment environment-one.');
+  expect(house.requests.filter((request) => request.path.startsWith('/kit')).map((request) => [request.path, request.body])).toEqual([['/kit/token', { code: 'ahk_code_one' }]]);
   expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({ house: house.origin, environment: 'environment-one', credential: 'ahk_code_credential' });
   expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toEqual({ skills: [], workspace: join(accountOf(home), 'house') });
   await expect(readFile(join(home, 'skill-set.json'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -154,18 +163,107 @@ it('keeps the credential House accepts on a rerun, leaves its login code unused 
   expect(managed(tools)).toEqual(['--user --quiet enable house-kit.service']);
 });
 
-it("confirms through house login's link when it carries no login code", async () => {
+it("connects nothing on a fresh Linux account's install with no login code, asking House nothing, writes its settings, sets Kit's service up to start at boot without starting it, and names house login last", async () => {
   const house = await servingHouse();
   const home = await temporaryHome();
   const tools = await supervision();
   await tools.systemd();
   serveLogin(house, 'environment-one', 'ahk_first');
 
+  const ran = await connect(home, tools, ['--house', house.origin], ROOTED, { HOUSE_KIT_INSTALL_COMMAND: 'curl -fsSL agents.house/kit | sh' });
+
+  expect(ran).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  expect(house.requests).toEqual([]);
+  await expect(readFile(join(home, 'credential.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toEqual({ skills: [], workspace: join(accountOf(home), 'house') });
+  expect(await readFile(join(home, 'install-command'), 'utf8')).toBe('curl -fsSL agents.house/kit | sh\n');
+  expect(await unit(home)).toContain(`ExecStart="${join(home, 'bin', 'house')}" resident\n`);
+  expect(await unit(home)).toContain('WantedBy=default.target\n');
+  expect(tools.calls('loginctl')).toEqual([`enable-linger ${process.getuid!()}`]);
+  expect(managed(tools)).toEqual(['--user daemon-reload', '--user --quiet enable house-kit.service']);
+});
+
+it('connects through house login to the Building the install named, with no --house, and starts the service the install set up', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  expect(await connect(home, tools, ['--house', house.origin])).toMatchObject({ status: 0, stdout: INSTALLED });
+  const served = serveLogin(house, 'environment-one', 'ahk_first');
+
+  const login = await houseLogin(home, tools);
+
+  expect(login).toMatchObject({ status: 0, stderr: '' });
+  expect(login.stdout).toContain(loginLine(house));
+  expect(served.settled).toEqual([{ act: 'new_environment', environment: 'environment-one', name: 'Work laptop' }]);
+  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({ house: house.origin, environment: 'environment-one', credential: 'ahk_first' });
+  expect(managed(tools)).toEqual(['--user daemon-reload', '--user --quiet enable house-kit.service', '--user start house-kit.service']);
+});
+
+it('names the command that runs house login in the WSL distribution the Windows bootstrap installed into', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+
+  const ran = await connect(home, tools, ['--house', house.origin], ROOTED, { HOUSE_KIT_FROM_WINDOWS: 'Ubuntu-24.04' });
+
+  expect(ran).toEqual({
+    status: 0,
+    stdout: 'House’s program is installed in Ubuntu-24.04. Run wsl -d Ubuntu-24.04 house login to connect this computer to your House.\n',
+    stderr: '',
+  });
+});
+
+it('connects nothing and names house login where Kit home holds the Environment a logout left, and house login then reconnects that Environment', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  const left = JSON.stringify({ house: house.origin, environment: 'environment-one' });
+  await writeFile(join(home, 'disconnected.json'), left);
+
   const ran = await connect(home, tools, ['--house', house.origin]);
 
-  expect(ran.status).toBe(0);
-  expect(ran.stdout).toContain(loginLine(house));
-  expect(ran.stdout).toContain('Kit connected for Environment environment-one.\n');
+  expect(ran).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  expect(house.requests).toEqual([]);
+  expect(await readFile(join(home, 'disconnected.json'), 'utf8')).toBe(left);
+  const served = serveLogin(house, 'environment-one', 'ahk_again');
+  expect((await houseLogin(home, tools)).status).toBe(0);
+  expect(served.settled).toEqual([{ act: 'existing_environment', environment: 'environment-one' }]);
+});
+
+it('connects nothing and names house login, keeping the credential, where House refuses the stored credential and the install carries no code', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  const stored = JSON.stringify({ house: house.origin, environment: 'environment-one', credential: 'ahk_revoked' });
+  await writeFile(join(home, 'credential.json'), stored);
+  accepts(house, 'ahk_live');
+
+  const ran = await connect(home, tools, ['--house', house.origin]);
+
+  expect(ran).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  expect(house.requests.map((request) => request.path)).toEqual(['/kit/agents/desired/list']);
+  expect(await readFile(join(home, 'credential.json'), 'utf8')).toBe(stored);
+  expect(managed(tools)).toEqual(['--user daemon-reload', '--user --quiet enable house-kit.service']);
+});
+
+it.each(['kit_code_used', 'kit_code_cancelled', 'kit_code_expired'])("ends with House's %s refusal after one exchange of the login code, keeping no credential", async (cause) => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  house.route('POST', '/kit/token', () => ({ status: 400, body: { error: { code: cause, retryable: false } } }));
+
+  const ran = await connect(home, tools, ['--house', house.origin, '--code', 'ahk_code_one']);
+
+  expect(ran.status).toBe(1);
+  expect(ran.stderr).toContain(cause);
+  expect(house.requests.map((request) => request.path)).toEqual(['/kit/token']);
+  await expect(readFile(join(home, 'credential.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(tools.calls('systemctl')).toEqual([]);
 });
 
 it("stops in one line, writing nothing, where ~/house holds what is not Kit's", async () => {
@@ -303,6 +401,24 @@ it('starts nothing on a Linux without systemd and names the house resident comma
   expect(tools.calls('loginctl')).toEqual([]);
 });
 
+it('sets nothing up on a Linux without systemd where nothing connects and names house login, which names the house resident command to supervise once it connects', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+
+  const ran = await connect(home, tools, ['--house', house.origin]);
+
+  expect(ran).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  serveLogin(house, 'environment-one', 'ahk_first');
+  const login = await houseLogin(home, tools);
+  expect(login).toMatchObject({ status: 0, stderr: '' });
+  expect(login.stdout.split('\n').at(-2)).toBe(
+    `Kit 0.2.1 is installed for Environment environment-one, but no systemd runs on this host to start it; run '${join(home, 'bin', 'house')}' resident under your own service manager, restarting it whenever it ends with a failure.`,
+  );
+  expect(tools.calls('systemctl')).toEqual([]);
+  expect(tools.calls('loginctl')).toEqual([]);
+});
+
 it("runs root's Kit under root's own lingering user unit, starting root's service manager", async () => {
   const house = await servingHouse();
   const home = await temporaryHome();
@@ -382,4 +498,22 @@ it("runs a Mac's Kit as one LaunchAgent naming the one folder's launcher and no 
     `bootstrap gui/${process.getuid!()} ${join(accountOf(home), 'Library', 'LaunchAgents', 'house-kit.plist')}`,
   ]);
   expect(tools.calls('loginctl')).toEqual([]);
+});
+
+it("writes a Mac's LaunchAgent without loading it where nothing connects, and house login loads it", async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  const agent = join(accountOf(home), 'Library', 'LaunchAgents', 'house-kit.plist');
+  const service = `gui/${process.getuid!()}/house-kit`;
+
+  const ran = await connect(home, tools, ['--house', house.origin], DARWIN);
+
+  expect(ran).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  expect(await readFile(agent, 'utf8')).toContain(`<string>${join(home, 'bin', 'house')}</string>\n\t\t<string>resident</string>`);
+  expect(tools.calls('launchctl')).toEqual([`print ${service}`]);
+  serveLogin(house, 'environment-one', 'ahk_first');
+
+  expect(await houseLogin(home, tools, DARWIN)).toMatchObject({ status: 0, stderr: '' });
+  expect(tools.calls('launchctl')).toEqual([`print ${service}`, `print ${service}`, `enable ${service}`, `bootstrap gui/${process.getuid!()} ${agent}`]);
 });

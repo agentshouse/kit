@@ -24,8 +24,11 @@ set -eu
 bootstrap=$(mktemp)
 trap 'rm -f "$bootstrap"' EXIT
 curl -fsSL -o "$bootstrap" "$0"
-HOUSE_KIT_FROM_WINDOWS=1 bash "$bootstrap" "$@"
+distribution=$1
+shift
+HOUSE_KIT_FROM_WINDOWS=$distribution bash "$bootstrap" "$@"
 '@
+$LinkScript = '[ -e /usr/local/bin/house ] || [ -L /usr/local/bin/house ] || ln -s "$0/.agents/house/bin/house" /usr/local/bin/house'
 
 function Stop-Bootstrap([string] $Cause) {
   throw "kit_bootstrap_refused: $Cause"
@@ -277,11 +280,17 @@ function Move-ContainerKit([string] $Ubuntu) {
   Invoke-Docker $docker @('rm', $Container)
 }
 
+function Register-Command([string] $Ubuntu) {
+  $account = Get-LastLine (Invoke-Ubuntu $Ubuntu @('printenv', 'HOME'))
+  $linked = Invoke-Ubuntu $Ubuntu @('sh', '-c', $LinkScript, $account) 'root'
+  if ($linked.Status -ne 0) { Stop-Bootstrap "house could not be linked into /usr/local/bin in ${Ubuntu}: $(Get-LastLine $linked)" }
+}
+
 function Connect-Ubuntu([string] $Ubuntu, [hashtable] $Given) {
   $handed = @('--house', $Given['--house'])
   if ($Given.ContainsKey('--code')) { $handed += @('--code', $Given['--code']) }
   $env:WSLENV = (@($env:WSLENV -split ':' | Where-Object { $_ -and $Passed -notcontains $_ }) + $Passed) -join ':'
-  $words = @('--distribution', $Ubuntu, '--cd', '~', '--exec', 'bash', '-c', $HandoverScript, "$($Given['--house'])/kit-installer/$Installer") + $handed
+  $words = @('--distribution', $Ubuntu, '--cd', '~', '--exec', 'bash', '-c', $HandoverScript, "$($Given['--house'])/kit-installer/$Installer", $Ubuntu) + $handed
   & wsl.exe @($words | ForEach-Object { ConvertTo-NativeArgument $_ })
   if ($LASTEXITCODE -ne 0) { Stop-Bootstrap "the install in Ubuntu ended with status $LASTEXITCODE" }
 }
@@ -296,6 +305,7 @@ function Connect-Kit {
   Move-ContainerKit $ubuntu
   Register-Start $ubuntu
   Set-KeepRunning
+  Register-Command $ubuntu
   Connect-Ubuntu $ubuntu $given
 }
 

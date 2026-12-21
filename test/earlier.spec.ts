@@ -330,7 +330,7 @@ it("updates this account's own connected Kit beside another account's earlier sy
   expect(house.requests.map((request) => request.path)).not.toContain('/kit/token');
 });
 
-it("reconnects this account's own disconnected Kit beside another account's earlier system unit as its own Environment", async () => {
+it("names house login for this account's own disconnected Kit beside another account's earlier system unit, which then reconnects it as its own Environment", async () => {
   const house = await startHouse();
   const tools = await supervision();
   await rootKit(house, tools, true, 'service');
@@ -342,7 +342,9 @@ it("reconnects this account's own disconnected Kit beside another account's earl
   const kit = runKit(['connect', '--house', house.origin], { HOME: account, ...tools.environment }, ROOTED);
 
   expect(await kit.exited).toBe(0);
-  expect(kit.stdout().split('\n').at(-2)).toBe('Kit connected for Environment environment-own.');
+  expect(kit.stdout().split('\n').at(-2)).toBe('House’s program is installed. Run house login to connect this computer to your House.');
+  expect(login.settled).toEqual([]);
+  expect(await runKit(['login'], { HOME: account, ...tools.environment }, ROOTED).exited).toBe(0);
   expect(login.settled).toEqual([{ act: 'existing_environment', environment: 'environment-own' }]);
   await lstat(join(tools.root, 'etc', 'systemd', 'system', 'house-kit.service'));
 });
