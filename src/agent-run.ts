@@ -6,7 +6,7 @@ import { text as textOf } from 'node:stream/consumers';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch, worktree_path and read_only, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 
@@ -18,7 +18,7 @@ const LINE_MAX = 1000;
 
 const CUT_NOTE = 80;
 
-const BRIEF_FIELDS = ['model', 'effort', 'repository', 'code', 'branch', 'worktree_path', 'read_only'] as const;
+const BRIEF_FIELDS = ['model', 'effort', 'repository', 'code', 'branch', 'worktree_path'] as const;
 
 const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function', 'payload', ...BRIEF_FIELDS]);
 
