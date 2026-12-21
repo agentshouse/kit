@@ -6,7 +6,7 @@ import { text as textOf } from 'node:stream/consumers';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 
@@ -22,7 +22,7 @@ const BRIEF_FIELDS = ['model', 'effort', 'repository', 'code', 'branch', 'worktr
 
 const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function', 'payload', ...BRIEF_FIELDS]);
 
-const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'not_started', 'declined', 'withdrawn', 'deleted']);
+const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
 
 const WORDS: Readonly<Record<KitRunState, string>> = {
   waiting: 'waiting',
@@ -34,6 +34,7 @@ const WORDS: Readonly<Record<KitRunState, string>> = {
   declined: 'declined',
   withdrawn: 'withdrawn',
   deleted: 'deleted',
+  unreadable: 'no longer readable',
 };
 
 // A quarter second finds the Kit's owner socket soon after the Kit starts again, and costs only a local connect.
@@ -50,8 +51,14 @@ export interface Again {
   again: true;
 }
 
+export interface Refused {
+  ref: string;
+  refusal: string;
+}
+
 export interface Found {
   documents: string[];
+  refused: Refused[];
 }
 
 export interface Asking {
@@ -128,7 +135,7 @@ function given(parsed: unknown): Given {
   if (!Array.isArray(listed) || listed.length === 0) throw new Error(`"${keys[0]}" lists one or more entries; ${AGENT_RUN_USAGE}`);
   if (listed.length > KIT_WAITED_RUNS_MAX) throw new Error(`house agent run waits on at most ${KIT_WAITED_RUNS_MAX} Runs at once`);
   if (keys[0] === 'runs') return { runs: listed.map(entryOf) };
-  if (!listed.every((ref) => typeof ref === 'string' && ref !== '')) throw new Error(`each of "refs" is a Run document or a Session's name; ${AGENT_RUN_USAGE}`);
+  if (!listed.every((ref) => typeof ref === 'string' && ref !== '')) throw new Error(`each of "refs" is a Run document; ${AGENT_RUN_USAGE}`);
   return { refs: listed as string[] };
 }
 
@@ -218,7 +225,7 @@ function refusedWait(answer: IncomingMessage, text: string): Error {
 
 class Lost extends Error {}
 
-function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (one: Waited) => void): Promise<void> {
+function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (one: Waited) => void, refused: (all: Refused[]) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     let sent: ClientRequest;
     let settled = false;
@@ -240,9 +247,11 @@ function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (on
         if (line === '') return;
         if (first) {
           first = false;
-          const { documents } = JSON.parse(line) as Found;
+          const found = JSON.parse(line) as Found;
           const known = new Map(waited.map((one) => [one.document, one]));
-          waited.splice(0, waited.length, ...[...new Set(documents)].map((document) => ({ document, name: known.get(document)?.name ?? null, state: null, cause: null })));
+          waited.splice(0, waited.length, ...[...new Set(found.documents)].map((document) => ({ document, name: known.get(document)?.name ?? null, state: null, cause: null })));
+          refused(found.refused);
+          if (waited.length === 0) settle();
           return;
         }
         const heard = JSON.parse(line) as Heard | Again;
@@ -270,12 +279,12 @@ function waitedOnce(asking: Asking, refs: string[], waited: Waited[], named: (on
   });
 }
 
-async function waitedOn(asking: Asking, refs: string[], printed: Printed, named: (one: Waited) => void): Promise<Waited[] | null> {
+async function waitedOn(asking: Asking, refs: string[], printed: Printed, named: (one: Waited) => void, refused: (all: Refused[]) => void): Promise<Waited[] | null> {
   const waited: Waited[] = [];
   let told = false;
   for (;;) {
     try {
-      await waitedOnce(asking, waited.length === 0 ? refs : waited.map(({ document }) => document), waited, named);
+      await waitedOnce(asking, waited.length === 0 ? refs : waited.map(({ document }) => document), waited, named, refused);
       return waited;
     } catch (error) {
       if (!(error instanceof Lost)) throw error;
@@ -317,12 +326,24 @@ export async function agentRun(args: string[], asking: Asking, about: string): P
     return;
   }
   const named = 'runs' in input ? (one: Waited) => printed.line(`${one.name} ${one.document}`, WRITES_MAX) : () => undefined;
+  let found = false;
+  let refusedRef = false;
+  const refusedRefs = (all: Refused[]) => {
+    if (found) return;
+    found = true;
+    refusedRef = all.length > 0;
+    for (const { ref, refusal } of all) printed.line(`${ref} refused: ${refusal}`, WRITES_MAX);
+  };
   let waited: Waited[] | null;
   try {
-    waited = await waitedOn(asking, refs, printed, named);
+    waited = await waitedOn(asking, refs, printed, named, refusedRefs);
   } catch (error) {
     printed.end();
     throw new Error(cutTo(error instanceof Error ? error.message : String(error), printed.left()));
+  }
+  if (waited !== null && waited.length === 0 && found) {
+    printed.end();
+    return;
   }
   if (waited === null || !ended(waited)) {
     printed.end();
@@ -330,5 +351,5 @@ export async function agentRun(args: string[], asking: Asking, about: string): P
   }
   for (const one of waited) printed.line(stateLine(one), OUTPUT_MAX - CUT_NOTE);
   printed.end();
-  if (!refused && waited.every(({ state }) => state === 'idle')) process.exitCode = 0;
+  if (!refused && !refusedRef && waited.every(({ state }) => state === 'idle')) process.exitCode = 0;
 }

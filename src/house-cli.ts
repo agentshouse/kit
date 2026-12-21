@@ -87,7 +87,7 @@ const DOWNLOAD_FORM = `house download '{"path":"rooms/<handle>/<path>","file":"<
 const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or ${DOWNLOAD_FORM}, with "path" "rooms/<handle>/<reference>" for a revision`;
 const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
 const AGENT_RUN =
-  'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn or deleted, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs" it writes nothing and waits again';
+  'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, not started, declined, withdrawn, deleted or no longer readable, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs", each a Run document, it writes nothing and waits again, printing House\'s refusal of a ref beside the rest';
 const MAX_SIZE = `--max-size takes a number of megabytes; ${DOWNLOAD_USAGE}`;
 const MEGABYTES = /^\d+(?:\.\d+)?$/;
 const ARGUMENTS = 'the arguments are one JSON object, in single quotes or on stdin after -';

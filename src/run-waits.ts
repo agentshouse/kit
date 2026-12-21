@@ -23,7 +23,7 @@ interface Wait {
 
 export type FoundRuns = KitActAnswer<'runs/find'>['runs'];
 
-export type FindRuns = (refs: string[], current: () => boolean) => Promise<FoundRuns>;
+export type FindRuns = (refs: string[], agentSession: string | null, current: () => boolean) => Promise<FoundRuns>;
 
 export interface EndedWaits {
   waits: { session_id: string; runs: string[] }[];
@@ -36,6 +36,10 @@ function recordOf(id: string): string {
 
 function isRoomPath(ref: string): boolean {
   return parseRoomPath(ref) !== null;
+}
+
+function isFound(one: FoundRuns[number]): one is Extract<FoundRuns[number], { run: string }> {
+  return 'run' in one;
 }
 
 export async function endedWaits(): Promise<EndedWaits> {
@@ -85,15 +89,16 @@ export class RunWaits {
       response.writeHead(400).end('house agent run sent no Runs to wait on');
       return;
     }
-    const found = await this.find(refs, () => !gone);
-    const unnamed = refs.find((ref, index) => found[index] === null && !isRoomPath(ref));
-    if (unnamed !== undefined) {
-      response
-        .writeHead(409, { 'content-type': 'text/plain; charset=utf-8' })
-        .end(`${unnamed} names no Run, or more than one; wait on its Run document, the Room path house agent run printed when it wrote it, rooms/<handle>/house/agent-runs/<agent run>/<YYYY-MM-DD-HHMMSS>.md`);
+    const found = await this.find(refs, agentSession, () => !gone);
+    const documents = new Map(found.filter(isFound).map((one) => [one.run, one.document] as const));
+    const answered: Found = {
+      documents: found.filter(isFound).map((one) => one.document),
+      refused: found.flatMap((one, index) => (isFound(one) ? [] : [{ ref: refs[index]!, refusal: one.refused }])),
+    };
+    if (documents.size === 0) {
+      response.writeHead(200, { 'content-type': 'application/x-ndjson' }).end(`${JSON.stringify(answered)}\n`);
       return;
     }
-    const documents = new Map(found.flatMap((one) => (one === null ? [] : [[one.run, one.document] as const])));
     const id = randomUUID();
     if (agentSession !== null) {
       await mkdir(join(kitHome(), RECORDS), { recursive: true, mode: 0o700 });
@@ -110,8 +115,7 @@ export class RunWaits {
     wait = { id, documents, heard: (line) => response.write(line) };
     this.waits.set(id, wait);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });
-    response.write(`${JSON.stringify({ documents: refs.map((ref, index) => found[index]?.document ?? ref) } satisfies Found)}\n`);
-    for (const [index, ref] of refs.entries()) if (found[index] === null) wait.heard(`${JSON.stringify({ document: ref, state: 'deleted' } satisfies Heard)}\n`);
+    response.write(`${JSON.stringify(answered)}\n`);
     this.name(wait);
     if (gone) void this.end(wait, agentSession !== null);
   }

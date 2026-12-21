@@ -15,7 +15,7 @@ const ROOM = 'garden-club';
 const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
 const REVIEW = { room: ROOM, agent_function: 'review', payload: 'the diff' };
 const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', model: 'session-model', effort: 'high', repository: 'https://example.com/garden.git', code: 'existing', branch: 'plan-1', worktree_path: '/srv/garden.worktrees/plan-1' };
-const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document or Session name>"]}' to wait again; - reads them from stdin`;
+const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
 interface Command {
@@ -29,12 +29,17 @@ interface Write {
   content: string;
 }
 
+interface Find {
+  refs: string[];
+  session: string | null;
+}
+
 interface Held {
   writes: Write[];
   updates: Received[];
-  finds: string[][];
+  finds: Find[];
   runs: Map<string, string>;
-  names: Map<string, string[]>;
+  refusals: Map<string, string>;
   refusing: Map<number, string>;
   clashing: number;
 }
@@ -44,7 +49,7 @@ function run(index: number): string {
 }
 
 function holding(hosted: Hosted, documents: Record<string, string> = {}): Held {
-  const held: Held = { writes: [], updates: [], finds: [], runs: new Map(Object.entries(documents)), names: new Map(), refusing: new Map(), clashing: 0 };
+  const held: Held = { writes: [], updates: [], finds: [], runs: new Map(Object.entries(documents)), refusals: new Map(), refusing: new Map(), clashing: 0 };
   hosted.tools.update = (args, request): ToolResult => {
     const [change] = (args as { changes: Write[] }).changes;
     held.updates.push(request);
@@ -60,15 +65,15 @@ function holding(hosted: Hosted, documents: Record<string, string> = {}): Held {
     return { content: [{ type: 'text', text: stringify({ results: [{ path: change!.path, revision: `v_${held.writes.length}` }] }) }] };
   };
   hosted.house.route('POST', '/kit/runs/find', (request) => {
-    const { refs } = request.body as { refs: string[] };
-    held.finds.push(refs);
+    const find = request.body as Find;
+    held.finds.push(find);
     return {
       body: {
-        runs: refs.map((ref) => {
-          const named = held.names.get(ref);
-          const document = named === undefined ? ref : named.length === 1 ? named[0]! : undefined;
-          const found = document === undefined ? undefined : held.runs.get(document);
-          return found === undefined ? null : { run: found, document };
+        runs: find.refs.map((ref) => {
+          const refused = held.refusals.get(ref);
+          if (refused !== undefined) return { refused };
+          const found = held.runs.get(ref);
+          return found === undefined ? { refused: `not_found: you read no Run whose document is ${ref}` } : { run: found, document: ref };
         }),
       },
     };
@@ -152,7 +157,7 @@ it("writes each Run's document through update, prints each document and then its
   ]);
   expect(held.updates.map((request) => (request.body as McpCall).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1', 'agent-session-1']);
   const { wait } = await named(hosted, [run(1), run(2)]);
-  expect(held.finds).toEqual([[review, plan]]);
+  expect(held.finds).toEqual([{ refs: [review, plan], session: 'agent-session-1' }]);
   await until(() => command.stdout() === `${review}\n${plan}\n`);
   told(hosted, run(2), 'undelivered', { name: 'plan-1' });
   told(hosted, run(1), 'working', { name: 'rev-1' });
@@ -208,6 +213,7 @@ it.each([
   ['a failed Run, with its cause', 'failed' as const, { name: 'plan-1', cause: 'cli_limit_reached' }, 'plan-1 {plan} failed: cli_limit_reached'],
   ['a stored declined Run', 'declined' as const, { name: 'plan-1' }, 'plan-1 {plan} declined'],
   ['a deleted document', 'deleted' as const, {}, '{plan} deleted'],
+  ['a Run no longer readable', 'unreadable' as const, {}, '{plan} no longer readable'],
 ])('ends with exit 1 at %s', async (_case, state, more, line) => {
   const hosted = await hostKit();
   const held = holding(hosted);
@@ -242,31 +248,59 @@ it('prints a refused write and writes and waits on the others, ending with exit 
   });
 });
 
-it("waits again on refs, Run documents and Sessions' names House finds, writing nothing; reads a document House holds no Run for as deleted; and refuses a name House finds no single Run for, asking for the Run document by the Room path the command printed when it wrote it", async () => {
+it("waits again on the Run documents House finds, naming its Session, writing nothing, and prints House's refusal of a Session's name, of a Run its owner did not start and of a document it finds no Run for, each for its own ref, ending with exit 1", async () => {
   const hosted = await hostKit();
   const [review, plan, gone] = [1, 2, 3].map((at) => `rooms/${ROOM}/house/agent-runs/review/2026-12-03-10000${at}.md`);
   const held = holding(hosted, { [review!]: run(1), [plan!]: run(2) });
-  held.names.set('plan-1', [plan!]);
-  held.names.set('rev-1', [review!, `rooms/other/house/agent-runs/review/2026-12-03-100000.md`]);
+  const byName = 'run_document_required: rev-1 is no Run document; wait on a Run by its document';
+  const another = `run_started_by_another: your User did not start ${plan}, and a Session waits only on Runs its User started`;
+  held.refusals.set('rev-1', byName);
+  held.refusals.set(plan!, another);
   const starts = startingNothing(hosted);
   const bridge = await bridgeOf(hosted);
 
-  const again = agentRun(hosted, { refs: [review, 'plan-1', gone] }, bridge);
+  const again = agentRun(hosted, { refs: ['rev-1', review, plan, gone] }, bridge);
 
-  await named(hosted, [run(1), run(2)]);
-  expect(held.finds).toEqual([[review, 'plan-1', gone]]);
+  await named(hosted, [run(1)]);
+  expect(held.finds).toEqual([{ refs: ['rev-1', review, plan, gone], session: 'agent-session-1' }]);
   told(hosted, run(1), 'working', { name: 'rev-1' });
-  told(hosted, run(2), 'idle', { name: 'plan-1' });
   told(hosted, run(1), 'idle', { name: 'rev-1' });
-  expect(await again.ended).toEqual({ status: 1, stdout: `rev-1 ${review} idle\nplan-1 ${plan} idle\n${gone} deleted\n`, stderr: '' });
+  expect(await again.ended).toEqual({
+    status: 1,
+    stdout: `rev-1 refused: ${byName}\n${plan} refused: ${another}\n${gone} refused: not_found: you read no Run whose document is ${gone}\nrev-1 ${review} idle\n`,
+    stderr: '',
+  });
   expect([...held.writes, ...starts]).toEqual([]);
+});
 
-  for (const name of ['rev-1', 'rev-9'])
-    expect(await agentRun(hosted, { refs: [name] }, bridge).ended).toEqual({
-      status: 1,
-      stdout: '',
-      stderr: `house: ${name} names no Run, or more than one; wait on its Run document, the Room path house agent run printed when it wrote it, rooms/<handle>/house/agent-runs/<agent run>/<YYYY-MM-DD-HHMMSS>.md\n`,
-    });
+it('names no Session in runs/find for a command outside any Session, and ends with exit 1 naming nothing to House where House refuses every ref', async () => {
+  const hosted = await hostKit();
+  const held = holding(hosted);
+  held.refusals.set('rev-1', 'run_document_required: rev-1 is no Run document');
+  await opened(hosted);
+
+  const refused = await agentRun(hosted, { refs: ['rev-1', WAITED_RUN] }).ended;
+
+  expect(refused).toEqual({
+    status: 1,
+    stdout: `rev-1 refused: run_document_required: rev-1 is no Run document\n${WAITED_RUN} refused: not_found: you read no Run whose document is ${WAITED_RUN}\n`,
+    stderr: '',
+  });
+  expect(held.finds).toEqual([{ refs: ['rev-1', WAITED_RUN], session: null }]);
+  expect(waitings(hosted.house.connections.at(-1)!)).toEqual([]);
+});
+
+it("is refused by the House double in the earlier wire's shape, a runs/find that names no Session", async () => {
+  const house = await startHouse();
+  house.route('POST', '/kit/runs/find', () => ({ body: { runs: [] } }));
+  const posted = (body: unknown) =>
+    fetch(`${house.origin}/kit/runs/find`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (answer) => ({ status: answer.status, body: await answer.json() }));
+
+  expect(await posted({ refs: [WAITED_RUN] })).toEqual({
+    status: 400,
+    body: { error: { code: 'invalid_request', message: 'runs/find needs session', retryable: false } },
+  });
+  expect(await posted({ refs: [WAITED_RUN], session: null })).toEqual({ status: 200, body: { runs: [] } });
 });
 
 it("refuses a wait that would make this computer's waiting commands wait on more than 1000 Runs together, naming none of its Runs to House", async () => {
@@ -376,7 +410,7 @@ it("keeps the wait of a command your own agent holds outside any Session through
   await hosted.restart();
 
   await until(() => waitings(hosted.house.connections.at(-1)!).find((waiting) => waiting.runs[0] === run(1)));
-  expect(held.finds.at(-1)).toEqual([document]);
+  expect(held.finds.at(-1)).toEqual({ refs: [document], session: null });
   told(hosted, run(1), 'idle', { name: 'rev-1' });
   expect(await command.ended).toEqual({
     status: 0,
@@ -436,7 +470,7 @@ it.each([
   ...['copy', 'copy_path', 'dedup_key', 'agent'].map((field) => [[JSON.stringify({ runs: [REVIEW, { ...REVIEW, [field]: 'new' }] })], `runs[1] takes no "${field}"; ${USAGE}`]),
   [[JSON.stringify({ runs: [{ ...PLANNED, read_only: true }] })], `runs[0] takes no "read_only"; ${USAGE}`],
   [[JSON.stringify({ runs: [{ room: ROOM, payload: 'the diff' }] })], `runs[0] names its "room" and "agent_function", and its "payload" is text; ${USAGE}`],
-  [['{"refs":[""]}'], `each of "refs" is a Run document or a Session's name; ${USAGE}`],
+  [['{"refs":[""]}'], `each of "refs" is a Run document; ${USAGE}`],
   [[JSON.stringify({ refs: Array.from({ length: 1001 }, () => WAITED_RUN) })], 'house agent run waits on at most 1000 Runs at once'],
   [['{"refs":["rev-1"]}', '--wait'], USAGE],
 ])('refuses house agent run %j, calling nothing', async (argv, refusal) => {

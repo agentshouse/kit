@@ -172,7 +172,7 @@ export async function resident(): Promise<void> {
   let connection: Connection | null = null;
   const waits = new RunWaits(
     (oneWayCall) => connection?.send(oneWayCall) ?? false,
-    async (refs, current) => (await house.deliver('runs/find', { refs }, current)).runs,
+    async (refs, session, current) => (await house.deliver('runs/find', { refs, session }, current)).runs,
   );
   await serveOwner(lock, copies, waits, { settle, answered });
   await started().catch((error: unknown) => {
