@@ -1325,14 +1325,12 @@ export class LocalCopies {
   async placed(agentSession: string, opening: Opening | null, agentId: string, read: Reader, killed: AbortSignal): Promise<Place> {
     const held = this.places.get(agentSession) ?? {};
     if (opening === null) {
-      const session = held.session ?? agentFolder(agentId);
-      const place = { directory: session, name: null, code: held.run?.code ?? null };
-      if (held.room === undefined) return place;
+      const code = held.run?.code ?? null;
+      if (held.room === undefined) return { directory: held.session ?? agentFolder(agentId), name: null, code };
       await this.entered(held.room).catch(logged);
-      if (await exists(session)) return place;
-      const directory = await this.arrived(await this.roomReached(held.room, held.run !== undefined), killed);
-      if (directory !== session) await this.placesMoved(session, directory);
-      return { ...place, directory };
+      const directory = (await this.roomFolderOf(held.room)) ?? (await this.arrived(await this.roomReached(held.room, held.run !== undefined), killed));
+      if (directory !== held.session) await this.exclusive(PLACES, () => this.savePlace(agentSession, { ...held, session: directory }));
+      return { directory, name: null, code };
     }
     const reached = opening.room_ref === null ? null : await this.roomReached(opening.room_ref, opening.run !== undefined);
     if (reached !== null) await this.entered(reached.room_ref).catch(logged);
@@ -1619,7 +1617,7 @@ export class LocalCopies {
 
   private async vacated(path: string, own?: string): Promise<void> {
     const standing = await found(path);
-    if (standing === null) return;
+    if (standing === null) return this.unrecorded(path, own);
     const recorded = [...this.copies.values()].some((copy) => copy.key !== own && within(copy.repository, path)) || [...this.folders.values()].some(({ name }) => join(heldRooms(), name) === path);
     if (!recorded && within(path, heldRooms())) {
       const [handle, ...inside] = path.slice(heldRooms().length + 1).split('/');
@@ -1634,6 +1632,13 @@ export class LocalCopies {
     const named = [...this.folders].filter(([, folder]) => join(heldRooms(), folder.name) === path);
     for (const [ref, folder] of named) this.folders.set(ref, { ...folder, name: basename(kept) });
     if (named.length > 0) await this.savedFolders();
+  }
+
+  private async unrecorded(path: string, own?: string): Promise<void> {
+    for (const { key, repository } of this.roomCopies()) if (key !== own && within(repository, path)) await this.forgotten(key);
+    const gone = [...this.folders].filter(([, folder]) => join(heldRooms(), folder.name) === path);
+    for (const [ref] of gone) this.folders.delete(ref);
+    if (gone.length > 0) await this.savedFolders();
   }
 
   private async savedFolders(): Promise<void> {

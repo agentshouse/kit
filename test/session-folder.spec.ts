@@ -406,6 +406,32 @@ it("starts and resumes Sessions in the folder of a Room lowered to the Open leve
   expect((await readdir(renamed)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
 });
 
+it.each(['keep', 'open'] as const)("resumes a Session in its own Room's folder where, its folder taken off the computer, another Room took the name it had, a Room at the %s level, and leaves that Room its documents", async (level) => {
+  const { hosted, rooms, notes, garden } = await unarrived([{}]);
+  expect((await rooms.download([garden, notes])).status).toBe(0);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
+  if (level === 'open') {
+    rooms.open = [notes];
+    expect((await rooms.download([garden])).status).toBe(0);
+  }
+  const taken = notes.handle;
+  await cleared(notes.repository);
+  notes.rehandle('renamed-notes');
+  garden.rehandle(taken);
+  noticed(hosted, garden);
+  await until(() => readFile(join(garden.repository, 'beds.md'), 'utf8').then(() => true, () => false));
+
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([notes.repository]);
+  expect(await placeOf(hosted, 1)).toEqual({ session: notes.repository, room: notes.ref });
+  expect((await readdir(notes.repository)).includes('plan.md')).toBe(level === 'keep');
+  expect((await rooms.download(level === 'keep' ? [garden, notes] : [garden])).status).toBe(0);
+  expect(await readFile(join(garden.repository, 'beds.md'), 'utf8')).toBe('Two beds\n');
+});
+
 it("refuses at once to resume a Session whose Room's folder is gone and whose Room is no longer reached, saying why", async () => {
   const { hosted, rooms, notes } = await staged([{}]);
   const session = await opened(hosted, 1, notes);
