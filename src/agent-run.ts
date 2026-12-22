@@ -22,7 +22,7 @@ const BRIEF_FIELDS = ['repository', 'code', 'branch', 'worktree_path'] as const;
 
 const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function', 'payload', ...BRIEF_FIELDS]);
 
-export const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
+export const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'stopped', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
 
 const WORDS: Readonly<Record<KitRunState, string>> = {
   waiting: 'waiting',
@@ -30,6 +30,7 @@ const WORDS: Readonly<Record<KitRunState, string>> = {
   working: 'working',
   idle: 'idle',
   failed: 'failed',
+  stopped: 'stopped',
   not_started: 'not started',
   declined: 'declined',
   withdrawn: 'withdrawn',
