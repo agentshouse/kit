@@ -226,6 +226,7 @@ it("holds the wait in the foreground of a Session's turn, which ends once the co
 
 it.each([
   ['a failed Run, with its cause', 'failed' as const, { name: 'plan-1', cause: 'cli_limit_reached' }, 'plan-1 {plan} failed: cli_limit_reached'],
+  ['a stopped Run, with no cause', 'stopped' as const, { name: 'plan-1' }, 'plan-1 {plan} stopped'],
   ['a stored declined Run', 'declined' as const, { name: 'plan-1' }, 'plan-1 {plan} declined'],
   ['a deleted document', 'deleted' as const, {}, '{plan} deleted'],
   ['a Run no longer readable', 'unreadable' as const, {}, '{plan} no longer readable'],
@@ -243,6 +244,19 @@ it.each([
   const { status, stdout, stderr } = await command.ended;
   expect({ status, stderr }).toEqual({ status: 1, stderr: '' });
   expect(stdout.split('\n').slice(-3)).toEqual([`rev-1 ${review} idle`, line.replace('{plan}', plan!), '']);
+});
+
+it('ends, prints stopped and exits 1 at the stop of the one Run it waits on', async () => {
+  const hosted = await hostKit();
+  const held = holding(hosted);
+  const bridge = await bridgeOf(hosted);
+  const command = agentRun(hosted, { runs: [REVIEW] }, bridge);
+  await named(hosted, [run(1)]);
+  const [review] = await written(held, 1);
+
+  told(hosted, run(1), 'stopped', { name: 'rev-1' });
+
+  expect(await command.ended).toEqual({ status: 1, stdout: `${review}\nrev-1 ${review}\nrev-1 ${review} stopped\n`, stderr: '' });
 });
 
 it('prints a refused write and writes and waits on the others, ending with exit 1', async () => {
