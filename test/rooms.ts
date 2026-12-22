@@ -668,6 +668,7 @@ export interface Rooms {
   retryAfter: number;
   partBytes: number;
   beforeEdit: ((changes: EditChange[]) => void) | null;
+  beforeEnumerate: (() => Promise<void>) | null;
   edits(): Received[];
 }
 
@@ -740,6 +741,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     retryAfter: 3600,
     partBytes: STAGED_PART_BYTES,
     beforeEdit: null,
+    beforeEnumerate: null,
     room: (handle) => {
       const room = new Room(handle, hosted.workspace, hosted.home);
       rooms.push(room);
@@ -877,7 +879,8 @@ export function serveRooms(hosted: Hosted): Rooms {
       },
     };
   });
-  hosted.house.route('POST', '/kit/door/changes/enumerate', (request) => {
+  hosted.house.route('POST', '/kit/door/changes/enumerate', async (request) => {
+    await state.beforeEnumerate?.();
     const { prefixes, positions } = request.body as {
       prefixes: string[];
       positions: { authority: string; position: string; log_epoch: string; page?: { through: string; read: number } }[];

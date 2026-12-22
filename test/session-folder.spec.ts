@@ -1,5 +1,6 @@
 import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until } from './double.ts';
@@ -8,8 +9,13 @@ import { cleared, temporaryDirectory } from './kit.ts';
 import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const INSTRUCTIONS = 'Write dates as YYYY-MM-DD.\n';
+const ENUMERATE = '/kit/door/changes/enumerate';
+const CHUNKS = '/kit/door/room-chunks/list';
+// Longer than the first two waits of the Kit's jittered curve together, so an ask made without a notice would show.
+const UNASKED_MS = 3_500;
 const OWN_RULES = 'Keep the work in its Room.\n';
 const HOUR = 60 * 60 * 1000;
+const FAST_FOLDER_WAIT = ['--import', fileURLToPath(new URL('./fast-folder-wait.ts', import.meta.url))];
 
 async function staged(agents: AgentOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room }> {
   const hosted = await hostKit(agents, hosting);
@@ -21,9 +27,29 @@ async function staged(agents: AgentOverrides[], hosting: Hosting = {}): Promise<
   return { hosted, rooms, notes };
 }
 
-async function opened(hosted: Hosted, index: number, room: Room | null, run = false, name = `chat-${index}`): Promise<string> {
+async function unarrived(agents: AgentOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room; garden: Room }> {
+  const { hosted, rooms, notes } = await staged(agents, hosting);
+  const garden = rooms.room('garden');
+  garden.put('beds.md', 'Two beds\n');
+  rooms.answered = [notes, garden];
+  return { hosted, rooms, notes, garden };
+}
+
+function noticed(hosted: Hosted, room: Room): void {
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+}
+
+function asked(hosted: Hosted, path: string): number {
+  return hosted.house.requests.filter((request) => request.path === path).length;
+}
+
+function opens(hosted: Hosted, index: number, room: Room | null, run = false, name = `chat-${index}`): string {
   hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room?.ref ?? null, name, ...(run ? { run: { name, repository: null } } : {}) });
-  const answer = (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
+  return lastCall();
+}
+
+async function opened(hosted: Hosted, index: number, room: Room | null, run = false, name = `chat-${index}`): Promise<string> {
+  const answer = (await hosted.result(opens(hosted, index, room, run, name))) as { harness_session_id?: string; refused?: string };
   if (answer.harness_session_id === undefined) throw new Error(`the open was refused: ${answer.refused}`);
   return answer.harness_session_id;
 }
@@ -252,6 +278,95 @@ it("refuses a Session's opening when House answers the selection it reads for th
 
   expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not prepare this chat's Room; try again" });
   expect(selections() - asked).toBe(1);
+});
+
+it("starts no harness of a chat or a Run while its Room's download waits behind another Room's, and starts both in the Room's folder once that download has made it", async () => {
+  const { hosted, rooms, notes, garden } = await unarrived([{}, {}]);
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  onTestFinished(() => release());
+  const before = asked(hosted, ENUMERATE);
+  rooms.beforeEnumerate = () => held;
+  notes.put('plan.md', 'Plant peas\n');
+  noticed(hosted, notes);
+  await until(() => asked(hosted, ENUMERATE) > before);
+
+  noticed(hosted, garden);
+  const calls = [opens(hosted, 1, garden), opens(hosted, 2, garden, true)];
+  await settle();
+  expect(await logged(hosted, 'session/new')).toEqual([]);
+  expect(hosted.results).toEqual([]);
+  release();
+
+  for (const call of calls) expect(await hosted.result(call)).toEqual({ harness_session_id: expect.any(String) });
+  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, garden.repository]);
+  expect(await readFile(join(garden.repository, 'beds.md'), 'utf8')).toBe('Two beds\n');
+});
+
+it("starts a Session whose Room House has not built yet once House's notice brings the folder, asking House for the Room no more before that notice", async () => {
+  const { hosted, rooms, garden } = await unarrived([{}]);
+  rooms.carriedDocuments = 0;
+  rooms.notReady.set(garden.ref, 1);
+
+  const call = opens(hosted, 1, garden);
+  await until(() => asked(hosted, CHUNKS) === 1);
+  await new Promise((resolve) => setTimeout(resolve, UNASKED_MS));
+  expect(asked(hosted, CHUNKS)).toBe(1);
+  expect(hosted.results).toEqual([]);
+  noticed(hosted, garden);
+
+  expect(await hosted.result(call)).toEqual({ harness_session_id: expect.any(String) });
+  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository]);
+  expect(asked(hosted, CHUNKS)).toBe(2);
+});
+
+it("asks House again for a Session's Room whose read it refused, with no notice, and starts the Session in the folder", async () => {
+  const { hosted, rooms, garden } = await unarrived([{}]);
+  rooms.reads = [false];
+
+  await opened(hosted, 1, garden);
+
+  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository]);
+  expect(rooms.reads).toEqual([]);
+});
+
+it("refuses a Session whose Room's folder does not come before the wait ends, naming the folder, and starts no harness", async () => {
+  const { hosted, rooms, garden } = await unarrived([{}], { node: FAST_FOLDER_WAIT });
+  rooms.carriedDocuments = 0;
+  rooms.notReady.set(garden.ref, Number.MAX_SAFE_INTEGER);
+
+  expect(await hosted.result(opens(hosted, 1, garden))).toEqual({
+    refused: `the Room's folder ${garden.repository} did not reach the Agent's computer within 5 minutes; try again`,
+  });
+  expect(await logged(hosted, 'session/new')).toEqual([]);
+});
+
+it("ends a Session's wait for its Room's folder at a kill, starting no harness when the folder comes", async () => {
+  const { hosted, rooms, garden } = await unarrived([{}]);
+  rooms.carriedDocuments = 0;
+  rooms.notReady.set(garden.ref, 1);
+  const call = opens(hosted, 1, garden);
+  await until(() => asked(hosted, CHUNKS) === 1);
+
+  expect(await killed(hosted, 1)).toEqual({});
+  expect(await hosted.result(call)).toEqual({ refused: 'the chat was killed' });
+  noticed(hosted, garden);
+  await until(() => readFile(join(garden.repository, 'beds.md'), 'utf8').then(() => true, () => false));
+  await settle();
+
+  expect(await logged(hosted, 'session/new')).toEqual([]);
+});
+
+it("resumes a Session whose Room's folder was taken off the computer only once Kit has copied the Room back", async () => {
+  const { hosted, notes } = await staged([{}]);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
+  await cleared(notes.repository);
+
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([notes.repository]);
+  expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('Plant beans\n');
 });
 
 it("resumes a Session in the Room's folder at the workspace's new root after a change of the workspace, its place moved with it", async () => {

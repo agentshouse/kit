@@ -1010,7 +1010,7 @@ export class AgentSessions {
       if (agentSession.kills > 0) throw new Error(KILLED);
       place = await step(
         unplaced,
-        this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path)),
+        this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path), agentSession.killed.signal),
       );
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
