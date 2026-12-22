@@ -1391,11 +1391,13 @@ export class LocalCopies {
     return held?.room === undefined ? null : held.session!;
   }
 
-  private roomFolderOf(room: string): string | null {
+  private async roomFolderOf(room: string): Promise<string | null> {
     const copy = this.copies.get(`${ROOMS}${room}`);
-    if (copy !== undefined && keepsCopies()) return shownAt(copy.repository);
+    if (copy !== undefined && keepsCopies() && (await exists(copy.repository))) return shownAt(copy.repository);
     const record = this.folders.get(room);
-    return record === undefined || record.lost === true ? null : shownAt(join(heldRooms(), record.name));
+    if (record === undefined || record.lost === true) return null;
+    const folder = join(heldRooms(), record.name);
+    return (await exists(folder)) ? shownAt(folder) : null;
   }
 
   private async roomReached(room: string, run: boolean): Promise<LocalCopyRoom> {
@@ -1411,8 +1413,8 @@ export class LocalCopies {
     try {
       for (;;) {
         const { promise: passed } = this.passed;
-        const directory = this.roomFolderOf(room);
-        if (directory !== null && (await exists(directory))) return directory;
+        const directory = await this.roomFolderOf(room);
+        if (directory !== null) return directory;
         if (asks) this.selected(room).catch(logged);
         const { notice, refused } = await unlessAborted(passed, waiting);
         asks = refused && (notice === null || notice === room);

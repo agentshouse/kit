@@ -387,6 +387,25 @@ it("resumes a Session whose Room was renamed and its folder taken off the comput
   expect(await placeOf(hosted, 1)).toEqual({ session: renamed, room: notes.ref });
 });
 
+it("starts and resumes Sessions in the folder of a Room lowered to the Open level, then renamed after its folder was taken off the computer", async () => {
+  const { hosted, rooms, notes } = await staged([{}, {}]);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
+  rooms.open = [notes];
+  expect((await rooms.download([])).status).toBe(0);
+  await cleared(notes.repository);
+  notes.rehandle('renamed-notes');
+  const renamed = join(hosted.workspace, 'rooms', 'renamed-notes');
+
+  await opened(hosted, 2, notes);
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+
+  expect((await cwds(hosted, 'session/new')).at(-1)).toBe(renamed);
+  expect(await cwds(hosted, 'session/resume')).toEqual([renamed]);
+  expect((await readdir(renamed)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+});
+
 it("refuses at once to resume a Session whose Room's folder is gone and whose Room is no longer reached, saying why", async () => {
   const { hosted, rooms, notes } = await staged([{}]);
   const session = await opened(hosted, 1, notes);
