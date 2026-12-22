@@ -843,7 +843,7 @@ export class LocalCopies {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Map<string, Promise<Answered>>();
-  private passed = Promise.withResolvers<string | null>();
+  private passed = Promise.withResolvers<{ notice: string | null; refused: boolean }>();
   private readonly conversionWaits = new Map<string, { text: string; failures: number; until: number }>();
   private privateRoom: string | null = null;
   private answering: Promise<unknown> = Promise.resolve();
@@ -1052,13 +1052,17 @@ export class LocalCopies {
     return rooms;
   }
 
-  private answered<T>(notice: string | null, work: () => Promise<T>): Promise<T> {
-    const answered = this.answering.then(work).finally(() => {
+  private answered(notice: string | null, work: () => Promise<Answered>): Promise<Answered> {
+    const answered = this.answering.then(work);
+    const told = (refused: boolean) => {
       const { resolve } = this.passed;
       this.passed = Promise.withResolvers();
-      resolve(notice);
-    });
-    this.answering = answered.catch(() => undefined);
+      resolve({ notice, refused });
+    };
+    this.answering = answered.then(
+      ({ refused }) => told(refused),
+      () => told(true),
+    );
     return answered;
   }
 
@@ -1321,18 +1325,18 @@ export class LocalCopies {
   async placed(agentSession: string, opening: Opening | null, agentId: string, read: Reader, killed: AbortSignal): Promise<Place> {
     const held = this.places.get(agentSession) ?? {};
     if (opening === null) {
-      if (held.room !== undefined) await this.entered(held.room).catch(logged);
-      const opened = held.session ?? agentFolder(agentId);
-      const directory = held.room === undefined ? opened : await this.arrived(held.room, opened, () => this.roomFolderAt(agentSession), killed);
-      return { directory, name: null, code: held.run?.code ?? null };
+      const session = held.session ?? agentFolder(agentId);
+      const place = { directory: session, name: null, code: held.run?.code ?? null };
+      if (held.room === undefined) return place;
+      await this.entered(held.room).catch(logged);
+      if (await exists(session)) return place;
+      const directory = await this.arrived(await this.roomReached(held.room, held.run !== undefined), killed);
+      if (directory !== session) await this.placesMoved(session, directory);
+      return { ...place, directory };
     }
-    const reached = opening.room_ref === null ? null : await this.reachedRoom(opening.room_ref);
-    if (opening.room_ref !== null && reached === null) throw new PlaceRefused(unreached(opening.run === undefined ? 'chat' : 'Run'));
+    const reached = opening.room_ref === null ? null : await this.roomReached(opening.room_ref, opening.run !== undefined);
     if (reached !== null) await this.entered(reached.room_ref).catch(logged);
-    const directory =
-      reached === null
-        ? await this.ownFolder(opening.name)
-        : await this.arrived(reached.room_ref, roomFolder(reached.room_handle), () => this.roomFolderOf(reached.room_ref), killed);
+    const directory = reached === null ? await this.ownFolder(opening.name) : await this.arrived(reached, killed);
     const repository = opening.run?.repository ?? null;
     const code =
       held.run?.code ??
@@ -1394,34 +1398,30 @@ export class LocalCopies {
     return record === undefined || record.lost === true ? null : shownAt(join(heldRooms(), record.name));
   }
 
-  private async arrived(room: string, named: string, folder: () => string | null, killed: AbortSignal): Promise<string> {
+  private async roomReached(room: string, run: boolean): Promise<LocalCopyRoom> {
+    const reached = await this.reachedRoom(room);
+    if (reached === null) throw new PlaceRefused(unreached(run ? 'Run' : 'chat'));
+    return reached;
+  }
+
+  private async arrived({ room_ref: room, room_handle: handle }: LocalCopyRoom, killed: AbortSignal): Promise<string> {
     const waiting = AbortSignal.any([killed, AbortSignal.timeout(FOLDER_WAIT_MS)]);
     let refusals = 0;
     let asks = true;
     try {
       for (;;) {
         const { promise: passed } = this.passed;
-        const directory = folder();
+        const directory = this.roomFolderOf(room);
         if (directory !== null && (await exists(directory))) return directory;
-        if (!asks) {
-          const notice = await unlessAborted(passed, waiting);
-          asks = notice === null || notice === room;
-          continue;
-        }
-        const asked = this.selected(room).then(
-          ({ refused }) => refused,
-          (error: unknown) => {
-            logged(error);
-            return true;
-          },
-        );
-        asks = await unlessAborted(asked, waiting);
-        // A Room House refused is asked for again on the jittered curve, since no notice follows a refusal; one House has not built yet is asked for at its notice.
+        if (asks) this.selected(room).catch(logged);
+        const { notice, refused } = await unlessAborted(passed, waiting);
+        asks = refused && (notice === null || notice === room);
+        // A Room House refused is asked for again on the jittered curve, since no notice follows a refusal; House's notice itself asks for one House had not built yet.
         if (asks) await delay(retryDelay(refusals++), undefined, { signal: waiting });
       }
     } catch (error) {
       if (killed.aborted || !waiting.aborted) throw error;
-      throw new PlaceRefused(unarrived(folder() ?? named));
+      throw new PlaceRefused(unarrived(roomFolder(handle)));
     }
   }
 

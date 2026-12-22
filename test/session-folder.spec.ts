@@ -302,21 +302,24 @@ it("starts no harness of a chat or a Run while its Room's download waits behind 
   expect(await readFile(join(garden.repository, 'beds.md'), 'utf8')).toBe('Two beds\n');
 });
 
-it("starts a Session whose Room House has not built yet once House's notice brings the folder, asking House for the Room no more before that notice", async () => {
-  const { hosted, rooms, garden } = await unarrived([{}]);
+it("starts two Sessions whose Room House has not built yet once House's notice brings the folder, each asking House for the Room once before that notice", async () => {
+  const { hosted, rooms, garden } = await unarrived([{}, {}]);
   rooms.carriedDocuments = 0;
-  rooms.notReady.set(garden.ref, 1);
+  rooms.notReady.set(garden.ref, Number.MAX_SAFE_INTEGER);
 
-  const call = opens(hosted, 1, garden);
+  const calls = [opens(hosted, 1, garden)];
   await until(() => asked(hosted, CHUNKS) === 1);
+  calls.push(opens(hosted, 2, garden, true));
+  await until(() => asked(hosted, CHUNKS) >= 2);
   await new Promise((resolve) => setTimeout(resolve, UNASKED_MS));
-  expect(asked(hosted, CHUNKS)).toBe(1);
+  expect(asked(hosted, CHUNKS)).toBe(2);
   expect(hosted.results).toEqual([]);
+  rooms.notReady.delete(garden.ref);
   noticed(hosted, garden);
 
-  expect(await hosted.result(call)).toEqual({ harness_session_id: expect.any(String) });
-  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository]);
-  expect(asked(hosted, CHUNKS)).toBe(2);
+  for (const call of calls) expect(await hosted.result(call)).toEqual({ harness_session_id: expect.any(String) });
+  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, garden.repository]);
+  expect(asked(hosted, CHUNKS)).toBe(3);
 });
 
 it("asks House again for a Session's Room whose read it refused, with no notice, and starts the Session in the folder", async () => {
@@ -367,6 +370,35 @@ it("resumes a Session whose Room's folder was taken off the computer only once K
 
   expect(await cwds(hosted, 'session/resume')).toEqual([notes.repository]);
   expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('Plant beans\n');
+});
+
+it("resumes a Session whose Room was renamed and its folder taken off the computer in the folder Kit copies back under the new handle, its place moved with it", async () => {
+  const { hosted, notes } = await staged([{}]);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
+  await cleared(notes.repository);
+  notes.rehandle('renamed-notes');
+  const renamed = join(hosted.workspace, 'rooms', 'renamed-notes');
+
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([renamed]);
+  expect(await placeOf(hosted, 1)).toEqual({ session: renamed, room: notes.ref });
+});
+
+it("refuses at once to resume a Session whose Room's folder is gone and whose Room is no longer reached, saying why", async () => {
+  const { hosted, rooms, notes } = await staged([{}]);
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
+  await cleared(notes.repository);
+  rooms.answered = [];
+
+  hosted.call({ kind: 'message', session_id: 'agent-session-1', agent_id: 'agent-1', text: '@say again', first: false, harness_session_id: session });
+
+  expect(await hosted.result(lastCall())).toMatchObject({ refused: "this Environment does not reach the chat's Room, so Kit has no folder to start it in" });
+  expect(await logged(hosted, 'session/resume')).toEqual([]);
 });
 
 it("resumes a Session in the Room's folder at the workspace's new root after a change of the workspace, its place moved with it", async () => {
