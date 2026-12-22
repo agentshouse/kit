@@ -172,7 +172,7 @@ export const LISTING: Listed[] = [
             {
               room: { type: 'string', minLength: 1, maxLength: 200, description: 'The Room, by handle or `r_…` ref.' },
               agent_function: { type: 'string', pattern: '^[^/]+$', description: 'The name of one of the Room’s `house/agent-functions/` cards.' },
-              payload: { type: 'string', description: 'The Agent run’s input.' },
+              payload: { type: 'string', description: 'The Agent Function’s input.' },
               copy: { type: 'string', enum: ['none', 'new', 'existing'], description: 'Whether its run works in a copy of the Room.' },
             },
             ['room', 'payload'],

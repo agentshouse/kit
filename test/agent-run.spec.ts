@@ -248,7 +248,8 @@ it.each([
 it('prints a refused write and writes and waits on the others, ending with exit 1', async () => {
   const hosted = await hostKit();
   const held = holding(hosted);
-  held.refusing.set(0, 'agent_function_not_admitted: you may not start the plan Agent run in garden-club');
+  const refusal = 'agent_function_not_admitted: only the Agent’s owner starts its Runs, through nothing someone else started, and only where this Agent Function, or the Agent’s Ask your own words start, is offered in this Room; a message reaches only your own User’s live Sessions';
+  held.refusing.set(0, refusal);
   const bridge = await bridgeOf(hosted);
 
   const command = agentRun(hosted, { runs: [PLANNED, REVIEW] }, bridge);
@@ -258,7 +259,7 @@ it('prints a refused write and writes and waits on the others, ending with exit 
   told(hosted, run(1), 'idle', { name: 'rev-1' });
   expect(await command.ended).toEqual({
     status: 1,
-    stdout: `runs[0] refused: agent_function_not_admitted: you may not start the plan Agent run in garden-club\n${review}\nrev-1 ${review}\nrev-1 ${review} idle\n`,
+    stdout: `runs[0] refused: ${refusal}\n${review}\nrev-1 ${review}\nrev-1 ${review} idle\n`,
     stderr: '',
   });
 });
