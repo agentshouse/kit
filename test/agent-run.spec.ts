@@ -16,8 +16,8 @@ const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const ROOM = 'garden-club';
 const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
 const REVIEW = { room: ROOM, agent_function: 'review', payload: 'the diff' };
-const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', model: 'session-model', effort: 'high', repository: 'https://example.com/garden.git', code: 'existing', branch: 'plan-1', worktree_path: '/srv/garden.worktrees/plan-1' };
-const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking model, effort, repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
+const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', repository: 'https://example.com/garden.git', code: 'existing', branch: 'plan-1', worktree_path: '/srv/garden.worktrees/plan-1' };
+const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
 interface Command {
@@ -168,7 +168,7 @@ it("writes each Run's document through update, prints each document and then its
   expect(plan).toMatch(WRITTEN('plan'));
   expect(held.writes.map(({ content }) => content)).toEqual([
     '---\n---\nthe diff',
-    '---\n---\n- **Model**: session-model\n- **Effort**: high\n- **Repository**: https://example.com/garden.git\n- **Code**: existing\n- **Branch**: plan-1\n- **Worktree path**: /srv/garden.worktrees/plan-1\n\n---\nthe plan',
+    '---\n---\n- **Repository**: https://example.com/garden.git\n- **Code**: existing\n- **Branch**: plan-1\n- **Worktree path**: /srv/garden.worktrees/plan-1\n\n---\nthe plan',
   ]);
   expect(held.updates.map((request) => (request.body as McpCall).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1', 'agent-session-1']);
   const { wait } = await named(hosted, [run(1), run(2)]);
@@ -601,7 +601,7 @@ it.each([
   [['{"runs":[{}],"refs":["rev-1"]}'], USAGE],
   [['{"runs":["review"]}'], `each of "runs" is an object; ${USAGE}`],
   ...['copy', 'copy_path', 'dedup_key', 'agent'].map((field) => [[JSON.stringify({ runs: [REVIEW, { ...REVIEW, [field]: 'new' }] })], `runs[1] takes no "${field}"; ${USAGE}`]),
-  [[JSON.stringify({ runs: [{ ...PLANNED, read_only: true }] })], `runs[0] takes no "read_only"; ${USAGE}`],
+  ...Object.entries({ model: 'session-model', effort: 'high', read_only: true }).map(([field, value]) => [[JSON.stringify({ runs: [{ ...PLANNED, [field]: value }] })], `runs[0] takes no "${field}"; ${USAGE}`]),
   [[JSON.stringify({ runs: [{ room: ROOM, payload: 'the diff' }] })], `runs[0] names its "room" and "agent_function", and its "payload" is text; ${USAGE}`],
   [['{"refs":[""]}'], `each of "refs" is a Run document; ${USAGE}`],
   [[JSON.stringify({ refs: Array.from({ length: 1001 }, () => WAITED_RUN) })], 'house agent run waits on at most 1000 Runs at once'],
