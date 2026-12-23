@@ -1,6 +1,7 @@
 import { connect, type Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PLACEMENT_MS } from './placement.ts';
+import { plannedRestart } from './planned-restart.ts';
 
 export const BRIDGE_RETURNS = 'HOUSE_BRIDGE_RETURNS';
 
@@ -33,6 +34,7 @@ export async function bridgeConnected(path: string): Promise<Socket> {
       gone ||= bound.aborted;
       if (gone) throw error;
     }
+    if (!plannedRestart()) return connected(path);
     await delay(KIT_BACK_MS);
   }
 }
