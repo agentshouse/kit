@@ -268,7 +268,7 @@ it("runs a Session in a Room held at the Open level in its folder holding the tw
   expect(await prompt(hosted, 0)).toBe(`${headOf('Agent 2')}\n@say hello`);
 });
 
-it("refuses a Session's opening when House answers the selection it reads for the Room with a 5xx, as a chat whose Room could not be prepared, asking it once", async () => {
+it("refuses a Session's opening when House answers the selection it reads for the Room with a 5xx, as a chat whose Room could not be copied, asking it once", async () => {
   const { hosted, rooms, notes } = await staged([{}]);
   const selections = () => hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
   const asked = selections();
@@ -276,7 +276,7 @@ it("refuses a Session's opening when House answers the selection it reads for th
 
   hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: notes.ref, name: 'Plan' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not prepare this chat's Room; try again" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s server could not copy this chat’s Room; try again' });
   expect(selections() - asked).toBe(1);
 });
 
@@ -338,7 +338,7 @@ it("refuses a Session whose Room's folder does not come before the wait ends, na
   rooms.notReady.set(garden.ref, Number.MAX_SAFE_INTEGER);
 
   expect(await hosted.result(opens(hosted, 1, garden))).toEqual({
-    refused: `the Room's folder ${garden.repository} did not reach the Agent's computer within 5 minutes; try again`,
+    refused: `the Room’s folder ${garden.repository} did not reach the Agent’s server within 5 minutes; try again`,
   });
   expect(await logged(hosted, 'session/new')).toEqual([]);
 });

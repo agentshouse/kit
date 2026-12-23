@@ -94,7 +94,7 @@ it('refuses a switch into Plan mode while a Codex Session is AFK, answering it i
   codex.send({ id: 1, method: 'thread/settings/update', params: { threadId: 'thread-1', collaborationMode: { mode: 'plan', settings: {} } } });
   codex.send({ id: 2, method: 'thread/settings/update', params: { threadId: 'thread-1', collaborationMode: { mode: 'default', settings: {} } } });
 
-  expect(await codex.answered(1)).toEqual({ jsonrpc: '2.0', id: 1, error: { code: -32600, message: 'an AFK chat cannot enter Plan mode, since it cannot ask' } });
+  expect(await codex.answered(1)).toEqual({ jsonrpc: '2.0', id: 1, error: { code: -32600, message: 'an AFK chat never asks, so it has no Plan mode' } });
   expect(await codex.answered(2)).toMatchObject({ result: {} });
   expect(settingsUpdated(codex)).toEqual([{ collaborationMode: { mode: 'default', settings: {} } }]);
 });

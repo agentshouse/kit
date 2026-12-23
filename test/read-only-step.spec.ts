@@ -263,7 +263,7 @@ it("answers a Session the step moved from its copy to the Room's folder, whose h
 
   hosted.call({ kind: 'message', session_id: 'agent-session-1', harness_session_id: 'session-stored', text: 'hello', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
   expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/resume')?.params).toMatchObject({ sessionId: 'session-stored', cwd: notes.repository });
   expect(await readFile(earlier!.harness, 'utf8')).toBe('the harness keeps this chat\n');
 });

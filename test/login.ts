@@ -35,7 +35,7 @@ export function loginLink(house: House): string {
 }
 
 export function loginLine(house: House): string {
-  return `Open this link in a browser where you are signed in to House, and enter ${SHOWN_CODE}: ${loginLink(house)}\n`;
+  return `Open this link, sign in to House and enter ${SHOWN_CODE}: ${loginLink(house)}\n`;
 }
 
 export interface Served {

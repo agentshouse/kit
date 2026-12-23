@@ -391,8 +391,8 @@ it("reports a refused resume in the Kit's words, never the harness's, marked as 
 
   hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
-  expect(hosted.kit.stderr()).toMatch(/^kit: Session .+ did not start: the Agent's AI could not resume this chat: .*the session cannot be resumed/m);
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
+  expect(hosted.kit.stderr()).toMatch(/^kit: Session .+ did not start: the Agent’s AI could not continue this chat: .*the session cannot be resumed/m);
 });
 
 it('refuses a message whose harness does not start before resuming its session with that reason and no mark of a refused resume', async () => {
@@ -401,7 +401,7 @@ it('refuses a message whose harness does not start before resuming its session w
 
   hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI did not start" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI did not start' });
   expect((await hosted.adapterLog()).some((entry) => entry.method === 'session/resume')).toBe(false);
 });
 
@@ -415,7 +415,7 @@ it.each([
   hosted.call({ kind: 'message', harness_session_id: stored, text: 'hello', first: stored === null });
 
   expect(await hosted.result(lastCall())).toEqual({
-    refused: "the Agent's AI is not signed in with its subscription; sign it in that way on the Agent's machine",
+    refused: 'the Agent’s AI is signed out; sign it in on its server',
   });
 });
 
@@ -506,19 +506,19 @@ it.each(SIGNED_IN_ANOTHER_WAY)(
     hosted.call({ kind: 'message', text: 'hello', first: true, ...engine });
 
     expect(await hosted.result(lastCall())).toEqual({
-      refused: `the Agent's AI is not signed in with ${needed}; sign it in that way on the Agent's machine`,
+      refused: `the Agent’s AI is not signed in with ${needed}; sign it in that way on its server`,
     });
     expect(await launches(hosted)).toEqual([]);
   },
 );
 
-it('refuses a message to a harness that is signed out before it starts that harness, naming the sign-in its Session needs', async () => {
+it('refuses a message to a harness that is signed out before it starts that harness', async () => {
   const hosted = await hostKit([{}], { signedIn: false });
 
   hosted.call({ kind: 'message', text: 'hello', first: true, api_key: true });
 
   expect(await hosted.result(lastCall())).toEqual({
-    refused: "the Agent's AI is not signed in with an API key; sign it in that way on the Agent's machine",
+    refused: 'the Agent’s AI is signed out; sign it in on its server',
   });
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'initialize')).toEqual([]);
 });
@@ -629,7 +629,7 @@ it("prompts a first message with what House sent for it through the harness it s
   hosted.call({ kind: 'open' });
   const open = lastCall();
 
-  expect(await hosted.result(open)).toEqual({ refused: "the Agent's AI did not open a session" });
+  expect(await hosted.result(open)).toEqual({ refused: 'the Agent’s AI did not start' });
   await rm(join(hosted.home, 'refuse-new'));
   hosted.call({ kind: 'message', text: '@say hello', first: true, head: headOf('Writer') });
   const message = lastCall();
@@ -864,7 +864,7 @@ it.each([
     const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
     expect(outcome(ended.body)).toEqual({ text: 'started' });
     expect((await hosted.adapterLog()).find((entry) => entry.method === 'session/prompt')!.params).toMatchObject({ sessionId: opened });
-    expect(hosted.kit.stderr()).toContain(`opens a new harness session: the Agent's AI could not resume this chat: ${refused}`);
+    expect(hosted.kit.stderr()).toContain(`opens a new harness session: the Agent’s AI could not continue this chat: ${refused}`);
   },
 );
 
@@ -911,7 +911,7 @@ it('refuses a first message whose session this Kit already prompted when the har
 
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say two', first: true });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
 });
 
@@ -924,7 +924,7 @@ it('refuses a first message whose resume the harness refuses for another reason 
 
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say lost', first: true });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
   expect(await sessionsOpened(hosted)).toHaveLength(1);
 });
 
@@ -936,7 +936,7 @@ it('refuses a later message of a Claude Code Session whose session the harness c
 
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say lost', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
   expect(await sessionsOpened(hosted)).toHaveLength(1);
 });
 
@@ -951,7 +951,7 @@ it("refuses a Session whose harness does not install in the Kit's words, never t
 
   hosted.call({ kind: 'open' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI is not ready on this computer" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI is not ready on its server' });
   expect(hosted.kit.stderr()).toContain('claude-agent-acp did not install: Claude installer private diagnostic\nChecksum verification failed');
 });
 
@@ -966,7 +966,7 @@ it("refuses a Session whose connection cannot open in the Kit's words, and logs 
 
   hosted.call({ kind: 'open' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's computer could not open this chat; try again" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s server could not open this chat; try again' });
   expect(hosted.kit.stderr()).toContain(`${sockets} is not a directory`);
 });
 
@@ -1374,8 +1374,8 @@ it("refuses a message in the Kit's words when the harness refuses to take it int
 
   hosted.call({ kind: 'message', text: '@say steered', first: false });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI did not take the message into its running turn" });
-  expect(hosted.kit.stderr()).toMatch(/did not start: the Agent's AI did not take the message into its running turn: the steer was refused/);
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI did not take the message while it worked' });
+  expect(hosted.kit.stderr()).toMatch(/did not start: the Agent’s AI did not take the message while it worked: the steer was refused/);
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'first' }]);
   expect(await prompts(hosted)).toEqual(['@gate first\n@say first']);

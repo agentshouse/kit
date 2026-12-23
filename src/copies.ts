@@ -79,7 +79,7 @@ const CONVERSION_WAIT_MS = MINUTE_MS;
 const CONVERSION_WAIT_CAP_MS = 60 * MINUTE_MS;
 // A Session's start waits up to five minutes for its Room's folder, long enough for House to build a large Room's chunks and for Kit to copy them, so a folder that never comes still ends the start.
 export const FOLDER_WAIT_MS = 5 * MINUTE_MS;
-const unarrived = (folder: string) => `the Room's folder ${folder} did not reach the Agent's computer within ${FOLDER_WAIT_MS / MINUTE_MS} minutes; try again`;
+const unarrived = (folder: string) => `the Room’s folder ${folder} did not reach the Agent’s server within ${FOLDER_WAIT_MS / MINUTE_MS} minutes; try again`;
 
 interface RoomFolder {
   name: string;

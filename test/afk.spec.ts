@@ -18,7 +18,7 @@ const KIT_FEATURE = { features: { shell_zsh_fork: true } };
 
 const NO_QUESTION_TOOL = { tools: { experimental_request_user_input: { enabled: false } } };
 
-const NO_PLAN = 'an AFK chat cannot enter Plan mode, since it cannot ask';
+const NO_PLAN = 'an AFK chat never asks, so it has no Plan mode';
 
 const ASKS_ANYWAY: Hosting = { prepare: (home) => writeFile(join(home, 'asks-anyway'), '') };
 

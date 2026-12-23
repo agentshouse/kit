@@ -15,7 +15,6 @@ const VOICE_SAID = 'чудная ночь';
 const TOO_LONG = 'an audio file this message links is longer than 60 minutes, so it has no text';
 const INTERRUPTED = 'the chat was interrupted';
 const KILLED = 'the chat was killed';
-const GONE = 'House no longer holds this chat; start a new one';
 
 const started = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/start');
 const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
@@ -152,13 +151,16 @@ it("refuses a message as not started with House's cause, keeping no transcript i
   expect(asked(hosted)).toEqual([NOTE, PLAN].map((path) => ['agent-session-1', lastMessage(), path]));
 });
 
-it('refuses a message whose ask House refuses as no longer holding the Session', async () => {
+it.each([
+  ['no longer holding the Session', 404, 'session_not_found', 'this chat is gone; start a new one'],
+  ['the Session of an Agent its owner deleted', 409, 'session_historical', 'the Agent was deleted'],
+])('refuses a message whose ask House refuses as %s', async (_case, status, code, reason) => {
   const hosted = await hostKit();
-  hosted.transcribed = () => ({ status: 404, body: { error: { code: 'session_not_found', retryable: false } } });
+  hosted.transcribed = () => ({ status, body: { error: { code, retryable: false } } });
 
   hosted.call({ kind: 'message', text: `listen ${link(NOTE)}`, first: false });
 
-  await refusedUnprompted(hosted, lastCall(), GONE);
+  await refusedUnprompted(hosted, lastCall(), reason);
   expect(hosted.transcripts).toHaveLength(1);
 });
 

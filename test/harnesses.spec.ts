@@ -197,7 +197,7 @@ it("runs a Session on a harness below its minimum, reported with the minimum and
 
   expect(await open(hosted, 'agent-session-1', 'agent-1')).toEqual({ harness_session_id: expect.any(String) });
   expect(await answer(hosted, 'agent-session-1', '@version')).toBe(`${join(userBin(hosted.home), 'codex')} 0.150.0`);
-  expect(await open(hosted, 'agent-session-2', 'agent-2')).toEqual({ refused: "the Agent's AI is not ready on this computer" });
+  expect(await open(hosted, 'agent-session-2', 'agent-2')).toEqual({ refused: 'the Agent’s AI is not ready on its server' });
 });
 
 it('reads a harness once, its sign-in and models, when a Session installs it after its install failed at Kit start', async () => {

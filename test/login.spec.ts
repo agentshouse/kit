@@ -76,7 +76,7 @@ it('ends with the cause and no credential when the waiting login expires', async
   await expect(access(join(home, 'credential.json'))).rejects.toThrow();
 });
 
-it('says the login has ended, and keeps no credential, when wrong codes on its page ended it', async () => {
+it('says the login has expired, and keeps no credential, when wrong codes on its page ended it', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
   const served = serveLogin(house, 'environment-one', 'ahk_first', { waiting: true });
@@ -86,7 +86,7 @@ it('says the login has ended, and keeps no credential, when wrong codes on its p
   served.spend();
 
   expect(await login.exited).toBe(1);
-  expect(login.stderr()).toContain('This login has ended. Run house login again.');
+  expect(login.stderr()).toContain('This login has expired. Run house login again.');
   expect(login.stderr()).not.toContain('kit_login_ended');
   await expect(access(join(home, 'credential.json'))).rejects.toThrow();
 });

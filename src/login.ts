@@ -148,7 +148,7 @@ async function enrol(values: Chosen): Promise<{ house: string; environment: stri
     named = undefined;
     started = await start();
   }
-  process.stdout.write(`Open this link in a browser where you are signed in to House, and enter ${started.code}: ${started.start_url}\n`);
+  process.stdout.write(`Open this link, sign in to House and enter ${started.code}: ${started.start_url}\n`);
   open(started.start_url);
 
   const exchanged = await retrying(
@@ -156,7 +156,7 @@ async function enrol(values: Chosen): Promise<{ house: string; environment: stri
     undefined,
     () => POLL_INTERVAL_MS,
   ).catch((error: unknown) => {
-    throw refusedAs(error, 'kit_login_ended') ? new Error('This login has ended. Run house login again.') : error;
+    throw refusedAs(error, 'kit_login_ended') ? new Error('This login has expired. Run house login again.') : error;
   });
   await stored(house, named, exchanged);
   return { house, environment: exchanged.environment };

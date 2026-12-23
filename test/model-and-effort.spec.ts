@@ -121,7 +121,7 @@ it.each(KINDS)("runs the new session $kind opens after it refused a resume with 
   await hosted.restart();
   await writeFile(join(hosted.home, 'refuse-resume'), '');
   hosted.call({ kind: 'message', text: '@say lost', first: false, harness_session_id: session, ...case_.chosen });
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI could not resume this chat", resume_refused: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
   await rm(join(hosted.home, 'refuse-resume'));
 
   hosted.call({ kind: 'open', harness_session_id: session, ...case_.chosen });
@@ -310,6 +310,6 @@ it("refuses an `open` whose model the harness refuses, and logs the harness's wo
 
   hosted.call({ kind: 'open', model: 'gpt-refused' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: "the Agent's AI refused the model, effort or mode it was to start in" });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI refused its model, effort or mode' });
   expect(hosted.kit.stderr()).toContain('Model switch blocked by a PreModelSwitch hook: gpt-refused is not allowed');
 });

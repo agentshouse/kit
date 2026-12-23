@@ -94,14 +94,14 @@ function agentSessionRoute(route: DesiredAgentRoute, launching: Launching): Laun
   };
 }
 
-function signedInAs(route: LaunchRoute, signIn: SignIn): boolean {
-  return signIn.signed_in && signIn.api_key === route.api_key && signIn.provider === route.provider;
-}
+const SIGNED_OUT = 'the Agent’s AI is signed out; sign it in on its server';
 
-function notSignedIn(route: LaunchRoute): string {
+function signInRefusal(route: LaunchRoute, signIn: SignIn): string | null {
+  if (!signIn.signed_in) return SIGNED_OUT;
+  if (signIn.api_key === route.api_key && signIn.provider === route.provider) return null;
   const credential = route.api_key === true ? 'an API key' : 'its subscription';
   const endpoint = route.provider === undefined ? '' : ` for ${route.provider}`;
-  return `the Agent's AI is not signed in with ${credential}${endpoint}; sign it in that way on the Agent's machine`;
+  return `the Agent’s AI is not signed in with ${credential}${endpoint}; sign it in that way on its server`;
 }
 
 type Failure = 'signed_out' | 'limit' | 'refused' | 'exited' | 'killed' | 'error';
@@ -126,28 +126,26 @@ const CONTINUE = 'The AI answered with an error. Continue where you stopped.';
 
 const TRIES = 3;
 
-const NO_CONNECTION = "the Agent's computer could not open this chat; try again";
+const NO_CONNECTION = 'the Agent’s server could not open this chat; try again';
 
-const GONE = 'House no longer holds this chat; start a new one';
+const GONE = 'this chat is gone; start a new one';
 
-const RETIRED = "this chat's Agent is retired, so it cannot start";
+const RETIRED = 'the Agent was deleted';
 
 const ENDED: Readonly<Record<string, string>> = {
   session_not_found: GONE,
   session_historical: RETIRED,
 };
 
-const NO_START = "the Agent's AI did not start";
+const NO_START = 'the Agent’s AI did not start';
 
-const NO_FOLDER = "the Agent's computer could not prepare this chat's Room; try again";
+const NO_FOLDER = 'the Agent’s server could not copy this chat’s Room; try again';
 
-const NO_SESSION = "the Agent's AI did not open a session";
+const NO_RESUME = 'the Agent’s AI could not continue this chat';
 
-const NO_RESUME = "the Agent's AI could not resume this chat";
+const NO_SETTINGS = 'the Agent’s AI refused its model, effort or mode';
 
-const NO_SETTINGS = "the Agent's AI refused the model, effort or mode it was to start in";
-
-const UNSTEERED = "the Agent's AI did not take the message into its running turn";
+const UNSTEERED = 'the Agent’s AI did not take the message while it worked';
 
 const TAKEN_OUT = 'the message was taken out before it started';
 
@@ -186,8 +184,8 @@ function unplaced(error: unknown): string {
   return error instanceof PlaceRefused ? error.message : NO_FOLDER;
 }
 
-function unopened(route: LaunchRoute, reason: string): (error: unknown) => string {
-  return (error) => (signedOut(error) ? notSignedIn(route) : reason);
+function unopened(error: unknown): string {
+  return signedOut(error) ? SIGNED_OUT : NO_START;
 }
 
 type Starting = NonNullable<KitOneWayCallOf<'starting'>['step']>;
@@ -1003,7 +1001,7 @@ export class AgentSessions {
       });
     const harness = await unlessAborted(this.kit.agents.harness(route.harness), agentSession.killed.signal);
     const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
-    if (!signedIn.signed_in) throw new NotStarted(notSignedIn(route));
+    if (!signedIn.signed_in) throw new NotStarted(SIGNED_OUT);
     const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, agentSession.id));
     let place: Place;
     try {
@@ -1049,17 +1047,18 @@ export class AgentSessions {
         ),
       );
       void adapter.exited.then(() => bridge.close());
-      if (!signedInAs(route, signInInitialized(route.harness, signedIn, adapter))) throw new NotStarted(notSignedIn(route));
+      const refused = signInRefusal(route, signInInitialized(route.harness, signedIn, adapter));
+      if (refused !== null) throw new NotStarted(refused);
       const agent = adapter.connection.agent;
       const cwd = place.directory;
       const _meta = HARNESSES[route.harness]!.sessionMeta(bridge.env.HOUSE_BRIDGE!, place.name, place.code, processStart);
       const resumed = sessionId === null ? null : await this.resume(agentSession, route, adapter, { sessionId, cwd, mcpServers: [], _meta }, empty);
       const opened =
-        resumed ?? (await step(unopened(route, NO_SESSION), agent.request('session/new', { cwd, mcpServers: [], _meta })));
+        resumed ?? (await step(unopened, agent.request('session/new', { cwd, mcpServers: [], _meta })));
       reader.session = opened.sessionId;
       const renames = HARNESSES[route.harness]!.renames;
       if (renames !== null && place.name !== null) {
-        await step(unopened(route, NO_SESSION), agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
+        await step(unopened, agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== agentSession.session) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route };
@@ -1094,7 +1093,7 @@ export class AgentSessions {
       return { ...(await adapter.connection.agent.request('session/resume', request)), sessionId: request.sessionId };
     } catch (error) {
       if (!empty || agentSession.kills > 0 || !HARNESSES[route.harness]!.unknownSession(error)) {
-        throw signedOut(error) ? new NotStarted(notSignedIn(route), { cause: error }) : new ResumeRefused(NO_RESUME, { cause: error });
+        throw signedOut(error) ? new NotStarted(SIGNED_OUT, { cause: error }) : new ResumeRefused(NO_RESUME, { cause: error });
       }
       logged(new Error(`Session ${agentSession.id} opens a new harness session: ${NO_RESUME}: ${causeOf(error)}`));
       return null;

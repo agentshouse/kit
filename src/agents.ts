@@ -196,7 +196,7 @@ function reported(kind: string, reading: Reading): ReportedAgentKind {
   };
 }
 
-const NOT_READY = "the Agent's AI is not ready on this computer";
+const NOT_READY = 'the Agent’s AI is not ready on its server';
 
 async function sshHostKey(): Promise<string | null> {
   // Listing a local host key takes a moment, so ten seconds only bounds a stuck ssh-keygen.
