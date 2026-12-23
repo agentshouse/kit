@@ -473,11 +473,12 @@ it("stops acting as the User when House had already disconnected the computer", 
 });
 
 it.each([
-  ['its Kit restarts and none is back within the bound', true, ['--import', FAST_DEADLINES]],
-  ['no Kit restarts, as after its Session process ended', false, []],
-])("never sends a call unlabelled when the Session's bridge it names is gone while %s", async (_, restarting, node) => {
+  ['its Kit restarts and none is back within the bound', true, true, ['--import', FAST_DEADLINES]],
+  ['no Kit restarts, as after its Session process ended', true, false, []],
+  ['its Kit restarts signed out, as after a logout', false, true, []],
+])("never sends a call unlabelled when the Session's bridge it names is gone while %s", async (_, enrolled, restarting, node) => {
   const house = await startHouse();
-  const home = await connected(house);
+  const home = await connected(house, enrolled);
   if (restarting) await writeFile(join(home, 'planned-restart'), '');
 
   const ran = await runHouse(home, ['search', '{"query":"invoice"}'], join(home, 'bridges', 'gone.sock'), node, RETURNS);
@@ -507,6 +508,7 @@ it("prints nothing while its Session's bridge is gone as its Kit restarts, befor
     return bridge;
   };
   let settled = false;
+  await writeFile(join(home, 'credential.json'), '{}');
   await writeFile(join(home, 'planned-restart'), '');
 
   const running = runHouse(home, ['download', JSON.stringify({ path: 'rooms/room/invoice.bin', file: join(home, 'invoice.bin') })], socket, [], RETURNS).finally(() => {
