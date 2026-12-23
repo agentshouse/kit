@@ -1,13 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
+import { placeAdapter } from './adapters.ts';
 import type { Hosted } from './environment.ts';
 import { temporaryHome } from './kit.ts';
 
 const LINUX = fileURLToPath(new URL('../bin/connect-linux.sh', import.meta.url));
+const KIT = fileURLToPath(new URL('..', import.meta.url));
 
 export const ADAPTED = Object.keys(HARNESSES).filter((kind) => HARNESSES[kind]!.adapter !== null);
 
@@ -62,6 +64,27 @@ export async function releasedOnNode(version: string, nodeBuild: string): Promis
     });
   }
   return { version, kit: packed(tree, 'lib', 'bin'), node: await node, adapters };
+}
+
+export async function runnable(version: string): Promise<Released> {
+  const work = await temporaryHome();
+  const node = join(work, 'node-v24.22.1-linux-x64');
+  await mkdir(join(node, 'bin'), { recursive: true });
+  await writeFile(join(node, 'bin', 'node'), `#!/bin/sh\nexec ${process.execPath} "$@"\n`, { mode: 0o755 });
+  const source = join(work, 'kit', 'lib', 'kit');
+  await mkdir(source, { recursive: true });
+  await mkdir(join(work, 'kit', 'bin'));
+  await cp(join(KIT, 'src'), join(source, 'src'), { recursive: true });
+  await symlink(join(KIT, 'node_modules'), join(source, 'node_modules'));
+  const manifest = JSON.parse(await readFile(join(KIT, 'package.json'), 'utf8')) as { peerDependencies: Record<string, string> };
+  await writeFile(join(source, 'package.json'), JSON.stringify({ ...manifest, version }));
+  await writeFile(join(work, 'kit', 'bin', 'house'), '#!/bin/sh\nexec node "${0%/bin/house}/lib/kit/src/house-main.ts" "$@"\n', { mode: 0o755 });
+  const adapters: Record<string, Buffer> = {};
+  for (const kind of ADAPTED) {
+    placeAdapter(join(work, kind), kind, manifest.peerDependencies[HARNESSES[kind]!.adapter!.package]!);
+    adapters[kind] = packed(join(work, kind), 'node_modules');
+  }
+  return { version, kit: packed(join(work, 'kit'), 'lib', 'bin'), node: packed(work, 'node-v24.22.1-linux-x64'), adapters };
 }
 
 export async function placing(release: Released, kitSha256 = sha256(release.kit), adapterSha256 = (kind: string) => sha256(release.adapters[kind]!)): Promise<string> {

@@ -9,7 +9,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
-import { emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, shelled, textPart, userBin, type Hosted } from './environment.ts';
+import { emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, releasePrefix, shelled, textPart, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
@@ -36,11 +36,16 @@ it("opens a Session's harness session in its own folder with the route settings 
   expect(hosted.connection.oneWayCalls).toContainEqual({ type: 'process', session_id: 'agent-session-1', running: true });
 });
 
-it("opens the session in the mode its call names, and Codex runs each `house` on the Session's PATH outside its sandbox whenever its shell starts it", async () => {
+it("opens the session in the mode its call names, and Codex runs the installed `house` and each other one on the Session's PATH outside its sandbox whenever its shell starts it, and none of a release's own folder", async () => {
   const hosted = await hostKit([{}], {
     prepare: async (home) => {
+      const released = join(releasePrefix(home), 'releases', '0.2.1', 'bin');
+      await mkdir(released, { recursive: true });
+      await writeFile(join(released, 'house'), '#!/bin/sh\n', { mode: 0o755 });
+      await mkdir(join(accountOf(home), '.codex', 'rules'), { recursive: true });
+      await writeFile(join(accountOf(home), '.codex', 'rules', 'house.rules'), `prefix_rule(pattern = ["house"], decision = "allow")\nhost_executable(name = "house", paths = ["${join(released, 'house')}"])\n`);
       await writeFile(join(userBin(home), 'house'), '#!/bin/sh\n', { mode: 0o755 });
-      await writeFile(join(accountOf(home), '.profile'), `PATH="${userBin(home)}:/usr/bin:/bin"\n`);
+      await writeFile(join(accountOf(home), '.profile'), `PATH="${released}:${userBin(home)}:/usr/bin:/bin"\n`);
     },
   });
 
@@ -57,7 +62,7 @@ it("opens the session in the mode its call names, and Codex runs each `house` on
     CODEX_CONFIG: '{"features":{"shell_zsh_fork":true}}',
   });
   expect(await readFile(join(accountOf(hosted.home), '.codex', 'rules', 'house.rules'), 'utf8')).toBe(
-    `prefix_rule(pattern = ["house"], decision = "allow")\nhost_executable(name = "house", paths = ["${join(userBin(hosted.home), 'house')}"])\n`,
+    `prefix_rule(pattern = ["house"], decision = "allow")\nhost_executable(name = "house", paths = ["${join(hosted.home, 'bin', 'house')}","${join(userBin(hosted.home), 'house')}"])\n`,
   );
 });
 

@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { access, readdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { HARNESSES, KIT_RELEASE, adapterArchive } from '../src/harnesses.ts';
 import { settle, until } from './double.ts';
-import { hostKit, lastCall, releasePrefix, type Hosted } from './environment.ts';
-import { alive, entriesUnder } from './kit.ts';
+import { bridgeOf, hostKit, lastCall, releasePrefix, type Hosted } from './environment.ts';
+import { alive, entriesUnder, runKit, stop } from './kit.ts';
 import { ADAPTED, callUpdate, placing, released, serveRelease, sha256 } from './release.ts';
 
 const PLACED = '0.2.1-c000000000002';
@@ -14,6 +14,7 @@ const LATER = '0.2.1-c000000000003';
 const OLDER = '0.2.0-c000000000001';
 
 const FAST_PLACEMENTS = fileURLToPath(new URL('./fast-placements.ts', import.meta.url));
+const TURNED_LINK = fileURLToPath(new URL('./turned-link.ts', import.meta.url));
 
 const COMMANDS = { macos: 'macos command', linux: 'linux command', container: 'container command', server: 'server command', windows: 'windows command' };
 
@@ -35,6 +36,16 @@ async function placedReleases(hosted: Hosted): Promise<string[]> {
 
 async function current(hosted: Hosted): Promise<string> {
   return (await readFile(join(prefix(hosted), 'current'), 'utf8')).trim();
+}
+
+async function waiting(hosted: Hosted): Promise<string | null> {
+  return readFile(join(prefix(hosted), 'placed'), 'utf8').then((text) => text.trim(), () => null);
+}
+
+async function closedAtTheTurn(hosted: Hosted, bridge: string): Promise<boolean> {
+  const sockets = JSON.parse(await readFile(join(prefix(hosted), 'turned.json'), 'utf8')) as string[];
+  expect(sockets).toContain('owner.sock');
+  return !sockets.includes(basename(bridge));
 }
 
 function adapterOf(hosted: Hosted, release: string, kind: string): string {
@@ -82,8 +93,8 @@ it('tells House that the process of the Session it runs is not running when it e
   ]);
 });
 
-it('keeps running a turn open when it placed the release, refuses to place another meanwhile, and ends once that turn ended', async () => {
-  const hosted = await hostKit();
+it('keeps running a turn open when it placed the release, its link on the release it runs, refuses to place another meanwhile, and once that turn ended closes its bridges, turns the link and ends', async () => {
+  const hosted = await hostKit([{}], { node: ['--import', TURNED_LINK] });
   await serveRelease(hosted, await released(PLACED));
   await opened(hosted);
   hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
@@ -95,11 +106,15 @@ it('keeps running a turn open when it placed the release, refuses to place anoth
   expect(await hosted.result('update-later')).toEqual({ refused: `Kit ${PLACED} is placed and starts first, once no turn is open` });
   await settle();
   expect(alive(hosted.kit.pid)).toBe(true);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, PLACED]);
+  const bridge = await bridgeOf(hosted);
+  await access(bridge);
   await writeFile(join(hosted.home, 'go'), '');
 
   expect(await hosted.kit.exited).toBe(1);
   expect(ended(hosted)).toHaveLength(1);
-  expect(await current(hosted)).toBe(PLACED);
+  expect(await closedAtTheTurn(hosted, bridge)).toBe(true);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([PLACED, null]);
 });
 
 it('keeps running while a turn waits on a question, though it reports idle, and ends once that turn ended', async () => {
@@ -152,7 +167,7 @@ it.each([
   expect(await current(hosted)).toBe(PLACED);
 });
 
-it("places the release House names on a Sandbox, answers, reports it idle again and keeps running, so the Sandbox's next start starts it", async () => {
+it("places the release House names on a Sandbox, answers, reports it idle again and keeps running with its link on the release it runs, and the Kit the Sandbox's next start starts turns the link and ends, so its supervisor starts the placed release", async () => {
   const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
   await serveRelease(hosted, await released(PLACED));
   const idled = hosted.idles.length;
@@ -164,8 +179,34 @@ it("places the release House names on a Sandbox, answers, reports it idle again 
   await settle();
   expect(alive(hosted.kit.pid)).toBe(true);
   expect(hosted.kit.stderr()).toContain(`kit: Kit ${PLACED} is placed; it starts when the Sandbox starts again\n`);
-  expect(await current(hosted)).toBe(PLACED);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, PLACED]);
   expect(await placedReleases(hosted)).toEqual([KIT_RELEASE, PLACED].sort());
+  stop(hosted.kit.pid);
+  await hosted.kit.exited;
+  const connections = openings(hosted);
+
+  const next = runKit(['resident'], hosted.environment);
+
+  expect(await next.exited).toBe(1);
+  expect(next.stderr()).toContain(`kit: Kit ${PLACED} is placed; its supervisor starts it\n`);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([PLACED, null]);
+  expect(openings(hosted)).toBe(connections);
+});
+
+it('turns the link to the release it placed after closing its bridges when its supervisor stops it', async () => {
+  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' }, node: ['--import', TURNED_LINK] });
+  await serveRelease(hosted, await released(PLACED));
+  await opened(hosted);
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  const bridge = await bridgeOf(hosted);
+  await access(bridge);
+
+  process.kill(hosted.kit.pid, 'SIGTERM');
+
+  await hosted.kit.exited;
+  expect(await closedAtTheTurn(hosted, bridge)).toBe(true);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([PLACED, null]);
 });
 
 it('answers an update naming the release it runs at once and keeps running, placing nothing', async () => {
@@ -181,12 +222,13 @@ it('answers an update naming the release it runs at once and keeps running, plac
   expect(await current(hosted)).toBe(KIT_RELEASE);
 });
 
-it('places the release House names when it refuses its Kit connection for its wire at once, though a turn is open, opening no Kit connection again, and ends with a failure so its supervisor starts it, recording the restart planned', async () => {
-  const hosted = await hostKit();
+it('places the release House names when it refuses its Kit connection for its wire at once, though a turn is open, opening no Kit connection again, and closes its bridges, turns the link and ends with a failure so its supervisor starts it, recording the restart planned', async () => {
+  const hosted = await hostKit([{}], { node: ['--import', TURNED_LINK] });
   await serveRelease(hosted, await released(PLACED));
   await opened(hosted);
   hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  const bridge = await bridgeOf(hosted);
   hosted.house.route('UPGRADE', '/kit/stream', () => unserved(PLACED));
 
   hosted.connection.close(1012, 'deploy');
@@ -194,6 +236,7 @@ it('places the release House names when it refuses its Kit connection for its wi
   expect(await hosted.kit.exited).toBe(1);
   expect(hosted.kit.stderr()).toContain(`kit: Kit ${PLACED} is placed; its supervisor starts it\n`);
   await access(join(hosted.home, 'planned-restart'));
+  expect(await closedAtTheTurn(hosted, bridge)).toBe(true);
   expect(await current(hosted)).toBe(PLACED);
   expect(await placedReleases(hosted)).toEqual([KIT_RELEASE, PLACED].sort());
   expect(ended(hosted)).toEqual([]);

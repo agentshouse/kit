@@ -132,7 +132,7 @@ place_launcher() {
 }
 
 place_release() {
-  local prefix=$1 bin=$2 current='' mask placed adapter entry
+  local prefix=$1 bin=$2 turned=${3:-} current='' record=$1/current mask placed adapter entry
   [[ ! -f "$prefix/current" ]] || current=$(cat "$prefix/current")
   mask=$(umask)
   umask 022
@@ -165,8 +165,13 @@ place_release() {
     mv "$prefix/placing/release" "$prefix/releases/$VERSION" && rm -rf "$prefix/placing" || refuse "Kit could not be placed in $prefix"
   fi
   place_launcher "$prefix" "$bin/house" ''
+  if [[ -n "$turned" && -n "$current" && "$current" != "$VERSION" ]]; then
+    record=$prefix/placed
+  else
+    rm -f "$prefix/placed" || refuse "Kit could not be placed in $prefix"
+  fi
   if [[ "$current" != "$VERSION" ]]; then
-    printf '%s\n' "$VERSION" > "$prefix/current.new" && mv -f "$prefix/current.new" "$prefix/current" || refuse "Kit could not be placed in $prefix"
+    printf '%s\n' "$VERSION" > "$record.new" && mv -f "$record.new" "$record" || refuse "Kit could not be placed in $prefix"
   fi
   [[ ! -e "$bin/kit" ]] || place_launcher "$prefix" "$bin/kit" ' HOUSE_KIT_COMMAND=kit'
   for placed in "$prefix/releases"/*; do
@@ -333,11 +338,11 @@ done
 read_host
 if ((PLACING)); then
   if [[ "$PLACE" == "$KIT_HOME/kit" ]]; then
-    place_release "$PLACE" "$KIT_HOME/bin"
+    place_release "$PLACE" "$KIT_HOME/bin" "${HOUSE_KIT_TURNS_LINK:-}"
     place_links
     drop_path_lines
   else
-    place_release "$PLACE" "$PLACE/bin"
+    place_release "$PLACE" "$PLACE/bin" "${HOUSE_KIT_TURNS_LINK:-}"
   fi
   exit 0
 fi
@@ -346,7 +351,8 @@ offer_windows
 notice_host
 ((MACOS)) || establish_native_packages
 prepare_home
-place_release "$KIT_HOME/kit" "$KIT_HOME/bin"
+place_release "$KIT_HOME/kit" "$KIT_HOME/bin" turned
 place_links
 drop_path_lines
-exec "$KIT_HOME/bin/house" connect --house "$HOUSE" ${CODE[@]+"${CODE[@]}"}
+export NODE_USE_SYSTEM_CA=1 HOUSE_KIT_PREFIX="$KIT_HOME/kit"
+PATH="$HOUSE_KIT_PREFIX/releases/$VERSION/bin:$PATH" exec "$HOUSE_KIT_PREFIX/releases/$VERSION/bin/house" connect --house "$HOUSE" ${CODE[@]+"${CODE[@]}"}

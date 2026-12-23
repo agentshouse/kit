@@ -6,7 +6,7 @@ import { userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { DesiredAgentRoute } from '@agentshouse/kit-wire';
 import { CLAUDE_KEY, CODEX_KEY, GROK_KEY, codexHome, type KeySettings } from './keys.ts';
-import { releaseDirectory } from './placement.ts';
+import { inRelease, installedHouse, releaseDirectory } from './placement.ts';
 import { childEnvironment } from './relay.ts';
 
 export interface Launch {
@@ -89,7 +89,7 @@ export async function allowHouseInCodex(path: string): Promise<void> {
   const file = join(rules, 'house.rules');
   const houses: string[] = [];
   for (const house of [...(await listedHouses(file)), ...candidates]) {
-    if (!houses.includes(house) && (await executable(house))) houses.push(house);
+    if (!houses.includes(house) && !inRelease(house) && (await executable(house))) houses.push(house);
   }
   await mkdir(rules, { recursive: true });
   const temporary = `${file}.${randomUUID()}`;
@@ -340,7 +340,7 @@ export async function loginPath(): Promise<string> {
 
 export async function writeCodexRule(): Promise<void> {
   const shell = await loginPath().catch(() => '');
-  await allowHouseInCodex([dirname(process.execPath), process.env.PATH ?? '', shell].join(delimiter)).catch((error: Error) => {
+  await allowHouseInCodex([dirname(installedHouse()), process.env.PATH ?? '', shell].join(delimiter)).catch((error: Error) => {
     throw new Error(`Codex's rule for house could not be written: ${error.message}`);
   });
 }

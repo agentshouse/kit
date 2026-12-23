@@ -3,6 +3,7 @@ import { apply, create, definitionAt, HOUSE_ROOM_TYPES, HOUSE_TYPED_PATHS, seria
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
 import { text as textOf } from 'node:stream/consumers';
+import { KIT_BACK_MS } from './bridge-wait.ts';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
@@ -37,9 +38,6 @@ const WORDS: Readonly<Record<KitRunState, string>> = {
   deleted: 'deleted',
   unreadable: 'no longer readable',
 };
-
-// A quarter second finds the Kit's owner socket soon after the Kit starts again, and costs only a local connect.
-const KIT_BACK_MS = 250;
 
 export interface Heard {
   document: string;

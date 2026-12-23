@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import type { Socket } from 'node:net';
 import { basename, dirname, extname, join, relative, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -46,7 +47,7 @@ export interface FileInfo extends Address {
 }
 
 export interface Way {
-  socketPath?: string;
+  bridge?(): Promise<Socket>;
   unreached(error: NodeJS.ErrnoException): Error;
   refused(status: number): Error;
 }
@@ -211,13 +212,17 @@ export function storeRefusal(act: 'upload' | 'download', status: number): Error 
   return new Error(`the ${act} answered ${status}; ${act} the file again`);
 }
 
-export function opened(url: string, method: string, headers: Record<string, string>, way: Way, body?: Readable): Promise<IncomingMessage> {
+export async function opened(url: string, method: string, headers: Record<string, string>, way: Way, body?: Readable): Promise<IncomingMessage> {
+  const socket = await way.bridge?.().catch((error: NodeJS.ErrnoException) => {
+    body?.destroy();
+    throw way.unreached(error);
+  });
   return new Promise((answered, failed) => {
-    const target = way.socketPath === undefined ? relayed(url) : null;
+    const target = socket === undefined ? relayed(url) : null;
     if (target !== null) proxyUnlessRelayed();
     const sent =
       target === null
-        ? request({ socketPath: way.socketPath, path: url, method, headers }, answered)
+        ? request({ createConnection: () => socket!, path: url, method, headers }, answered)
         : (target.protocol === 'https:' ? httpsRequest : request)(target, { method, headers }, answered);
     sent.on('error', (error: NodeJS.ErrnoException) => failed(way.unreached(error)));
     if (body === undefined) sent.end();

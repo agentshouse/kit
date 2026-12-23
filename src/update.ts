@@ -4,18 +4,17 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { downloadServed, servedRelease } from './building.ts';
 import type { Calls } from './calls.ts';
+import { closeBridges } from './bridge.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { restartPlaced, updateLine } from './end.ts';
 import { kitHome, readEnrolment } from './home.ts';
-import { placedPrefix } from './placement.ts';
+import { killDescendants } from './kill.ts';
+import { PLACEMENT_MS, placedPrefix, turnLink } from './placement.ts';
 import { childEnvironment } from './relay.ts';
 
 export type UpdateCall = KitCallOf<'update'>;
 
 const INSTALLER_BYTES = 1_000_000;
-
-// A release's Node.js, Kit package and adapters are about a hundred megabytes, so an hour carries them at thirty kilobytes a second, and a placement still running then has hung.
-const PLACEMENT_MS = 60 * 60_000;
 
 // A refused Kit is offline until its placement succeeds, so it tries again within five minutes of its Building or this computer recovering, while a placement that fails only after its hundred-megabyte download runs at most twelve times an hour.
 export const PLACEMENT_RETRY_MS = 5 * 60_000;
@@ -29,11 +28,17 @@ function causeOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function placing(installer: string, house: string, prefix: string, signal: AbortSignal): Promise<string | null> {
+export function handOver(): void {
+  killDescendants();
+  closeBridges();
+  turnLink();
+}
+
+function placing(installer: string, house: string, prefix: string, turnsLink: boolean, signal: AbortSignal): Promise<string | null> {
   return new Promise((resolve) => {
     const child = spawn('bash', [installer, '--house', house, '--place', prefix], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: childEnvironment(),
+      env: { ...childEnvironment(), ...(turnsLink ? { HOUSE_KIT_TURNS_LINK: '1' } : {}) },
       detached: true,
     });
     const stop = () => {
@@ -69,7 +74,7 @@ interface Placed {
   failure: string | null;
 }
 
-async function placed(prefix: () => string, admit: (version: string) => void): Promise<Placed> {
+async function placed(prefix: () => string, turnsLink: boolean, admit: (version: string) => void): Promise<Placed> {
   const signal = AbortSignal.timeout(PLACEMENT_MS);
   let version = '';
   try {
@@ -80,14 +85,14 @@ async function placed(prefix: () => string, admit: (version: string) => void): P
     await mkdir(join(kitHome(), 'update'), { recursive: true, mode: 0o700 });
     const installer = join(kitHome(), 'update', served.installer);
     await downloadServed(served.installer, served.sha256, installer, signal, INSTALLER_BYTES);
-    return { version, failure: await placing(installer, (await readEnrolment())!.house, placedIn, signal) };
+    return { version, failure: await placing(installer, (await readEnrolment())!.house, placedIn, turnsLink, signal) };
   } catch (error) {
     return { version, failure: signal.aborted ? `the placement did not end within ${PLACEMENT_MS / 1000} seconds` : causeOf(error) };
   }
 }
 
 export async function placeServedRelease(prefix: string): Promise<string | null> {
-  const { version, failure } = await placed(() => prefix, () => undefined);
+  const { version, failure } = await placed(() => prefix, false, () => undefined);
   return failure === null ? null : `${version === '' ? "The Building's Kit release" : `Kit ${version}`} could not be placed: ${failure}`;
 }
 
@@ -107,7 +112,10 @@ export class KitUpdate {
   async takeRefused(release: string): Promise<never> {
     for (;;) {
       const failure = await this.queued(async () => (this.placed === null ? this.place(release, 'served') : null));
-      if (failure === null) restartPlaced(this.placed!);
+      if (failure === null) {
+        handOver();
+        restartPlaced(this.placed!);
+      }
       process.stderr.write(`kit: ${updateLine(`Kit ${KIT_RELEASE} stays offline and tries again in ${PLACEMENT_RETRY_MS / 60_000} minutes`)}\n`);
       await new Promise((resolve) => setTimeout(resolve, PLACEMENT_RETRY_MS));
     }
@@ -134,7 +142,7 @@ export class KitUpdate {
   }
 
   private async place(release: string, which: 'named' | 'served'): Promise<string | null> {
-    const { version, failure } = await placed(placedPrefix, (served) => {
+    const { version, failure } = await placed(placedPrefix, true, (served) => {
       if (which === 'named' && served !== release) throw new Error(`the Building serves Kit ${served}, not Kit ${release}`);
       if (served === KIT_RELEASE) throw new Error(`the Building serves Kit ${KIT_RELEASE}, which this Kit runs`);
     });

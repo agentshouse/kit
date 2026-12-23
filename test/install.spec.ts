@@ -167,7 +167,7 @@ it('changes nothing it placed when it runs again with the same release, and hand
   expect(host.calls('house')).toEqual(['connect --house https://agents.house']);
 });
 
-it('places a newer release beside the one that runs on a rerun, downloading only the Kit and its adapters', async () => {
+it('places a newer release beside the one that runs on a rerun, downloading only the Kit and its adapters, leaves the link on the one that runs and hands over to the newer house connect, which turns it', async () => {
   const host = await fakeHost(LINUX);
   expect(host.run(['--house', 'https://agents.house'])).toMatchObject({ status: 0 });
   await host.publish(NEWER);
@@ -176,8 +176,10 @@ it('places a newer release beside the one that runs on a rerun, downloading only
   expect(host.run(['--house', 'https://agents.house'])).toMatchObject({ status: 0, stderr: '' });
 
   expect(host.calls('curl')).toEqual(downloads('linux-x64', NEWER).slice(1));
-  expect(await readFile(join(host.kitHome, 'kit', 'current'), 'utf8')).toBe(`${NEWER}\n`);
+  expect(await readFile(join(host.kitHome, 'kit', 'current'), 'utf8')).toBe(`${PUBLISHED_VERSION}\n`);
+  expect(await readFile(join(host.kitHome, 'kit', 'placed'), 'utf8')).toBe(`${NEWER}\n`);
   await lstat(join(host.kitHome, 'kit', 'releases', PUBLISHED_VERSION));
+  expect(host.calls('prefix')).toEqual([join(host.kitHome, 'kit')]);
   expect(host.calls('release')).toEqual([join(host.kitHome, 'kit', 'releases', NEWER)]);
 });
 

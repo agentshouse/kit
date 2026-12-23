@@ -41,6 +41,13 @@ function started(prefix: string, command = 'house') {
   return spawnSync(join(prefix, 'bin', command), ['status'], { encoding: 'utf8', env: { PATH: process.env.PATH! } }).stdout;
 }
 
+const TURNS_LINK = { HOUSE_KIT_TURNS_LINK: '1' };
+
+async function recorded(prefix: string): Promise<Record<'current' | 'placed', string | null>> {
+  const read = (name: string) => readFile(join(prefix, name), 'utf8').then((text) => text.trim(), () => null);
+  return { current: await read('current'), placed: await read('placed') };
+}
+
 async function snapshot(directory: string): Promise<string[]> {
   const entries: string[] = [];
   for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
@@ -91,6 +98,38 @@ it('places a newer release beside the one that runs without writing into its dir
   expect(await place(await placing(three!), house.origin, prefix)).toMatchObject({ status: 0, stderr: '' });
   expect((await readdir(join(prefix, 'releases'))).sort()).toEqual([two!.version, three!.version]);
   expect(started(prefix)).toBe(`${prefix}/releases/${three!.version}/bin/node|// house ${three!.version}|status|1|${prefix}\n`);
+});
+
+it('leaves the launcher starting the release that runs and records the one it placed where the Kit that places it turns the link itself, and turns the link at once for a Kit that does not', async () => {
+  const [one, two] = await Promise.all(['0.2.1-c000000000001', '0.2.1-c000000000002'].map(released));
+  const house = await building(served(one!, two!));
+  const prefix = join(await temporaryHome(), 'house-kit');
+  expect(await place(await placing(one!), house.origin, prefix, TURNS_LINK)).toMatchObject({ status: 0 });
+  expect(await recorded(prefix)).toEqual({ current: one!.version, placed: null });
+
+  expect(await place(await placing(two!), house.origin, prefix, TURNS_LINK)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await recorded(prefix)).toEqual({ current: one!.version, placed: two!.version });
+  expect(started(prefix)).toBe(`${prefix}/releases/${one!.version}/bin/node|// house ${one!.version}|status|1|${prefix}\n`);
+  expect((await readdir(join(prefix, 'releases'))).sort()).toEqual([one!.version, two!.version]);
+
+  expect(await place(await placing(two!), house.origin, prefix)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await recorded(prefix)).toEqual({ current: two!.version, placed: null });
+  expect(started(prefix)).toBe(`${prefix}/releases/${two!.version}/bin/node|// house ${two!.version}|status|1|${prefix}\n`);
+});
+
+it('forgets a release that waits for the Kit to turn the link once the release that runs is placed again, removing it', async () => {
+  const [one, two] = await Promise.all(['0.2.1-c000000000001', '0.2.1-c000000000002'].map(released));
+  const house = await building(served(one!, two!));
+  const prefix = join(await temporaryHome(), 'house-kit');
+  expect(await place(await placing(one!), house.origin, prefix)).toMatchObject({ status: 0 });
+  expect(await place(await placing(two!), house.origin, prefix, TURNS_LINK)).toMatchObject({ status: 0 });
+
+  expect(await place(await placing(one!), house.origin, prefix, TURNS_LINK)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await recorded(prefix)).toEqual({ current: one!.version, placed: null });
+  expect(await readdir(join(prefix, 'releases'))).toEqual([one!.version]);
 });
 
 it("starts house from an earlier release's kit launcher, saying it was started as kit, once a release with no kit command is placed beside it", async () => {

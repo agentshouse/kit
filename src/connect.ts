@@ -8,7 +8,8 @@ import { KIT_RELEASE } from './harnesses.ts';
 import { otherAccountKit, takeOverEarlier } from './earlier.ts';
 import { kitHome, readDisconnected, readEnrolment, storedConfiguration, writeBuilding, writeConfiguration } from './home.ts';
 import { DEFAULT_HOUSE, placeConnection, redeem } from './login.ts';
-import { runningRelease } from './owner.ts';
+import { kitTurnsLink, runningRelease } from './owner.ts';
+import { turnLink } from './placement.ts';
 import { HOUSE_NOT_KITS, houseRoot } from './settings.ts';
 import { defineSupervisor, serviceManaged, supervise, unsupervisedLine } from './supervisor.ts';
 
@@ -78,6 +79,7 @@ export async function connect(argv: string[]): Promise<void> {
     process.stdout.write(USAGE);
     return;
   }
+  if (!(await kitTurnsLink())) turnLink();
   await takeOverEarlier();
   settleHeld();
   const held = await storedConfiguration();

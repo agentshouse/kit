@@ -1,7 +1,10 @@
+import { once } from 'node:events';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { listSkills } from '@agentshouse/skills';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { ownerSocket } from '../src/home.ts';
 import { catalogue, serveCatalogue } from './catalogue.ts';
 import { startHouse, until, type House } from './double.ts';
 import { hostKit } from './environment.ts';
@@ -31,6 +34,16 @@ function accepts(house: House, credential: string): void {
       ? { body: { agents: [], routes: [] } }
       : { status: 401, body: { error: { code: 'authentication_required', retryable: false } } },
   );
+}
+
+async function answeringOwner(home: string, running: unknown): Promise<void> {
+  vi.stubEnv('HOME', accountOf(home));
+  const owner = ownerSocket();
+  vi.unstubAllEnvs();
+  const kit = createServer((_request, response) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(running)));
+  kit.listen(owner);
+  await once(kit, 'listening');
+  onTestFinished(() => new Promise<void>((closed) => kit.close(() => closed())));
 }
 
 async function connect(home: string, tools: Supervision, argv: string[], node: string[] = ROOTED, environment: Record<string, string> = {}) {
@@ -135,6 +148,45 @@ it.each([
   await until(async () => names.length === 0 || (JSON.parse(await readFile(join(home, 'skill-set.json'), 'utf8').catch(() => '{}')) as { origin?: string }).origin === updated.house.origin);
   expect(await readFile(join(home, 'kit.json'), 'utf8')).toBe(held);
   expect(await installed(home)).toEqual(names);
+});
+
+async function linked(home: string, current: string, placed: string): Promise<Record<string, string>> {
+  const prefix = join(home, 'kit');
+  await mkdir(join(prefix, 'releases', current), { recursive: true });
+  await writeFile(join(prefix, 'current'), `${current}\n`);
+  await writeFile(join(prefix, 'placed'), `${placed}\n`);
+  return { HOUSE_KIT_PREFIX: prefix };
+}
+
+function link(home: string): Promise<(string | null)[]> {
+  return Promise.all(['current', 'placed'].map((name) => readFile(join(home, 'kit', name), 'utf8').then((text) => text.trim(), () => null)));
+}
+
+it.each([
+  ['no Kit runs', null, ['0.2.1-b', null]],
+  ['an earlier Kit runs, which turns no link', { pid: 1, release: '0.2.1-a' }, ['0.2.1-b', null]],
+  ['a Kit runs that turns the link itself', { pid: 1, release: '0.2.1-a', turns_link: true }, ['0.2.1-a', '0.2.1-b']],
+])('leaves the installed link on the release that runs only where that Kit turns it itself: %s', async (_, running, left) => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  const environment = await linked(home, '0.2.1-a', '0.2.1-b');
+  await mkdir(join(home, 'kit', 'releases', '0.2.1-b'));
+  if (running !== null) await answeringOwner(home, running);
+
+  expect(await connect(home, tools, ['--house', house.origin], ROOTED, environment)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await link(home)).toEqual(left);
+});
+
+it('keeps the installed link where the release waiting for it is gone, and forgets that release', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const environment = await linked(home, '0.2.1-a', '0.2.1-gone');
+
+  expect(await connect(home, await supervision(), ['--house', house.origin], ROOTED, environment)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await link(home)).toEqual(['0.2.1-a', null]);
 });
 
 it('keeps the credential House accepts on a rerun, leaves its login code unused and changes nothing of a running Kit', async () => {
