@@ -472,17 +472,21 @@ it("stops acting as the User when House had already disconnected the computer", 
   expect((await runHouse(home, ['search', '{"query":"invoice"}'])).stderr).toMatch(/house login/);
 });
 
-it("never sends a call unlabelled when the Session's bridge it names is gone", async () => {
+it.each([
+  ['its Kit restarts and none is back within the bound', true, ['--import', FAST_DEADLINES]],
+  ['no Kit restarts, as after its Session process ended', false, []],
+])("never sends a call unlabelled when the Session's bridge it names is gone while %s", async (_, restarting, node) => {
   const house = await startHouse();
   const home = await connected(house);
+  if (restarting) await writeFile(join(home, 'planned-restart'), '');
 
-  const ran = await runHouse(home, ['search', '{"query":"invoice"}'], join(home, 'bridges', 'gone.sock'), ['--import', FAST_DEADLINES], RETURNS);
+  const ran = await runHouse(home, ['search', '{"query":"invoice"}'], join(home, 'bridges', 'gone.sock'), node, RETURNS);
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: 'house: this House connection is closed; nothing to do from here\n' });
   expect(house.requests).toEqual([]);
 });
 
-it("prints nothing while its Session's bridge is gone, before its first call and between two, and answers through the bridge that listens at the same path again", async () => {
+it("prints nothing while its Session's bridge is gone as its Kit restarts, before its first call and between two, and answers through the bridge that listens at the same path again", async () => {
   const home = await temporaryHome();
   const socket = join(home, 'returning.sock');
   const bytes = Buffer.from('the invoice');
@@ -503,6 +507,7 @@ it("prints nothing while its Session's bridge is gone, before its first call and
     return bridge;
   };
   let settled = false;
+  await writeFile(join(home, 'planned-restart'), '');
 
   const running = runHouse(home, ['download', JSON.stringify({ path: 'rooms/room/invoice.bin', file: join(home, 'invoice.bin') })], socket, [], RETURNS).finally(() => {
     settled = true;
@@ -536,7 +541,7 @@ it("refuses house download where the Session's bridge it names is gone, never se
   await once(listener, 'listening');
   onTestFinished(() => new Promise<void>((resolve) => listener.close(() => resolve())));
 
-  const ran = await runHouse(home, ['download'], join(home, 'bridges', 'gone.sock'), ['--import', FAST_DEADLINES], RETURNS);
+  const ran = await runHouse(home, ['download'], join(home, 'bridges', 'gone.sock'), [], RETURNS);
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: 'house: this House connection is closed; nothing to do from here\n' });
   expect(opened).toEqual([]);

@@ -9,6 +9,7 @@ import { KIT_RELEASE } from './harnesses.ts';
 import { restartPlaced, updateLine } from './end.ts';
 import { kitHome, readEnrolment } from './home.ts';
 import { killDescendants } from './kill.ts';
+import { recordPlannedRestart } from './planned-restart.ts';
 import { PLACEMENT_MS, placedPrefix, turnLink } from './placement.ts';
 import { childEnvironment } from './relay.ts';
 
@@ -29,6 +30,7 @@ function causeOf(error: unknown): string {
 }
 
 export function handOver(): void {
+  recordPlannedRestart();
   killDescendants();
   closeBridges();
   turnLink();

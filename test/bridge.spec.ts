@@ -6,7 +6,7 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { temporaryDirectory } from './kit.ts';
+import { alive, runKit, temporaryDirectory } from './kit.ts';
 import {
   appRemote,
   bridgeOf,
@@ -49,10 +49,11 @@ it("reaches House under the Kit credential naming each process's own Session, an
   expect(seen).not.toContain('ahk_held');
 });
 
-it("holds a Session's house call while its bridge is gone, and answers it as that Session's once the bridge listens at its path again", async () => {
+it("holds a Session's house call while its Kit restarts, and answers it as that Session's once a bridge listens at its path again", async () => {
   const hosted = await hostKit();
   await opened(hosted);
   const bridge = await bridgeOf(hosted);
+  await writeFile(join(hosted.home, 'planned-restart'), '');
   await rename(bridge, `${bridge}.away`);
 
   directed(hosted, '@house search {"query":"held"}');
@@ -62,6 +63,26 @@ it("holds a Session's house call while its bridge is gone, and answers it as tha
 
   expect((await runs(hosted, 1)).map(({ status, stdout, stderr }) => ({ status, stdout, stderr }))).toEqual([{ status: 0, stdout: 'search answered\n', stderr: '' }]);
   expect(hosted.mcp.map((received) => called(received).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1']);
+});
+
+it("holds a house call of a process that outlived its Session's Kit until the next Kit is connected, and then ends it, since no bridge comes back", async () => {
+  const hosted = await hostKit();
+  await opened(hosted);
+  await bridgeOf(hosted);
+  const { env } = (await hosted.adapterLog()).find((entry) => (entry.env as Record<string, string> | undefined)?.HOUSE_BRIDGE !== undefined)!;
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  await hosted.kit.exited;
+
+  const late = runKit(['search', '{"query":"late"}'], env as Record<string, string>);
+  await settle();
+  expect(alive(late.pid)).toBe(true);
+  expect(late.stdout() + late.stderr()).toBe('');
+  await hosted.restart();
+
+  expect(await late.exited).toBe(1);
+  expect(late.stdout()).toBe('');
+  expect(late.stderr()).toBe('house: this House connection is closed; nothing to do from here\n');
+  expect(hosted.mcp).toEqual([]);
 });
 
 it.each([60, 120])("opens a Session and answers its house calls under a Kit home %i characters deeper than a temporary directory", async (deeper) => {
