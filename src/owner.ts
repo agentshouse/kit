@@ -6,6 +6,7 @@ import { kitHome, ownerLock, ownerSocket } from './home.ts';
 interface Running {
   pid: number;
   release?: string;
+  turns_link?: boolean;
 }
 
 function claimed(lock: DatabaseSync): boolean {
@@ -45,6 +46,10 @@ export async function holdOwner(): Promise<DatabaseSync> {
   throw new Error(
     `${running === null ? 'another Kit process' : `Kit process ${running}`} already runs this Environment from Kit home ${kitHome()}; stop it first to run another Kit process here`,
   );
+}
+
+export async function kitTurnsLink(): Promise<boolean> {
+  return (await askOwner<Running>('/resident'))?.turns_link === true;
 }
 
 export async function runningRelease(): Promise<string | null> {

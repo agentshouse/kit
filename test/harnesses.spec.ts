@@ -116,7 +116,7 @@ it('opens and resumes Claude sessions under the adapter entrypoint instead of an
   });
 });
 
-it.each(KINDS)('gives a %s Session its login shell PATH with Kit shims and binaries first', async (kind) => {
+it.each(KINDS)("gives a %s Session the installed house first, then Kit's Node.js and its login shell PATH", async (kind) => {
   const hosted = await hostKit([{ harness: kind }], {
     prepare: async (home) => {
       const bin = userBin(home);
@@ -127,16 +127,17 @@ it.each(KINDS)('gives a %s Session its login shell PATH with Kit shims and binar
   });
 
   expect(await open(hosted, 'agent-session-1')).toEqual({ harness_session_id: expect.any(String) });
-  await answer(hosted, 'agent-session-1', `@sh command -v ${BINS[kind]}; user-tool`);
+  await answer(hosted, 'agent-session-1', `@sh command -v house; command -v ${BINS[kind]}; user-tool`);
   const ran = (await hosted.adapterLog()).find((entry) => 'sh' in entry);
   expect(ran).toMatchObject({
     status: 0,
-    stdout: `${join(userBin(hosted.home), BINS[kind]!)}\nfrom-login-shell\n`,
+    stdout: `${join(hosted.home, 'bin', 'house')}\n${join(userBin(hosted.home), BINS[kind]!)}\nfrom-login-shell\n`,
     stderr: '',
   });
 
   const entry = (await initialized(hosted)).find((entry) => (entry.env as Record<string, string>).HOUSE_BRIDGE !== undefined)!;
   expect((entry.env as Record<string, string>).PATH.split(':')).toEqual([
+    join(hosted.home, 'bin'),
     dirname(process.execPath),
     userBin(hosted.home),
     '/usr/bin',

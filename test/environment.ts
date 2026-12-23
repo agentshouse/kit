@@ -488,6 +488,13 @@ export async function opened(hosted: Hosted, agentSession = 'agent-session-1', a
   await hosted.result(lastCall());
 }
 
+export async function bridgeOf(hosted: Hosted): Promise<string> {
+  return until(async () => {
+    const started = (await hosted.adapterLog()).find((entry) => (entry.env as Record<string, string> | undefined)?.HOUSE_BRIDGE !== undefined);
+    return (started?.env as Record<string, string> | undefined)?.HOUSE_BRIDGE;
+  });
+}
+
 export function directed(hosted: Hosted, text: string, agentSession = 'agent-session-1', agent = 'agent-1'): void {
   hosted.call({ kind: 'message', session_id: agentSession, agent_id: agent, text, first: false });
 }

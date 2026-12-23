@@ -11,6 +11,7 @@ import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import { loginPath } from './harnesses.ts';
 import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, differingLines, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath } from './files.ts';
+import { installedHouse } from './placement.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
 import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, type Forwarded, type Message, type ToolResult } from './mcp.ts';
@@ -19,6 +20,7 @@ import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from '.
 import { relayed } from './relay.ts';
 import type { RunWaits } from './run-waits.ts';
 import { WAIT_PATH } from './agent-run.ts';
+import { BRIDGE_RETURNS } from './bridge-wait.ts';
 
 export interface Bridge {
   env: Record<string, string>;
@@ -36,6 +38,8 @@ interface Holder {
 }
 
 const MCP_REQUEST_BYTES = 4_000_000;
+
+const open = new Set<Bridge>();
 
 const ENVIRONMENT: Holder = { key: 'owner', agentSession: null, named: {}, git: {}, path: null };
 
@@ -105,8 +109,12 @@ function agentSessionHolder(agentSessionId: string, path: string | null): Holder
   };
 }
 
+export function closeBridges(): void {
+  for (const bridge of open) bridge.close();
+}
+
 export async function openBridge(copies: LocalCopies, waits: RunWaits, agentSessionId: string): Promise<Bridge> {
-  return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, [dirname(process.execPath), await loginPath()].join(delimiter)));
+  return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, [dirname(installedHouse()), dirname(process.execPath), await loginPath()].join(delimiter)));
 }
 
 export function openRunBridge(copies: LocalCopies, waits: RunWaits, run: string): Promise<Bridge> {
@@ -256,7 +264,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
   };
 
   const socketPath = join(socketDirectory(), `${randomUUID()}.sock`);
-  const bridge = createServer(async (request, response) => {
+  const calls = createServer(async (request, response) => {
     try {
       const path = request.url ?? '';
       if (URL.canParse(path)) {
@@ -278,8 +286,8 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
       response.writeHead(502).end(verb && error instanceof Error ? error.message : UNREACHABLE);
     }
   });
-  bridge.listen(socketPath);
-  await once(bridge, 'listening');
+  calls.listen(socketPath);
+  await once(calls, 'listening');
 
   const app = new URL('/app/', origin).href;
   const authorization = `Basic ${Buffer.from(`house:${credential}`).toString('base64')}`;
@@ -296,9 +304,10 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
   await once(git, 'listening');
   const proxy = `http://127.0.0.1:${(git.address() as AddressInfo).port}`;
 
-  return {
+  const bridge: Bridge = {
     env: {
       HOUSE_BRIDGE: socketPath,
+      ...(holder.agentSession === null ? {} : { [BRIDGE_RETURNS]: '1' }),
       ...(path === null ? {} : { PATH: path }),
       GIT_CONFIG_COUNT: '1',
       GIT_CONFIG_KEY_0: `url.${proxy}/app/.insteadOf`,
@@ -313,11 +322,14 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
       return answer.result!;
     },
     close: () => {
+      open.delete(bridge);
       closed.abort();
-      bridge.close();
-      bridge.closeAllConnections();
+      calls.close();
+      calls.closeAllConnections();
       git.close();
       git.closeAllConnections();
     },
   };
+  open.add(bridge);
+  return bridge;
 }

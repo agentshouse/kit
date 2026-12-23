@@ -1,14 +1,15 @@
 import { SESSION_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { until, type Received } from './double.ts';
+import { settle, until, type Received } from './double.ts';
 import { temporaryDirectory } from './kit.ts';
 import {
   appRemote,
+  bridgeOf,
   directed,
   hostKit,
   lastCall,
@@ -46,6 +47,21 @@ it("reaches House under the Kit credential naming each process's own Session, an
   expect(hosted.house.requests.filter((received) => received.path.startsWith('/kit/agent_update.credentials'))).toEqual([]);
   const seen = JSON.stringify([await hosted.adapterLog(), hosted.connection.oneWayCalls]);
   expect(seen).not.toContain('ahk_held');
+});
+
+it("holds a Session's house call while its bridge is gone, and answers it as that Session's once the bridge listens at its path again", async () => {
+  const hosted = await hostKit();
+  await opened(hosted);
+  const bridge = await bridgeOf(hosted);
+  await rename(bridge, `${bridge}.away`);
+
+  directed(hosted, '@house search {"query":"held"}');
+  await settle();
+  expect(hosted.mcp).toEqual([]);
+  await rename(`${bridge}.away`, bridge);
+
+  expect((await runs(hosted, 1)).map(({ status, stdout, stderr }) => ({ status, stdout, stderr }))).toEqual([{ status: 0, stdout: 'search answered\n', stderr: '' }]);
+  expect(hosted.mcp.map((received) => called(received).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1']);
 });
 
 it.each([60, 120])("opens a Session and answers its house calls under a Kit home %i characters deeper than a temporary directory", async (deeper) => {

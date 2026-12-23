@@ -16,6 +16,7 @@ import {
   type UploadParts,
   type Way,
 } from './files.ts';
+import { bridgeConnected, connected } from './bridge-wait.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Updating } from './copies.ts';
 import { ownerSocket } from './home.ts';
 import { fileDigest } from './manifest.ts';
@@ -100,7 +101,7 @@ const socketPath = process.env.HOUSE_BRIDGE;
 const aside: string[] = [];
 const INSIDE = 'does not run inside a Session or a function run; run it in your own terminal';
 const WAY: Way = {
-  ...(socketPath === undefined ? {} : { socketPath }),
+  ...(socketPath === undefined ? {} : { bridge: () => bridgeConnected(socketPath) }),
   unreached: (error) =>
     new Error(socketPath === undefined ? UNREACHABLE : error.code === 'EPERM' || error.code === 'EACCES' ? SANDBOXED : CLOSED),
   refused: (status) => storeRefusal('upload', status),
@@ -124,9 +125,12 @@ function dropped(path: string, to: string | undefined, code: string | undefined)
   return code === 'ENOENT' || code === 'ECONNREFUSED' ? KIT_STOPPED : UNANSWERED;
 }
 
-function bridged(path: string, body: unknown, to = socketPath): Promise<string> {
+async function bridged(path: string, body: unknown, to = socketPath!): Promise<string> {
+  const socket = await (to === socketPath ? bridgeConnected(to) : connected(to)).catch((error: NodeJS.ErrnoException) => {
+    throw new Error(dropped(path, to, error.code));
+  });
   return new Promise((resolve, reject) => {
-    const sent = request({ socketPath: to, path, method: 'POST', headers: { 'content-type': 'application/json' } }, (answer) => {
+    const sent = request({ createConnection: () => socket, path, method: 'POST', headers: { 'content-type': 'application/json' } }, (answer) => {
       const chunks: Buffer[] = [];
       answer.on('data', (chunk: Buffer) => chunks.push(chunk));
       answer.on('end', () => {

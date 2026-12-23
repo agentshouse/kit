@@ -28,7 +28,8 @@ import { readOnlyStep, reportReadOnlyStep } from './read-only-step.ts';
 import { placeSkills } from './skills.ts';
 import { boundLog, keepSupervisor } from './supervisor.ts';
 import { holdConnection, type Connection } from './connection.ts';
-import { KitUpdate } from './update.ts';
+import { turnLink } from './placement.ts';
+import { handOver, KitUpdate } from './update.ts';
 import { takeUnservedRelease } from './wire.ts';
 import { codexLauncher } from './work.ts';
 import { WAIT_PATH } from './agent-run.ts';
@@ -65,7 +66,7 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         return;
       }
       if (request.url === '/resident') {
-        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ pid: process.pid, release: KIT_RELEASE }));
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ pid: process.pid, release: KIT_RELEASE, turns_link: true }));
         return;
       }
       if (request.url === '/copy/download') {
@@ -122,6 +123,8 @@ export async function resident(): Promise<void> {
   await moveEarlier();
   await mkdir(kitHome(), { recursive: true, mode: 0o700 });
   const lock = await holdOwner();
+  const placed = turnLink();
+  if (placed !== null) restartPlaced(placed);
   await boundLog();
   await foldKitIntoHouse();
   await keepSupervisor();
@@ -194,7 +197,7 @@ export async function resident(): Promise<void> {
     await Promise.race([waits.leaveAll().catch(report), delay(LEAVING_MS, undefined, { ref: false })]);
     waits.stop();
     agentSessions.stopped();
-    killDescendants();
+    handOver();
     await connection?.close();
     then();
   };

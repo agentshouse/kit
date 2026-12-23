@@ -6,6 +6,7 @@ import { chmod, open, readFile, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ownerSocket } from '../src/home.ts';
@@ -19,6 +20,8 @@ import { startStore, uploadTool, type Store } from './store.ts';
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const MEMORY = fileURLToPath(new URL('./memory.ts', import.meta.url));
 const FAST_TIMEOUTS = fileURLToPath(new URL('./fast-timeouts.ts', import.meta.url));
+const FAST_DEADLINES = fileURLToPath(new URL('./fast-deadlines.ts', import.meta.url));
+const RETURNS = { HOUSE_BRIDGE_RETURNS: '1' };
 const USAGE = "usage: house <tool> ['<arguments as JSON>'], or house <tool> - to read them from stdin; house help <tool>: its arguments or its ops; house help <tool> <op>: an op's arguments";
 const ARGUMENTS = 'the arguments are one JSON object, in single quotes or on stdin after -';
 const LONG = '`true` raises the limit of a cut answer from 2 KB to 100 KB.';
@@ -473,11 +476,50 @@ it("never sends a call unlabelled when the Session's bridge it names is gone", a
   const house = await startHouse();
   const home = await connected(house);
 
-  const ran = await runHouse(home, ['search', '{"query":"invoice"}'], join(home, 'bridges', 'gone.sock'));
+  const ran = await runHouse(home, ['search', '{"query":"invoice"}'], join(home, 'bridges', 'gone.sock'), ['--import', FAST_DEADLINES], RETURNS);
 
-  expect(ran.status).toBe(1);
-  expect(ran.stderr).toBe('house: this House connection is closed; nothing to do from here\n');
+  expect(ran).toEqual({ status: 1, stdout: '', stderr: 'house: this House connection is closed; nothing to do from here\n' });
   expect(house.requests).toEqual([]);
+});
+
+it("prints nothing while its Session's bridge is gone, before its first call and between two, and answers through the bridge that listens at the same path again", async () => {
+  const home = await temporaryHome();
+  const socket = join(home, 'returning.sock');
+  const bytes = Buffer.from('the invoice');
+  const store = 'https://store.example/invoice';
+  const info = JSON.stringify({ download: store, sha256: createHash('sha256').update(bytes).digest('hex'), revision: '1', bytes: bytes.length });
+  const answers: Record<string, string | Buffer> = {
+    '/': JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: info }] } }),
+    '/set-aside': '{"line":null}',
+    [store]: bytes,
+  };
+  const paths: string[] = [];
+  const listening = () => {
+    const bridge = createHttpServer((request, response) => {
+      paths.push(request.url!);
+      response.writeHead(200, { connection: 'close' }).end(answers[request.url!]);
+    });
+    bridge.listen(socket);
+    return bridge;
+  };
+  let settled = false;
+
+  const running = runHouse(home, ['download', JSON.stringify({ path: 'rooms/room/invoice.bin', file: join(home, 'invoice.bin') })], socket, [], RETURNS).finally(() => {
+    settled = true;
+  });
+  await delay(1_000);
+  const first = listening();
+  await once(first, 'request');
+  first.close();
+  await delay(1_000);
+  expect(settled).toBe(false);
+  const second = listening();
+  onTestFinished(() => new Promise<void>((resolve) => second.close(() => resolve())));
+
+  expect(await running).toEqual({ status: 0, stdout: `${join(home, 'invoice.bin')}\n`, stderr: '' });
+  expect(await readFile(join(home, 'invoice.bin'))).toEqual(bytes);
+  expect(paths[0]).toBe('/');
+  expect(paths.slice(1)).toContain(store);
 });
 
 it("refuses house download where the Session's bridge it names is gone, never sending it to the Environment's own Kit", async () => {
@@ -494,7 +536,7 @@ it("refuses house download where the Session's bridge it names is gone, never se
   await once(listener, 'listening');
   onTestFinished(() => new Promise<void>((resolve) => listener.close(() => resolve())));
 
-  const ran = await runHouse(home, ['download'], join(home, 'bridges', 'gone.sock'));
+  const ran = await runHouse(home, ['download'], join(home, 'bridges', 'gone.sock'), ['--import', FAST_DEADLINES], RETURNS);
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: 'house: this House connection is closed; nothing to do from here\n' });
   expect(opened).toEqual([]);
