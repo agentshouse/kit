@@ -167,7 +167,7 @@ it.each([
   expect(await current(hosted)).toBe(PLACED);
 });
 
-it("places the release House names on a Sandbox, answers, reports it idle again and keeps running with its link on the release it runs, and the Kit the Sandbox's next start starts turns the link and ends, so its supervisor starts the placed release", async () => {
+it("places the release House names on a Sandbox, answers, reports it idle again and keeps running with its link on the release it runs, and the Kit the Sandbox's next start starts turns the link and ends, recording no planned restart, so its supervisor starts the placed release", async () => {
   const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
   await serveRelease(hosted, await released(PLACED));
   const idled = hosted.idles.length;
@@ -191,6 +191,7 @@ it("places the release House names on a Sandbox, answers, reports it idle again 
   expect(next.stderr()).toContain(`kit: Kit ${PLACED} is placed; its supervisor starts it\n`);
   expect([await current(hosted), await waiting(hosted)]).toEqual([PLACED, null]);
   expect(openings(hosted)).toBe(connections);
+  await expect(access(join(hosted.home, 'planned-restart'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('turns the link to the release it placed after closing its bridges when its supervisor stops it', async () => {
