@@ -1,0 +1,3 @@
+#!/bin/sh
+printf 'the Kit specs refuse the real %s; a case that needs one brings its own: %s\n' "${0##*/}" "$*" >&2
+exit 1

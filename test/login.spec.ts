@@ -8,7 +8,7 @@ import { certificate, startHouse, until, type House } from './double.ts';
 import { LOGIN_SHELL } from './environment.ts';
 import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
 import { LOGIN, logIn, loginLine, loginLink, opener, serveLogin } from './login.ts';
-import { ROOTED } from './supervision.ts';
+import { ROOTED, supervision } from './supervision.ts';
 
 const SKILLS = listSkills().map(({ name }) => name);
 
@@ -160,12 +160,14 @@ it("connects a create act's login code through the relay HOUSE_KIT_RELAY names a
   relay.route('POST', `${prefix}/kit/token`, () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
   serveCatalogue(relay, SKILLS, undefined, `${prefix}/`);
   await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
+  const service = await supervision();
 
   const login = runKit(['connect', '--house', house.origin, '--code', 'ahk_code_one'], {
     HOME: accountOf(home),
     HOUSE_KIT_RELAY: relay.origin,
     NODE_EXTRA_CA_CERTS: tls.path,
-  });
+    ...service.environment,
+  }, ROOTED);
 
   expect(await login.exited).toBe(0);
   expect(house.requests).toEqual([]);
@@ -176,7 +178,7 @@ it("connects a create act's login code through the relay HOUSE_KIT_RELAY names a
     credential: 'ahk_code_credential',
   });
 
-  runKit(['resident'], { HOME: accountOf(home) });
+  runKit(['resident'], { HOME: accountOf(home), ...service.environment }, ROOTED);
 
   expect((await until(() => house.connections[0])).headers.authorization).toBe('Bearer ahk_code_credential');
   expect([...new Set(relay.requests.map((request) => request.path))]).toEqual([`${prefix}/kit/token`, `${prefix}/`]);
