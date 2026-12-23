@@ -669,6 +669,7 @@ export interface Rooms {
   partBytes: number;
   beforeEdit: ((changes: EditChange[]) => void) | null;
   beforeEnumerate: (() => Promise<void>) | null;
+  beforeChunks: ((prefixes: string[]) => Promise<void>) | null;
   edits(): Received[];
 }
 
@@ -742,6 +743,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     partBytes: STAGED_PART_BYTES,
     beforeEdit: null,
     beforeEnumerate: null,
+    beforeChunks: null,
     room: (handle) => {
       const room = new Room(handle, hosted.workspace, hosted.home);
       rooms.push(room);
@@ -855,8 +857,9 @@ export function serveRooms(hosted: Hosted): Rooms {
       },
     };
   });
-  hosted.house.route('POST', '/kit/door/room-chunks/list', (request) => {
+  hosted.house.route('POST', '/kit/door/room-chunks/list', async (request) => {
     const { prefixes } = request.body as { prefixes: string[] };
+    await state.beforeChunks?.(prefixes);
     if (prefixes.length > state.maxPrefixes) return INVALID;
     const read = prefixed(rooms, prefixes);
     if (read.some((room) => state.unreadable.has(room.ref))) {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { dropped, emptyDropped, put } from './read-only.ts';
@@ -9,6 +9,12 @@ import { present } from './workspace.ts';
 export const MANIFEST = '.house';
 
 const GIT = '.git';
+
+const READ_WHOLE_BYTES = 1_000_000;
+// Synchronous reads give no turn by themselves, so one is given every 10 ms to keep the connection and the owner's calls answered.
+const TURN_MS = 10;
+let turned = 0;
+let turning: Promise<void> | null = null;
 
 export interface Entry {
   revision: string;
@@ -36,7 +42,35 @@ export function digest(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function turn(): Promise<void> {
+  turning ??= new Promise((given) =>
+    setImmediate(() => {
+      turned = performance.now();
+      turning = null;
+      given();
+    }),
+  );
+  return turning;
+}
+
+// One synchronous read costs a small part of a stream's trips through the thread pool; O_NONBLOCK keeps a pipe put in the file's place from stopping the process.
+function readWhole(file: string): { sha256: string; bytes: number } | null {
+  const opened = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stats = fstatSync(opened);
+    if (!stats.isFile() || stats.size > READ_WHOLE_BYTES) return null;
+    const content = readFileSync(opened);
+    return { sha256: digest(content), bytes: content.length };
+  } finally {
+    closeSync(opened);
+  }
+}
+
 export async function fileDigest(file: string): Promise<{ sha256: string; bytes: number }> {
+  // Nothing is awaited between this check and the read, so callers that waited together do not all read in one turn.
+  while (performance.now() - turned >= TURN_MS) await turn();
+  const whole = readWhole(file);
+  if (whole !== null) return whole;
   const hash = createHash('sha256');
   let bytes = 0;
   for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
@@ -50,7 +84,8 @@ export async function hashed(file: string): Promise<{ sha256: string; bytes: num
   try {
     return await fileDigest(file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'EISDIR') return null;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return null;
     throw error;
   }
 }

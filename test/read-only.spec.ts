@@ -160,22 +160,23 @@ it("sets aside at its start a file changed past the refusal, a file added and a 
   });
   await until(async () => (JSON.stringify(await bytesUnder(garden.repository).catch(() => null)) === JSON.stringify(before) ? true : undefined));
 
-  const [aside, ...more] = await asides(hosted.workspace, 'garden');
-  expect(more).toEqual([]);
-  expect(aside!.files).toEqual({
+  const moved = await asides(hosted.workspace, 'garden');
+  const files = Object.fromEntries(moved.flatMap((aside) => Object.entries(aside.files)));
+  expect(files).toEqual({
     '.claude/skills/weeding/SKILL.md': 'my secret skill\n',
     'AGENTS.md': 'my secret rule\n',
     'drafts/new.md': 'my secret draft\n',
     'plan.md': 'my secret plan\n',
   });
-  expect((await stat(join(aside!.time, 'drafts'))).mode & 0o200).toBe(0o200);
+  const drafts = moved.find((aside) => 'drafts/new.md' in aside.files)!;
+  expect((await stat(join(drafts.time, 'drafts'))).mode & 0o200).toBe(0o200);
   expect(await writableUnder(join(hosted.workspace, 'rooms'))).toEqual([]);
 
   expect((await info(hosted, 'rooms/club')).stdout).not.toContain('Set aside');
   const told = (await info(hosted, 'rooms/garden')).stdout.trimEnd().split('\n').at(-1)!;
   expect(told).toMatch(/^Set aside, not sent, since a Room's folder is read-only: .*; house write <path> <file> sends one$/);
-  for (const path of Object.keys(aside!.files)) expect(told).toContain(`rooms/garden/${path}`);
-  expect(told).toContain(` in ${aside!.time};`);
+  for (const path of Object.keys(files)) expect(told).toContain(`rooms/garden/${path}`);
+  for (const { time } of moved) expect(told).toContain(` in ${time};`);
   expect((await info(hosted, 'rooms/garden')).stdout).not.toContain('Set aside');
   expect(sentTo(hosted, 'my secret')).toEqual([]);
   expect(rooms.edits()).toEqual([]);

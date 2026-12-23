@@ -201,6 +201,8 @@ it("converts a copy an earlier Kit kept holding a clone with a .git folder, sett
   await hosted.restart();
 
   expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stderr: '' });
+  // The compare runs behind the passes, so a download can answer before the clone is set aside and its Room's text is back.
+  await until(async () => Object.keys((await manifestOf(room)).files).length === 4 || undefined);
 
   const aside = (await asides(hosted.workspace, 'notebook')).find(({ files }) => 'app/README.md' in files);
   const clone = join(aside!.time, 'app');

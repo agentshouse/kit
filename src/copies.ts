@@ -114,6 +114,11 @@ export interface Opening {
   run?: KitRun;
 }
 
+export interface Before {
+  position: string;
+  files: Manifest['files'];
+}
+
 interface Sent {
   op: string;
   path: string;
@@ -542,6 +547,16 @@ async function emptiedFolders(folder: string): Promise<boolean> {
   return emptyDropped(folder);
 }
 
+async function inTheWay(repository: string, path: string): Promise<string> {
+  const segments = path.split('/');
+  for (let count = 1; count < segments.length; count++) {
+    const above = segments.slice(0, count).join('/');
+    const standing = await found(join(repository, above));
+    if (standing !== null && !standing.isDirectory()) return above;
+  }
+  return path;
+}
+
 function skillRecord(manifest: Manifest | null): RoomSkillsRecord | typeof UNWRITTEN | null {
   if (manifest === null) return null;
   return manifest.skills ?? (manifest.kit === undefined ? null : UNWRITTEN);
@@ -840,6 +855,11 @@ export class LocalCopies {
   private readonly folders = new Map<string, RoomFolder>();
   private readonly places = new Map<string, Placed>();
   private readonly uncompared = new Set<string>();
+  private readonly due = new Set<string>();
+  private readonly first = new Set<string>();
+  private readonly owed = new Map<string, Fetching>();
+  private checking: string | null = null;
+  private sweeping = false;
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Map<string, Promise<Answered>>();
@@ -866,6 +886,9 @@ export class LocalCopies {
     this.folders.clear();
     this.copies.clear();
     this.places.clear();
+    this.due.clear();
+    this.first.clear();
+    this.owed.clear();
     const folders = await readFile(join(home, FOLDERS), 'utf8').catch(() => null);
     if (folders !== null) for (const [ref, folder] of Object.entries(JSON.parse(folders) as Record<string, RoomFolder>)) this.folders.set(ref, folder);
     for (const name of (await readdir(join(home, RECORDS)).catch(() => [])).filter((held) => held.endsWith('.json'))) {
@@ -956,29 +979,79 @@ export class LocalCopies {
     await this.marked(key, manifest);
   }
 
-  private async refilled(key: string): Promise<void> {
+  private async refilled(key: string): Promise<boolean> {
     const copy = this.copies.get(key) as Copy;
     try {
       const report = blankReport();
       const read = await this.save(await this.reread(copy, this.owner, HELD, report));
       await this.caughtUp([read], true, this.owner, HELD, new Map([[key, report]]));
+      return true;
     } catch (error) {
       this.uncompared.add(key);
       logged(`${rootOf(copy.room_handle)}: House's text is not back yet: ${houseCause(error)}`);
+      return false;
     }
+  }
+
+  private async repaired(key: string): Promise<boolean> {
+    const { documents, generated } = await this.compared(key);
+    const whole = !documents || (await this.refilled(key));
+    const copy = this.copies.get(key)!;
+    const unwritten = generated ? await this.instructed(copy.repository, key, rootOf(copy.room_handle), this.owner) : null;
+    if (unwritten !== null) logged(unwritten);
+    return whole;
+  }
+
+  private async compareDue(): Promise<void> {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      for (;;) {
+        const key = [...this.first].find((held) => this.due.has(held)) ?? this.due.values().next().value;
+        if (key === undefined) return;
+        this.due.delete(key);
+        this.first.delete(key);
+        await this.checked(key).catch(logged);
+      }
+    } finally {
+      this.sweeping = false;
+    }
+  }
+
+  private async checked(key: string): Promise<void> {
+    const standing = () => {
+      const copy = this.copies.get(key);
+      return this.uncompared.has(key) && this.keeps(key) && !earlier(copy!);
+    };
+    if (!standing()) return;
+    this.checking = key;
+    try {
+      await this.exclusive(key, async () => {
+        if (standing() && (await this.repaired(key))) this.uncompared.delete(key);
+      });
+    } finally {
+      this.checking = null;
+      this.caughtAfter(key);
+    }
+  }
+
+  private caughtAfter(key: string): void {
+    const fetching = this.owed.get(key);
+    if (fetching === undefined) return;
+    this.owed.delete(key);
+    const room = key.slice(ROOMS.length);
+    this.answered(room, () => this.fetched(false, this.owner, fetching, room)).then(({ refused, text }) => {
+      if (refused) logged(text);
+    }, logged);
   }
 
   private async entered(room: string): Promise<void> {
     const key = `${ROOMS}${room}`;
     const record = this.folders.get(room);
     if (this.compares(key)) {
-      await this.exclusive(key, async () => {
-        const { documents, generated } = await this.compared(key);
-        if (documents) await this.refilled(key);
-        const copy = this.copies.get(key)!;
-        const unwritten = generated ? await this.instructed(copy.repository, key, rootOf(copy.room_handle), this.owner) : null;
-        if (unwritten !== null) logged(unwritten);
-      });
+      await this.exclusive(key, () => this.repaired(key));
+    } else if (this.uncompared.has(key)) {
+      this.first.add(key);
     } else if (!this.copies.has(key) && record !== undefined && record.lost !== true) {
       await this.exclusive(key, async () => {
         const folder = join(heldRooms(), record.name);
@@ -1071,19 +1144,31 @@ export class LocalCopies {
     const reached = new Map(rooms.map((room) => [room.room_ref, room.room_handle]));
     const synced = new Map(rooms.filter((room) => room.level === 'keep').map((room) => [`${ROOMS}${room.room_ref}`, room.room_handle]));
     const asked = notice === null ? synced : new Map([...synced].filter(([key]) => key === `${ROOMS}${notice}`));
-    return this.holding([...new Set([...this.roomCopies().map((copy) => copy.key), ...synced.keys()])].sort(), async () => {
+    const rewrites = (ref: string) => refreshing || notice === null || notice === ref || notice === this.privateRoom;
+    const busy = this.leftOut(reached);
+    if (busy !== null) {
+      const ref = busy.slice(ROOMS.length);
+      if (asked.has(busy) || rewrites(ref) || !synced.has(busy)) this.owe(busy, fetching);
+    }
+    const keys = new Set([...this.roomCopies().map((copy) => copy.key), ...synced.keys()]);
+    if (busy !== null) keys.delete(busy);
+    return this.holding([...keys].sort(), async () => {
       const said: string[] = [];
       const made = new Set<string>();
       let refused = false;
       const mark = refreshing ? 'said' : 'unsaid';
       for (const copy of this.roomCopies()) {
-        if (synced.has(copy.key) || copy.unfollowed === 'said' || copy.unfollowed === mark) continue;
+        if (copy.key === busy || synced.has(copy.key) || copy.unfollowed === 'said' || copy.unfollowed === mark) continue;
         await this.save({ ...copy, unfollowed: mark });
         if (refreshing) said.push(`${rootOf(copy.room_handle)}: no longer followed; kept as it is`);
       }
       const current: Held[] = [];
       const wanted = new Map<string, string>();
       for (const [key, handle] of asked) {
+        if (key === busy) {
+          if (refreshing) said.push(`${rootOf(handle)}: still being checked against its folder; House’s changes follow`);
+          continue;
+        }
         try {
           const held = this.copies.get(key);
           if (held === undefined || !(await exists(held.repository)) || (!earlier(held) && !(await exists(manifestOf(key))))) {
@@ -1142,9 +1227,8 @@ export class LocalCopies {
           said.push(failed);
         }
       }
-      const rewrites = (ref: string) => refreshing || notice === null || notice === ref || notice === this.privateRoom || made.has(ref);
       const unwritten = [
-        ...(await this.foldered(reached, new Set(synced.keys()), rewrites, caller)),
+        ...(await this.foldered(reached, new Set(synced.keys()), (ref) => rewrites(ref) || made.has(ref), caller, busy)),
         ...(refreshing || notice === null || notice === this.privateRoom ? await this.ownFoldersInstructed() : []),
       ];
       if (refreshing) said.push(...unwritten);
@@ -1154,6 +1238,22 @@ export class LocalCopies {
       }
       for (const room of unready) this.waiting.add(room);
       return { refused, text: said.length === 0 ? NOTHING_NEW : said.join('\n') };
+    });
+  }
+
+  // A pass moves whatever stands where a Room's folder goes, so it waits for the compare where another Room takes the compared one's folder.
+  private leftOut(reached: ReadonlyMap<string, string>): string | null {
+    const busy = this.checking;
+    const folder = busy === null ? undefined : this.copies.get(busy)?.repository;
+    const taken = [...reached].some(([ref, handle]) => `${ROOMS}${ref}` !== busy && heldAt(roomFolder(handle)) === folder);
+    return taken ? null : busy;
+  }
+
+  private owe(key: string, fetching: Fetching): void {
+    const held = this.owed.get(key);
+    this.owed.set(key, {
+      attachments: fetching.attachments || held?.attachments === true,
+      maxSize: held?.attachments === true ? Math.max(held.maxSize, fetching.maxSize) : fetching.maxSize,
     });
   }
 
@@ -1191,7 +1291,18 @@ export class LocalCopies {
     return { ...message, params: { ...message.params, arguments: { ...given, changes: given.changes!.map(filled) } } };
   }
 
-  async updated(message: Message, forwarded: Forwarded): Promise<Forwarded> {
+  async recorded(message: Message): Promise<Map<string, Before>> {
+    const before = new Map<string, Before>();
+    for (const handle of new Set(updateChanges(message).flatMap(({ path }) => roomOf(path)))) {
+      const room = this.recordedRoom(handle);
+      const key = room === null ? null : this.keptKey(room);
+      const manifest = key === null ? null : await readManifest(manifestOf(key)).catch(() => null);
+      if (manifest !== null) before.set(key!, { position: this.copies.get(key!)!.position, files: manifest.files });
+    }
+    return before;
+  }
+
+  async updated(message: Message, forwarded: Forwarded, before: ReadonlyMap<string, Before> = new Map()): Promise<Forwarded> {
     if (this.copies.size === 0 || 'refused' in toolAnswer(forwarded)) return forwarded;
     const restored = restoredRoom(message);
     const answer = message.params.name === 'update' ? updateAnswer(forwarded) : { accepted: [] };
@@ -1206,7 +1317,7 @@ export class LocalCopies {
         const copy = room === null ? undefined : this.copies.get(this.keptKey(room) ?? '');
         if (copy === undefined) continue;
         where = shownAt(copy.repository);
-        lines.push(...(await this.exclusive(copy.key, () => this.wroteInto(copy.key, handle, message, restored === null ? accepted : null))));
+        lines.push(...(await this.exclusive(copy.key, () => this.wroteInto(copy.key, handle, message, restored === null ? accepted : null, before.get(copy.key)))));
       } catch (error) {
         lines.push(`${where}: House accepted the update, but Kit could not write it here (${houseCause(error)}), so local integration is pending; the next notice brings House's text`);
       }
@@ -1224,10 +1335,10 @@ export class LocalCopies {
     return (await this.selection()).find((room) => room.room_handle === handle)?.room_ref ?? null;
   }
 
-  private async wroteInto(key: string, handle: string, message: Message, accepted: readonly Written[] | null): Promise<string[]> {
+  private async wroteInto(key: string, handle: string, message: Message, accepted: readonly Written[] | null, before: Before | undefined): Promise<string[]> {
     const held = await this.converted(this.copies.get(key)!);
     if (accepted === null) return this.broughtBack(held);
-    return this.wroteBack(held.room_handle === handle ? held : await this.save({ ...held, room_handle: handle }), updateChanges(message), accepted);
+    return this.wroteBack(held.room_handle === handle ? held : await this.save({ ...held, room_handle: handle }), updateChanges(message), accepted, before);
   }
 
   private keptKey(room: string): string | null {
@@ -1246,7 +1357,7 @@ export class LocalCopies {
     return this.reported(current!, { ...report, touched: new Map() });
   }
 
-  private async wroteBack(copy: Copy, changes: readonly Sent[], accepted: readonly Written[]): Promise<string[]> {
+  private async wroteBack(copy: Copy, changes: readonly Sent[], accepted: readonly Written[], before: Before | undefined): Promise<string[]> {
     const root = rootOf(copy.room_handle);
     const local = (path: string) => {
       const named = parseRoomPath(path);
@@ -1269,7 +1380,15 @@ export class LocalCopies {
     };
     const deleting = changes.flatMap((change) => (change.op === 'delete' ? [local(change.path)].filter((path) => path !== null) : []));
     let changed = false;
+    // A pass between the send and this write may have recorded something newer, which stays; the next notice brings whatever is still owed.
+    const overtaken = (path: string, revision: string | null) => {
+      if (before === undefined) return false;
+      const now = files[path]?.revision;
+      if (now === revision) return false;
+      return now !== before.files[path]?.revision || (now === undefined && revision !== null && copy.position !== before.position);
+    };
     const dropped = async (path: string) => {
+      if (overtaken(path, null)) return;
       if (!(await cleared(path, null))) {
         pending(path);
         return;
@@ -1284,6 +1403,7 @@ export class LocalCopies {
         const from = written.from === undefined ? null : local(written.from);
         if (written.ref !== undefined || [path, from].some((one) => one !== null && leaves(left, one))) continue;
         if (from !== null && files[from] !== undefined) {
+          if (overtaken(from, null) || (path !== null && overtaken(path, written.revision))) continue;
           if (path === null) await dropped(from);
           else if (!(await cleared(from, null)) || !(await cleared(path, null))) pending(from);
           else {
@@ -1305,7 +1425,7 @@ export class LocalCopies {
           continue;
         }
         const entry = files[path];
-        if (entry === undefined ? !isDocument(path) : entry.read_only === true || entry.skipped === true) continue;
+        if (overtaken(path, written.revision) || (entry === undefined ? !isDocument(path) : entry.read_only === true || entry.skipped === true)) continue;
         const text = await this.textOf(written, sent(written.path));
         if (!(await cleared(path, digest(text)))) {
           pending(path);
@@ -1575,9 +1695,19 @@ export class LocalCopies {
     return queued;
   }
 
+  // Every queue is joined at once, so a compare that starts later stands behind the whole pass and never in its middle.
   private holding<T>(keys: readonly string[], work: () => Promise<T>): Promise<T> {
-    const [key, ...rest] = keys;
-    return key === undefined ? work() : this.exclusive(key, () => this.holding(rest, work));
+    const released = Promise.withResolvers<void>();
+    const taken = keys.map(
+      (key) =>
+        new Promise<void>((took) => {
+          void this.exclusive(key, () => {
+            took();
+            return released.promise;
+          });
+        }),
+    );
+    return Promise.all(taken).then(work).finally(released.resolve);
   }
 
   private async save<T extends Held>(copy: T): Promise<T> {
@@ -1676,10 +1806,11 @@ export class LocalCopies {
     synced: ReadonlySet<string>,
     rewrites: (ref: string) => boolean,
     caller: Caller,
+    busy: string | null,
   ): Promise<string[]> {
     const lines: string[] = [];
     for (const copy of this.roomCopies()) {
-      if (reached.has(copy.room_ref) || earlier(copy)) continue;
+      if (copy.key === busy || reached.has(copy.room_ref) || earlier(copy)) continue;
       const manifest = await readManifest(manifestOf(copy.key)).catch(() => null);
       if (manifest !== null) await this.left(copy.repository, copy.key, manifest);
     }
@@ -1692,6 +1823,7 @@ export class LocalCopies {
     const due: { root: string; folder: string; key: string | null }[] = [];
     for (const [ref, handle] of reached) {
       const key = `${ROOMS}${ref}`;
+      if (key === busy) continue;
       try {
         const copy = this.copies.get(key);
         if (copy !== undefined && (await exists(copy.repository))) {
@@ -2009,21 +2141,21 @@ export class LocalCopies {
     for (const group of grouped(unchanged, bounds.max_prefixes)) await this.caughtUp(group, false, caller, fetching, reports, unready);
     for (const group of grouped(read, bounds.max_prefixes)) await this.caughtUp(group, true, caller, fetching, reports, unready);
     for (const { key, room_ref: ref } of copies) {
-      if (!this.uncompared.has(key) || unready.includes(ref)) continue;
-      if ((await this.compared(key)).documents) {
-        try {
-          const filled = await this.save(await this.reread(this.copies.get(key) as Copy, caller, fetching, reports.get(key)!));
-          await this.caughtUp([filled], true, caller, fetching, reports);
-        } catch (error) {
-          if (!(error instanceof NotReady)) throw error;
-          unready.push(...error.rooms);
-          continue;
-        }
-      }
-      this.uncompared.delete(key);
+      if (this.uncompared.has(key) && !unready.includes(ref)) this.due.add(key);
     }
+    void this.compareDue();
     for (const copy of copies) {
       if (!unready.includes(copy.room_ref)) await this.attached(this.copies.get(copy.key) as Copy, caller, fetching, reports.get(copy.key)!);
+    }
+  }
+
+  private async unblocked(copy: Copy, paths: readonly string[]): Promise<void> {
+    // A Room not yet compared may hold something else where a wanted attachment goes; its compare would set that aside, so it is set aside now.
+    if (this.uncompared.has(copy.key)) await this.compared(copy.key, [...new Set(await Promise.all(paths.map((path) => inTheWay(copy.repository, path))))]);
+    // An empty folder holds nothing to set aside, so no compare moves it.
+    for (const path of paths) {
+      const at = join(copy.repository, path);
+      if ((await found(at))?.isDirectory()) await emptiedFolders(at);
     }
   }
 
@@ -2032,6 +2164,7 @@ export class LocalCopies {
     const held = Object.entries(manifest.files).filter(([, entry]) => entry.skipped);
     const left = held.length === 0 ? [] : await leftIn(copy.repository);
     const skipped = held.filter(([path]) => !leaves(left, path));
+    if (fetching.attachments && skipped.length > 0) await this.unblocked(copy, skipped.map(([path]) => path));
     const present = new Map<string, Present>();
     for (const [path] of skipped) {
       const file = await hashed(join(copy.repository, path));

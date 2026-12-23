@@ -129,8 +129,9 @@ export async function environmentWrite(copies: LocalCopies | null, updating: Upd
 
 async function written({ write }: Labelled, copies: LocalCopies | null, { message }: Updating): Promise<Forwarded> {
   const based = copies === null ? message : await copies.based(message);
+  const before = copies === null ? undefined : await copies.recorded(based);
   const forwarded = await write(based);
-  const answer = copies === null ? forwarded : await copies.updated(based, forwarded);
+  const answer = copies === null ? forwarded : await copies.updated(based, forwarded, before);
   return withLines(answer, differingLines(based, forwarded));
 }
 
