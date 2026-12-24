@@ -241,25 +241,20 @@ function remembered<T>(held: Map<string, Promise<T>>, key: string, read: () => P
 }
 
 export function roomSkillsReading(): RoomSkillsReading {
-  let environment: Promise<{ origin: string; theirs: Set<string>; mine: Set<string>; house: Map<string, Skill> }> | undefined;
-  const own = new Map<string, Promise<Record<string, SkillFile>>>();
+  let environment: Promise<{ origin: string; theirs: Set<string>; house: Map<string, Skill> }> | undefined;
   const rooms = new Map<string, Promise<RoomSkillSet>>();
   const environmentSkills = async () => {
     const enrolment = await readEnrolment();
     if (enrolment === null) throw new Error('this Environment is not connected; run house login');
-    const catalogue = await catalogueOf();
     return {
       origin: enrolment.house,
-      theirs: new Set(chosenOf((await readConfiguration()).skills, catalogue).map(({ name }) => name)),
-      mine: new Set(catalogue.filter((skill) => skill.own === true).map(({ name }) => name)),
+      theirs: new Set(chosenOf((await readConfiguration()).skills, await catalogueOf()).map(({ name }) => name)),
       house: houseSkills(enrolment.house),
     };
   };
-  const ownOf = (name: string) => remembered(own, name, () => ownFiles(name));
   const sourceOf = async (name: string): Promise<string | undefined> => {
-    const { theirs, mine, house } = await (environment ??= environmentSkills());
+    const { theirs, house } = await (environment ??= environmentSkills());
     if (theirs.has(name)) return ENVIRONMENT;
-    if (mine.has(name)) return `own:${filesDigest(await ownOf(name))}`;
     const skill = house.get(name);
     return skill === undefined ? undefined : `house:${filesDigest(skill.files)}`;
   };
@@ -274,12 +269,11 @@ export function roomSkillsReading(): RoomSkillsReading {
   const set = async (room: string): Promise<RoomSkillSet> => {
     const listed = (await answeredSkills({ room })).sort((left, right) => (left.name < right.name ? -1 : 1));
     if (listed.length === 0) return NO_ROOM_SKILLS;
-    const { origin, theirs, mine, house } = await (environment ??= environmentSkills());
+    const { origin, theirs, house } = await (environment ??= environmentSkills());
     const skills: Skill[] = [];
     for (const skill of listed) {
       if (theirs.has(skill.name)) continue;
-      if (mine.has(skill.name)) skills.push(ownSkill(skill.name, await ownOf(skill.name)));
-      else if (skill.own) skills.push(ownSkill(skill.name, await skillFiles(skill)));
+      if (skill.own) skills.push(ownSkill(skill.name, await skillFiles(skill)));
       else if (house.has(skill.name)) skills.push(house.get(skill.name)!);
     }
     const names = listed.map(({ name }) => name);
