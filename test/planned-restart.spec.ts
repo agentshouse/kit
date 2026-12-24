@@ -1142,3 +1142,242 @@ it.each<[string, string, (hosted: Hosted, handed: HandedOver) => Promise<void>]>
   await killed(hosted, 'agent-session-1', 'agent-session-2');
   expect(await streamsOf(hosted.home)).toEqual([]);
 });
+
+function sessionUpdate(update: Record<string, unknown>): string {
+  return emit('session/update', { update });
+}
+
+const EARLIER_JOB = sessionUpdate({ sessionUpdate: 'async_task_spawned', asyncTaskId: 'job-1', name: 'job-1', taskType: 'shell', canStop: true });
+const EARLIER_HELPER = sessionUpdate({ sessionUpdate: 'tool_call', toolCallId: 'call-helper', title: 'Look', kind: 'think', status: 'pending', _meta: { claudeCode: { toolName: 'Agent' } } });
+
+// What House has answered of the Session's turns, in the order it came, each turn by the order its start or end first came.
+function answered(hosted: Hosted): string[] {
+  const turns: string[] = [];
+  return hosted.turns.flatMap((received) => {
+    if (received.path !== '/kit/turns/start' && received.path !== '/kit/turns/end') return [];
+    const turn = idOf(received, 'turn');
+    if (!turns.includes(turn)) turns.push(turn);
+    return [`${received.path.slice('/kit/turns/'.length)} ${turns.indexOf(turn) + 1}`];
+  });
+}
+
+// House leaves the named request on this path without an answer, and answers every other.
+function leftUnanswered(hosted: Hosted, path: 'turns/start' | 'turns/end' | 'agent_update.session_ask', nth: number): Received[] {
+  let asked = 0;
+  const left: Received[] = [];
+  hosted.house.route('POST', `/kit/${path}`, (request) => {
+    if (++asked === nth) {
+      left.push(request);
+      return new Promise<never>(() => undefined);
+    }
+    (path === 'agent_update.session_ask' ? hosted.interactions : hosted.turns).push(request);
+    return { body: {} };
+  });
+  return left;
+}
+
+async function retriedOnANewProcess(hosted: Hosted, first: string): Promise<void> {
+  const before = (await prompts(hosted)).length;
+  hosted.call({ kind: 'message', text: first, first: false });
+  await until(async () => (await prompts(hosted)).length === before + 1);
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('"stopReason"')));
+  await settle();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail Overloaded' }));
+  await writeFile(join(hosted.home, 'unscripted'), '@say going on\n@gate restarted\n@say done');
+  hosted.call({ kind: 'message', text: '@say again', first: false });
+  await until(async () => (await prompts(hosted)).length === before + 3);
+  await settle();
+}
+
+async function takenOverAndEnded(hosted: Hosted): Promise<void> {
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'restarted');
+  await until(() => answered(hosted).filter((one) => one.startsWith('end')).length === 2);
+  await settle();
+}
+
+it.each([
+  ['a background job', EARLIER_JOB, (turn: Received) => (turn.body as { content: Turn }).content.jobs?.map(({ key, state }) => [key, state]), [['job-1', 'ended']]],
+  ['a sub-agent', EARLIER_HELPER, (turn: Received) => (turn.body as { content: Turn }).content.subagents?.map(({ key, state }) => [key, state]), [['call-helper', 'ended']]],
+])('takes over a turn retried on a new process where House had not answered that %s of the process before it ended, and tells House that end', async (_what, begins, told, expected) => {
+  const hosted = await claude();
+  hosted.backgroundKept = () => new Promise<never>(() => undefined);
+  await retriedOnANewProcess(hosted, `${begins}\n@say launched`);
+  await until(() => hosted.background.length === 1);
+
+  await next(hosted, () => (hosted.backgroundKept = () => ({ body: {} })));
+  await takenOverAndEnded(hosted);
+
+  expect(hosted.background.map((sent) => [idOf(sent, 'turn'), told(sent)])).toEqual(Array(2).fill([idOf(ended(hosted)[0]!, 'turn'), expected]));
+  expect(answered(hosted)).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  await killed(hosted);
+});
+
+it('takes over a turn retried on a new process where House had not answered its start, and tells House the start before its end', async () => {
+  const hosted = await claude();
+  const left = leftUnanswered(hosted, 'turns/start', 2);
+  await retriedOnANewProcess(hosted, '@say launched');
+  expect(left).toHaveLength(1);
+
+  await next(hosted);
+  await takenOverAndEnded(hosted);
+
+  expect(answered(hosted)).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  expect(idOf(ended(hosted)[1]!, 'turn')).toBe(idOf(left[0]!, 'turn'));
+  expect(outcome(ended(hosted)[1]!.body)).toEqual({ text: 'againgoing ondone' });
+  await killed(hosted);
+});
+
+it('takes over a turn retried on a new process where House had answered nothing since the start of the turn before it, and tells House both turns and the job of the earlier one, in their order', async () => {
+  const hosted = await claude();
+  const left = leftUnanswered(hosted, 'turns/start', 1);
+  await retriedOnANewProcess(hosted, `${EARLIER_JOB}\n@say launched`);
+  expect(left).toHaveLength(1);
+  expect(ended(hosted)).toEqual([]);
+
+  await next(hosted);
+  await takenOverAndEnded(hosted);
+  await until(() => hosted.background.length > 0);
+
+  expect(answered(hosted)).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  expect(idOf(ended(hosted)[0]!, 'turn')).toBe(idOf(left[0]!, 'turn'));
+  expect(outcome(ended(hosted)[0]!.body)).toEqual({ text: 'launched' });
+  expect((hosted.background.at(-1)!.body as { content: Turn }).content.jobs?.map(({ key, state }) => [key, state])).toEqual([['job-1', 'ended']]);
+  await killed(hosted);
+});
+
+it('takes over a turn retried on a new process where House had not answered a question of the process before it, which it asks no second time', async () => {
+  const hosted = await claude();
+  const left = leftUnanswered(hosted, 'agent_update.session_ask', 1);
+  await retriedOnANewProcess(hosted, '@abandon 100\n@say launched');
+  expect(left).toHaveLength(1);
+
+  await next(hosted);
+  await takenOverAndEnded(hosted);
+
+  expect(hosted.interactions).toEqual([]);
+  expect(answered(hosted)).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
+  await killed(hosted);
+});
+
+const SLEPT = sessionUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/png', data: Buffer.from('slept').toString('base64') } });
+
+function declared(hosted: Hosted, request: Received): { body: unknown } {
+  const { bytes, sha256 } = request.body as { bytes: number; sha256: string };
+  return { body: hosted.store.declare({ bytes, sha256, path: `version-${idOf(request, 'name')}` }, 32) };
+}
+
+async function noted(hosted: Hosted, key: string): Promise<void> {
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.startsWith('n') && entry.includes(`"${key}"`)));
+}
+
+it.each<[string, 'turns/start' | 'turns/end', number]>([
+  ['the end of the turn before it', 'turns/end', 1],
+  ['its start', 'turns/start', 2],
+])('takes over no turn retried on a new process where House had not answered %s and the record of an earlier Kit does not say what it was', async (_what, path, nth) => {
+  const hosted = await claude();
+  const left = leftUnanswered(hosted, path, nth);
+  await retriedOnANewProcess(hosted, '@say launched');
+  expect(left).toHaveLength(1);
+
+  await next(hosted, () => rewritten(hosted, () => ({ unanswered: undefined })));
+  await until(() => restartReports(hosted.house)[0]);
+
+  takenOver(hosted);
+  await noneHeld(hosted.home);
+});
+
+it('takes over a turn where the record of an earlier Kit names an unanswered question the log does not lead to', async () => {
+  const hosted = await claude();
+  const turn = await running(hosted, '@gate restarted\n@say done');
+
+  await next(hosted, () => rewritten(hosted, () => ({ unconfirmed: ['agent_update.session_ask gone'] })));
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'restarted');
+
+  expect(idOf(await until(() => ended(hosted)[0]), 'turn')).toBe(turn);
+  await killed(hosted);
+});
+
+it('takes over a turn retried on a new process where House answered only then that the turn before it is a Run’s', async () => {
+  const hosted = await claude();
+  const answer = Promise.withResolvers<void>();
+  let asked = 0;
+  hosted.house.route('POST', '/kit/turns/start', async (request) => {
+    hosted.turns.push(request);
+    if (++asked > 1) return { body: {} };
+    await answer.promise;
+    return { body: { run: true } };
+  });
+  await retriedOnANewProcess(hosted, '@say launched');
+  answer.resolve();
+  await noted(hosted, 'run');
+
+  await next(hosted);
+  await takenOverAndEnded(hosted);
+
+  await killed(hosted);
+});
+
+it('takes over a turn retried on a new process where an image of the turn before it was saved only then', async () => {
+  const hosted = await claude();
+  const answer = Promise.withResolvers<void>();
+  hosted.house.route('POST', '/kit/turns/images/declare', async (request) => {
+    await answer.promise;
+    return declared(hosted, request);
+  });
+  await retriedOnANewProcess(hosted, `${SLEPT}\n@say launched`);
+  answer.resolve();
+  await noted(hosted, 'arrived');
+  await until(() => answered(hosted).includes('end 1'));
+
+  await next(hosted);
+  await takenOverAndEnded(hosted);
+
+  await killed(hosted);
+});
+
+it.each<[string, string]>([
+  ['the declaration of an image', 'turns/images/declare'],
+  ['the end of an image’s upload', 'uploads/finish'],
+])('tells House that an image of the turn before a retried one was not saved, where House had not answered %s at the restart', async (_what, path) => {
+  const hosted = await claude();
+  let left = 0;
+  hosted.house.route('POST', '/kit/turns/images/declare', (request) => declared(hosted, request));
+  hosted.house.route('POST', `/kit/${path}`, () => {
+    left++;
+    return new Promise<never>(() => undefined);
+  });
+  await retriedOnANewProcess(hosted, `${SLEPT}\n@say launched`);
+  expect(left).toBe(1);
+  expect(ended(hosted)).toEqual([]);
+
+  await next(hosted);
+  await takenOverAndEnded(hosted);
+
+  expect(parts(ended(hosted)[0]!).at(-1)).toEqual({ type: 'notice', kind: 'error', text: 'image-1.png was not saved: Kit restarted before House took it' });
+  await killed(hosted);
+});
+
+it('tells House the start of a turn a Codex steer began with the message that started it, where House had not answered it before a later turn was retried on a new process', async () => {
+  const hosted = await hostedOn(CODEX);
+  const left = leftUnanswered(hosted, 'turns/start', 2);
+  await running(hosted, '@gate go\n@say first');
+  await gate(hosted, 'hold-steering');
+  directed(hosted, '@say steered');
+  await until(async () => (await steers(hosted))[0]);
+  await gate(hosted, 'go');
+  await until(() => ended(hosted)[0]);
+  await rm(join(hosted.home, 'hold-steering'));
+  await until(() => left[0]);
+  await retriedOnANewProcess(hosted, '@say later');
+
+  await next(hosted);
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'restarted');
+  await until(() => ended(hosted).length === 4);
+
+  expect(left[0]!.body).toHaveProperty('message_id');
+  expect(starts(hosted).find((start) => idOf(start, 'turn') === idOf(left[0]!, 'turn'))!.body).toEqual(left[0]!.body);
+  await killed(hosted);
+});

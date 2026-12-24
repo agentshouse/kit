@@ -26,6 +26,7 @@ export interface HandedOver {
   turns: string[];
   acted: number;
   unconfirmed: string[];
+  unanswered?: Record<string, object>;
   harness_session: string;
   directory: string;
   route: LaunchRoute;

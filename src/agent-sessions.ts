@@ -351,6 +351,7 @@ class Turn {
   ended = false;
   quietUntil = Infinity;
   images = 0;
+  readonly unsaved = new Map<number, string>();
   readonly uploads: Promise<unknown>[] = [];
   readonly returns: Promise<unknown>[] = [];
   reported: Promise<unknown> = Promise.resolve();
@@ -466,6 +467,7 @@ class AgentSession {
   held: HeldProcess | null = null;
   repeating: Repeating | null = null;
   readonly unconfirmed: string[] = [];
+  readonly saying = new Map<string, () => object>();
   reporting = 0;
   readonly reportedRestart = Promise.withResolvers<void>();
   adopted: Promise<unknown> = Promise.resolve();
@@ -482,6 +484,14 @@ function noted(repeating: Repeating, key: string): Fields {
   const ahead = repeating.own.findIndex((one) => 'note' in one && key in one.note);
   if (ahead === -1) throw new Error(`its log names no ${key}`);
   return (repeating.own.splice(ahead, 1)[0] as { note: Fields }).note;
+}
+
+function imageName(image: number, mediaType: string): string {
+  return `image-${image}.${mediaType.split('/')[1]}`;
+}
+
+function unsavedImages(turn: Turn): PartOf<'notice'>[] {
+  return [...turn.unsaved.values()].map((name) => ({ type: 'notice', kind: 'error', text: `${name} was not saved: Kit restarted before House took it` }));
 }
 
 function askAct(interactionId: string): string {
@@ -627,8 +637,9 @@ export class AgentSessions {
   }
 
   handedOver(): HandedOver[] {
-    return [...this.agentSessions.values()].flatMap(({ id, held, running, released, turns, unconfirmed }) => {
+    return [...this.agentSessions.values()].flatMap(({ id, held, running, released, turns, unconfirmed, saying }) => {
       if (held === null || running === null || !released.signal.aborted) return [];
+      const unanswered = [...new Set(unconfirmed)].flatMap((name) => (saying.has(name) ? [[name, saying.get(name)!()] as const] : []));
       return [
         {
           session: id,
@@ -641,6 +652,7 @@ export class AgentSessions {
           turns: [...turns].map((turn) => turn.id),
           acted: held.acted,
           unconfirmed: [...new Set(unconfirmed)],
+          ...(unanswered.length === 0 ? {} : { unanswered: Object.fromEntries(unanswered) }),
           harness_session: running.sessionId,
           directory: running.directory,
           route: running.route,
@@ -690,7 +702,8 @@ export class AgentSessions {
     if (handed.acted > lines) throw new Error('its process holder’s log ends before what the earlier Kit read of it');
     const repeating: Repeating = { own, reached: [], unconfirmed: [...handed.unconfirmed], turns: new Map(), images: new Map(), steering: [], sets: null, setting: new Map() };
     agentSession.repeating = repeating;
-    agentSession.reports = agentSession.reportedRestart.promise;
+    const left: [string, object][] = [];
+    agentSession.reports = agentSession.reportedRestart.promise.then(() => this.sendLeft(agentSession, left));
     agentSession.session = handed.harness_session;
     const { route } = handed;
     const reader = readerFor(route.harness);
@@ -717,7 +730,9 @@ export class AgentSessions {
     agentSession.running = running;
     await taken.repeated;
     const turns = [...agentSession.turns].map((turn) => turn.id);
-    if (turns.join() !== handed.turns.join() || repeating.unconfirmed.length > 0) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
+    const untellable = repeating.unconfirmed.some((name) => name.startsWith('turns/') && handed.unanswered?.[name] === undefined);
+    if (turns.join() !== handed.turns.join() || untellable) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
+    this.leftBehind(agentSession, repeating.unconfirmed, handed.unanswered ?? {}, left);
     running.bridge = await openBridgeAgain(this.kit.copies, this.kit.waits, agentSession.id, { socket: handed.bridge, port: handed.git_port, secret: handed.git_secret });
     void adapter.exited.then(() => running.bridge.close());
     await this.kit.copies.worksIn(agentSession.id, handed.directory);
@@ -729,6 +744,46 @@ export class AgentSessions {
     void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
   }
 
+  private leftBehind(agentSession: AgentSession, unreached: readonly string[], unanswered: Record<string, object>, left: [string, object][]): void {
+    for (const name of unreached) {
+      const body = unanswered[name];
+      if (body === undefined) continue;
+      left.push([name, body]);
+      agentSession.saying.set(name, () => body);
+      agentSession.reporting++;
+    }
+    agentSession.unconfirmed.unshift(...left.map(([name]) => name));
+  }
+
+  private async sendLeft(agentSession: AgentSession, left: readonly [string, object][]): Promise<void> {
+    for (const [name, body] of left) {
+      const act = name.slice(0, name.indexOf(' ')) as TurnAct;
+      try {
+        const answer = await this.kit.house.deliver(act, body as KitActRequest<TurnAct>);
+        const turn = [...agentSession.turns].find(({ id }) => name === `turns/start ${id}`);
+        if (turn !== undefined && (answer as KitActAnswer<'turns/start'>).run === true) this.reportsRun(agentSession, turn);
+      } catch (error) {
+        if (unserved()) return never();
+        logged(error as Error);
+      }
+      this.answeredFor(agentSession, name);
+    }
+  }
+
+  private answeredFor(agentSession: AgentSession, name: string | null): void {
+    agentSession.reporting--;
+    if (name !== null) {
+      agentSession.unconfirmed.splice(agentSession.unconfirmed.indexOf(name), 1);
+      if (!agentSession.unconfirmed.includes(name)) agentSession.saying.delete(name);
+    }
+    this.changed(agentSession);
+  }
+
+  private reportsRun(agentSession: AgentSession, turn: Turn): void {
+    turn.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
+    this.note(agentSession, { run: turn.id });
+  }
+
   private repeat(agentSession: AgentSession, repeating: Repeating): Repeat {
     const { reached, turns } = repeating;
     const running = () => agentSession.running!;
@@ -736,15 +791,19 @@ export class AgentSessions {
       note: (note) => {
         if ('state' in note) agentSession.state = note.state;
         else if ('continues' in note) this.continues(agentSession, repeating, note);
-        else if ('arrived' in note) {
-          const image = `${note.turn} ${note.image}`;
-          turns.get(note.turn)!.content.arrived(note.arrived);
-          repeating.images.get(image)?.arrived();
-          repeating.images.delete(image);
-        } else if ('run' in note) turns.get(note.run)!.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
-        else if ('stopped' in note) turns.get(note.stopped)!.stopped = true;
-        else if ('ended' in note) this.end(agentSession, turns.get(note.ended)!, null);
-        else if ('asked' in note) {
+        else if ('arrived' in note || 'run' in note || 'stopped' in note || 'ended' in note) {
+          const turn = turns.get(note.turn ?? note.run ?? note.stopped ?? note.ended);
+          if (turn === undefined) return;
+          if ('arrived' in note) {
+            const image = `${note.turn} ${note.image}`;
+            turn.content.arrived(note.arrived);
+            turn.unsaved.delete(note.image);
+            repeating.images.get(image)?.arrived();
+            repeating.images.delete(image);
+          } else if ('run' in note) turn.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
+          else if ('stopped' in note) turn.stopped = true;
+          else this.end(agentSession, turn, null);
+        } else if ('asked' in note) {
           const untold = repeating.unconfirmed.indexOf(askAct(note.asked));
           if (untold !== -1) repeating.unconfirmed.splice(untold, 1);
         } else if ('sets' in note) repeating.sets = note.sets;
@@ -1519,6 +1578,7 @@ export class AgentSessions {
     subject: string | null,
     request: () => KitActRequest<Act> | Promise<KitActRequest<Act>>,
     current?: () => boolean,
+    said?: () => object,
   ): Promise<KitActAnswer<Act>> {
     const { repeating, unconfirmed } = agentSession;
     const named = subject === null ? null : `${act} ${subject}`;
@@ -1528,6 +1588,7 @@ export class AgentSessions {
       repeating.unconfirmed.splice(confirmed, 1);
     }
     if (named !== null) unconfirmed.push(named);
+    if (named !== null && said !== undefined) agentSession.saying.set(named, said);
     agentSession.reporting++;
     const asked = request();
     const delivered = agentSession.reports.then(async () => {
@@ -1540,11 +1601,7 @@ export class AgentSessions {
     });
     agentSession.reports = delivered
       .catch(() => undefined)
-      .finally(() => {
-        agentSession.reporting--;
-        if (named !== null) unconfirmed.splice(unconfirmed.indexOf(named), 1);
-        this.changed(agentSession);
-      });
+      .finally(() => this.answeredFor(agentSession, named));
     return delivered;
   }
 
@@ -1578,14 +1635,14 @@ export class AgentSessions {
     const steering = agentSession.steering;
     agentSession.steering = null;
     steering?.claim(turn);
-    const request = Promise.resolve(prompted === undefined ? (steering?.opened ?? null) : prompted).then((messageId) => ({
-      ...turnOf(agentSession, turn),
-      ...(messageId === null ? {} : { message_id: messageId }),
-    }));
-    const started = this.deliver(agentSession, 'turns/start', turn.id, () => request).then((answer) => {
-      if (answer.run !== true) return;
-      turn.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
-      this.note(agentSession, { run: turn.id });
+    let opening = prompted ?? null;
+    const starting = () => ({ ...turnOf(agentSession, turn), ...(opening === null ? {} : { message_id: opening }) });
+    const request = Promise.resolve(prompted === undefined ? (steering?.opened ?? null) : prompted).then((messageId) => {
+      opening = messageId;
+      return starting();
+    });
+    const started = this.deliver(agentSession, 'turns/start', turn.id, () => request, undefined, starting).then((answer) => {
+      if (answer.run === true) this.reportsRun(agentSession, turn);
     });
     turn.reported = started.catch(logged);
     this.stated(agentSession, { suggestion: null });
@@ -1624,14 +1681,14 @@ export class AgentSessions {
     agentSession.tokens = [];
     if (tokens.length > 0) this.stated(agentSession, { tokens: addedTokens(agentSession.state.tokens, tokens) });
     const { state } = agentSession;
-    const body = () =>
-      Promise.allSettled([...turn.uploads, ...turn.returns]).then(() => ({
-        ...turnOf(agentSession, turn),
-        content: { parts: turn.content.parts, tokens, state, ...background } satisfies TurnContent,
-        ...(failed === null ? {} : { failed: failed.failure }),
-        ...(engineChanged ? { engine_changed: true as const } : {}),
-      }));
-    void this.deliver(agentSession, 'turns/end', turn.id, body).catch(logged);
+    const said = () => ({
+      ...turnOf(agentSession, turn),
+      content: { parts: [...turn.content.parts, ...unsavedImages(turn)], tokens, state, ...background } satisfies TurnContent,
+      ...(failed === null ? {} : { failed: failed.failure }),
+      ...(engineChanged ? { engine_changed: true as const } : {}),
+    });
+    const body = () => Promise.allSettled([...turn.uploads, ...turn.returns]).then(said);
+    void this.deliver(agentSession, 'turns/end', turn.id, body, undefined, said).catch(logged);
     this.next(agentSession);
     this.changed(agentSession);
   }
@@ -1650,7 +1707,8 @@ export class AgentSessions {
         turn.backgroundQueued = false;
         return { ...turnOf(agentSession, turn), content: turn.background.taken() };
       });
-    void this.deliver(agentSession, 'turns/end', subject, body).catch(logged);
+    const said = () => ({ ...turnOf(agentSession, turn), content: filled(turn.background.all()) });
+    void this.deliver(agentSession, 'turns/end', subject, body, undefined, said).catch(logged);
   }
 
   private prompt(agentSession: AgentSession, prompt: ContentBlock[], messageId: string | null, taken: () => void): Turn {
@@ -1943,6 +2001,7 @@ export class AgentSessions {
 
   private image(agentSession: AgentSession, turn: Turn, data: string, mediaType: string): Promise<void> {
     const image = ++turn.images;
+    turn.unsaved.set(image, imageName(image, mediaType));
     if (agentSession.repeating === null) return this.saved(agentSession, turn, image, data, mediaType);
     const { promise, resolve } = Promise.withResolvers<void>();
     agentSession.repeating.images.set(`${turn.id} ${image}`, {
@@ -1954,12 +2013,13 @@ export class AgentSessions {
 
   private arrived(agentSession: AgentSession, turn: Turn, image: number, part: PartOf<'image'> | PartOf<'notice'>): void {
     turn.content.arrived(part);
+    turn.unsaved.delete(image);
     this.note(agentSession, { arrived: part, turn: turn.id, image });
   }
 
   private async saved(agentSession: AgentSession, turn: Turn, image: number, data: string, mediaType: string): Promise<void> {
     const bytes = Buffer.from(data, 'base64');
-    const name = `image-${image}.${mediaType.split('/')[1]}`;
+    const name = imageName(image, mediaType);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     try {
       const declared = (await this.deliver(agentSession, 'turns/images/declare', null, () => ({
