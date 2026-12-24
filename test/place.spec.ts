@@ -1,12 +1,12 @@
 import { execFile, spawnSync } from 'node:child_process';
-import { lstat, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
-import { temporaryHome } from './kit.ts';
+import { accountOf, temporaryHome } from './kit.ts';
 import { ADAPTED, placing, released, releasedOnNode, served, sha256 } from './release.ts';
 
 interface Served {
@@ -98,6 +98,27 @@ it('places a newer release beside the one that runs without writing into its dir
   expect(await place(await placing(three!), house.origin, prefix)).toMatchObject({ status: 0, stderr: '' });
   expect((await readdir(join(prefix, 'releases'))).sort()).toEqual([two!.version, three!.version]);
   expect(started(prefix)).toBe(`${prefix}/releases/${three!.version}/bin/node|// house ${three!.version}|status|1|${prefix}\n`);
+});
+
+it('keeps a release a process holder runs from through each placement, and removes it at the next one once none does', async () => {
+  const [one, two, three, four] = await Promise.all(['0.2.1-c000000000001', '0.2.1-c000000000002', '0.2.1-c000000000003', '0.2.1-c000000000004'].map(released));
+  const house = await building(served(one!, two!, three!, four!));
+  const home = await temporaryHome();
+  const prefix = join(home, 'kit');
+  const placed = async (release: typeof one) => {
+    expect(await place(await placing(release!), house.origin, prefix, { HOME: accountOf(home) })).toMatchObject({ status: 0, stderr: '' });
+    return (await readdir(join(prefix, 'releases'))).sort();
+  };
+  const holders = join(home, 'process-holders', one!.version);
+  await mkdir(holders, { recursive: true });
+  await writeFile(join(holders, 'held.log'), '');
+  await placed(one);
+  await placed(two);
+
+  expect(await placed(three)).toEqual([one!.version, two!.version, three!.version]);
+  await rm(join(holders, 'held.log'));
+
+  expect(await placed(four)).toEqual([three!.version, four!.version]);
 });
 
 it('leaves the launcher starting the release that runs and records the one it placed where the Kit that places it turns the link itself, and turns the link at once for a Kit that does not', async () => {
