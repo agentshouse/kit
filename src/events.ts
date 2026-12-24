@@ -286,7 +286,7 @@ abstract class Reader {
   private readonly seenOptions = new Map<string, unknown>();
   private readonly requestedOptions = new Map<string, unknown>();
   private readonly compactions = new Set<string>();
-  private readonly turns = new Set<string>();
+  protected readonly turns = new Set<string>();
   private readonly edits = new Map<string, readonly FileLines[]>();
   protected abstract readonly watchedOptions: Record<string, NoticeKind>;
 
@@ -605,9 +605,9 @@ class ClaudeReader extends Reader {
   }
 
   protected override update(update: Fields, parent: string | null): Event[] {
-    if (update.sessionUpdate === 'async_task_progress' && update.description === SCHEDULE_FIRED) return this.due(true);
-    if (update.sessionUpdate !== 'usage_update' || update.cost === undefined) return super.update(update, parent);
-    return [...super.update(update, parent), ...this.cycleEnded()];
+    const events = super.update(update, parent);
+    if (update.description === SCHEDULE_FIRED && this.turns.has(update.asyncTaskId)) return [...events, ...this.due(true)];
+    return update.sessionUpdate === 'usage_update' && update.cost !== undefined ? [...events, ...this.cycleEnded()] : events;
   }
 
   private cycleEnded(): Event[] {

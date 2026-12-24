@@ -762,7 +762,8 @@ const FIRES = fileURLToPath(new URL('./fixtures/events/claude-schedule-fires.jso
 const MADE = `@play ${FIRES} 0 23`;
 const FIRST_FIRING = `@play ${FIRES} 23 35`;
 const SECOND_FIRING = `@play ${FIRES} 35 47`;
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 
 it('ends a schedule that repeats as it fires for the last time, the first time seven days or more after Claude Code made it, and at no turn before', async () => {
   const { shift, hosting } = await clocked();
@@ -773,10 +774,10 @@ it('ends a schedule that repeats as it fires for the last time, the first time s
   ];
   const later = job('call-later', 'schedule', 'running', { next: '2200-01-01T00:00:00.000Z', asks: 'Check later' });
 
-  const made = [MADE, ...scheduled('later', { recurring: true, nextFireAt: 7_258_118_400_000 }), `@unprompted 0 @gate day;${FIRST_FIRING};@gate week;${SECOND_FIRING}`];
+  const made = [MADE, ...scheduled('later', { recurring: true, nextFireAt: 7_258_118_400_000 }), `@unprompted 0 @gate before;${FIRST_FIRING};@gate week;${SECOND_FIRING}`];
   expect(await jobsIn(hosted, made)).toEqual([...minutely('running', '2026-12-24T17:35:10.182Z', '2026-12-24T17:35:07.378Z'), later]);
-  await shift(DAY);
-  await gate(hosted, 'day');
+  await shift(7 * DAY - HOUR);
+  await gate(hosted, 'before');
   await ends(hosted, 2);
   await until(() => hosted.background[0]);
   await shift(7 * DAY);
@@ -790,6 +791,26 @@ it('ends a schedule that repeats as it fires for the last time, the first time s
   expect(byKey(hosted.background.flatMap(jobsAfter))).toEqual(byKey(minutely('ended', null, null)));
   expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(turns[0]!, 'turn')]));
   await until(() => hosted.connection.oneWayCalls.some(({ state }) => (state as Turn['state'] | undefined)?.running.some(({ kind, count }) => kind === 'schedule' && count === 1)));
+});
+
+const FIRES_BESIDE = fileURLToPath(new URL('./fixtures/events/claude-schedule-fires-beside-helper.jsonl', import.meta.url));
+
+it('ends a schedule as it fires for the last time beside a sub-agent that works, where Claude Code names the firing as the turn starts', async () => {
+  const { shift, hosting } = await clocked();
+  const hosted = await opened(CLAUDE, hosting);
+  const minutely = (state: Job['state'], next: string | null) => job('toolu_1_0', 'schedule', state, { next, asks: 'say one' });
+
+  expect(await jobsIn(hosted, [`@play ${FIRES_BESIDE} 0 23`, `@unprompted 0 @gate week;@play ${FIRES_BESIDE} 30 37`])).toEqual([minutely('running', '2026-12-24T18:09:00.276Z')]);
+  await jobsIn(hosted, ['@say on']);
+  await until(() => hosted.background[0]);
+  await settle();
+  expect(hosted.background.flatMap(jobsAfter)).toEqual([minutely('running', null)]);
+
+  await shift(7 * DAY);
+  await gate(hosted, 'week');
+  await ends(hosted, 3);
+  await until(() => hosted.background.flatMap(jobsAfter).at(-1)?.state === 'ended');
+  expect(hosted.background.flatMap(jobsAfter)).toEqual([minutely('running', null), minutely('ended', null)]);
 });
 
 function wakes(id: string, input: Record<string, unknown>, answer: Record<string, unknown>): string[] {
