@@ -30,7 +30,7 @@ import { unlessAborted } from './abort.ts';
 import { connected, heldProcess, signedOut, startAdapter, type Adapter } from './acp.ts';
 import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
-import { Background } from './background.ts';
+import { Background, filled } from './background.ts';
 import { openBridge, openBridgeAgain, type Bridge } from './bridge.ts';
 import { HARNESSES } from './harnesses.ts';
 import { endHolder, HeldProcess, ownEntries, type OwnEntry } from './held-process.ts';
@@ -435,6 +435,7 @@ class AgentSession {
   sending: Promise<void> | null = null;
   readonly background = new Map<string, Background>();
   latest: Turn | null = null;
+  readonly early: JobEvent[] = [];
   opening: Bridge | null = null;
   steering: Steering | null = null;
   launch: Launch | null = null;
@@ -771,7 +772,8 @@ export class AgentSessions {
   }
 
   private continues(agentSession: AgentSession, repeating: Repeating, note: Fields): void {
-    const turn = this.newTurn(agentSession, note.continues, note.parts, { subagents: note.subagents, jobs: note.jobs ?? [] });
+    const { subagents = [], jobs = [] } = note;
+    const turn = this.newTurn(agentSession, note.continues, note.parts, { subagents, jobs });
     Object.assign(turn, { tries: note.tries, images: note.images, stopped: note.stopped, prompted: true, quietUntil: note.run ? Date.now() + ACTIVITY_REPORT_MS : Infinity });
     repeating.turns.set(turn.id, turn);
     agentSession.turns.add(turn);
@@ -1295,6 +1297,7 @@ export class AgentSessions {
     const reader = readerFor(route.harness);
     reader.session = sessionId;
     agentSession.reader = reader;
+    agentSession.early.length = 0;
     const app = this.client(agentSession, route);
     const harness = await unlessAborted(this.kit.agents.harness(route.harness), agentSession.killed.signal);
     const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
@@ -1359,7 +1362,7 @@ export class AgentSessions {
       if (renames !== null && place.name !== null) {
         await step(unopened, agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
-      if (opened.sessionId !== agentSession.session) agentSession.state = QUIET;
+      if (opened.sessionId !== (agentSession.session ?? sessionId)) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       await this.kit.copies.worksIn(agentSession.id, place.directory);
@@ -1436,6 +1439,7 @@ export class AgentSessions {
     agentSession.options = null;
     for (const background of new Set(agentSession.background.values())) background.cut(running.killed && !agentSession.cutByChange ? 'stopped' : 'ended');
     agentSession.background.clear();
+    agentSession.latest = null;
     this.stated(agentSession, { running: [] });
     for (const [id, question] of this.questions) {
       if (question.agentSession === agentSession) this.questions.delete(id);
@@ -1585,7 +1589,7 @@ export class AgentSessions {
     turn.reported = started.catch(logged);
     agentSession.turn = agentSession.latest = turn;
     this.stated(agentSession, { suggestion: null });
-    for (const event of agentSession.reader?.began() ?? []) this.event(agentSession, event);
+    for (const event of [...agentSession.early.splice(0), ...(agentSession.reader?.began() ?? [])]) this.event(agentSession, event);
     this.changed(agentSession);
     return turn;
   }
@@ -1709,7 +1713,7 @@ export class AgentSessions {
     turn.content.add({ type: 'notice', kind: 'retry', text: `${errored.notice} (try ${turn.tries} of ${TRIES})` });
     if (retired !== null) {
       const { id, content, background, tries, images, stopped, quietUntil } = turn;
-      this.note(agentSession, { continues: id, parts: content.parts, ...background.all(), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
+      this.note(agentSession, { continues: id, parts: content.parts, ...filled(background.all()), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
     }
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
     this.next(agentSession);
@@ -1918,10 +1922,14 @@ export class AgentSessions {
     if (whole) background?.worked(key);
   }
 
-  private job(agentSession: AgentSession, { key, parent, told, state }: JobEvent): void {
+  private job(agentSession: AgentSession, event: JobEvent): void {
+    const { key, parent, told, state } = event;
     const { background, turn, latest } = agentSession;
     const starting = background.get(key) ?? (parent === null ? undefined : background.get(parent)) ?? (turn ?? latest)?.background;
-    if (starting === undefined) return;
+    if (starting === undefined) {
+      agentSession.early.push(event);
+      return;
+    }
     background.set(key, starting);
     starting.job(key, told, state);
   }

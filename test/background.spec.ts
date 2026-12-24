@@ -13,7 +13,7 @@ import {
   type Turn,
   type TurnBackground,
 } from '@agentshouse/session-content';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Answer, type Received } from './double.ts';
@@ -519,7 +519,6 @@ function everythingSent(hosted: Hosted): string {
 const LABELLED = { label: 'Sleep for 8 seconds in background', ...ALONE };
 const TICKS = { label: 'Watch the ticks' };
 const TINY = { label: 'One tiny agent' };
-const NEXT = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 const HELD_COMMAND = 'exec-04988e30-2e21-4685-ba19-efdf0faefca6';
 const GROK_COMMAND = 'da213ba7-dfab-4221-8bd1-ed90e83bc0f6';
 const GROK_SCHEDULE = '01a12695-3630-7f63-9d9c-f9180af1cc14';
@@ -549,7 +548,7 @@ it.each([
   ],
   ['claude-monitor', CLAUDE, [job('b2wsd4l3d', 'monitor', 'running', TICKS)], [job('b2wsd4l3d', 'monitor', 'ended', TICKS)], null],
   ['claude-schedule', CLAUDE, [job('toolu_01WQJbqWn69mdzyaC7y7Mu5F', 'schedule', 'stopped', { next: '2027-01-01T03:30:00.000Z', asks: 'say hi' })], [], null],
-  ['claude-wakeup', CLAUDE, [job('toolu_1_0', 'schedule', 'running', { next: NEXT, asks: 'check the build', label: 'Waiting for the build' })], [], null],
+  ['claude-wakeup', CLAUDE, [job('toolu_1_0', 'schedule', 'running', { next: '2026-12-24T16:08:00.000Z', asks: 'check the build', label: 'Waiting for the build' })], [], null],
   ['codex-terminal', CODEX, [job(HELD_COMMAND, 'shell', 'running', ALONE)], [job(HELD_COMMAND, 'shell', 'ended', ALONE)], 'sleep 25'],
   [
     'grok-background',
@@ -598,6 +597,34 @@ it.each([
     if (command !== null) expect(everythingSent(hosted)).not.toContain(command);
   },
 );
+
+const KEPT = emit('_x.ai/scheduled_task_created', { update: { sessionUpdate: 'scheduled_task_created', task_id: 'task-kept', prompt: 'say hi', human_schedule: 'every 10 minutes', next_fire_at: '2200-01-01T00:00:00.563565570+00:00' } });
+const GOES_ON = [job('task-kept', 'schedule', 'running', { next: '2200-01-01T00:00:00.563Z', asks: 'say hi' })];
+const EXPIRED = [job('01a2a902-b15c-70e2-aa40-1261868057df', 'schedule', 'ended', { next: '2026-12-16T17:14:15.708Z', asks: 'say hi' })];
+
+it.each([
+  ['a schedule that goes on', 'its Kit restarted', KEPT, GOES_ON],
+  ['a schedule that goes on', 'a Kill', KEPT, GOES_ON],
+  ['a schedule that expired', 'its Kit restarted', '@replay grok-schedule-expired', EXPIRED],
+  ['no workflow its end interrupted', 'a Kill', '@replay grok-workflow-interrupted', []],
+] as [string, string, string, Job[]][])('sends %s, which Grok Build tells of as a chat opens again after %s, with the turn that opens it', async (_what, by, told, jobs) => {
+  const hosted = await opened(GROK);
+  expect(await jobsIn(hosted, ['@say made'])).toBeUndefined();
+  if (by === 'a Kill') {
+    hosted.call({ kind: 'kill' });
+    await hosted.result(lastCall());
+  } else await hosted.restart();
+  await writeFile(join(hosted.home, 'resume-tells'), told);
+
+  const { sessionId } = (await hosted.adapterLog()).find(({ method }) => method === 'session/new')!;
+  hosted.call({ kind: 'message', text: '@say on', first: false, harness_session_id: sessionId });
+  const [, on] = await ends(hosted, 2);
+  expect(contentOf(on!).jobs ?? []).toEqual(jobs);
+  expect(contentOf(on!).state.running).toEqual(countsOf(jobs));
+  expect((await hosted.adapterLog()).filter(({ method }) => method === 'session/resume')).toHaveLength(1);
+  await settle();
+  expect(hosted.background).toEqual([]);
+});
 
 function byKey(jobs: readonly Job[]): Record<string, Job> {
   return Object.fromEntries(jobs.map((one) => [one.key, one]));
@@ -703,6 +730,29 @@ it('ends a schedule that runs once with the turn that starts when it was due, an
   ]);
 });
 
+function wakes(id: string, input: Record<string, unknown>, answer: Record<string, unknown>): string[] {
+  const _meta = { claudeCode: { toolName: 'ScheduleWakeup' } };
+  return [
+    update({ sessionUpdate: 'tool_call', toolCallId: id, title: 'ScheduleWakeup', kind: 'other', status: 'pending', rawInput: { prompt: 'Check the build', ...input }, _meta }),
+    raw({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'Scheduled' }] }, tool_use_result: answer }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' }),
+  ];
+}
+
+it.each([
+  ['the next one it sets', { reason: 'Still building' }, { scheduledFor: 7_258_118_460_000 }, [job('call-next', 'schedule', 'running', { next: '2200-01-01T00:01:00.000Z', asks: 'Check the build', label: 'Still building' })]],
+  ['a loop that reached its longest time', {}, { scheduledFor: 0 }, []],
+  ['a loop its Agent stops', { stop: true }, { scheduledFor: 0 }, []],
+] as [string, Record<string, unknown>, Record<string, unknown>, Job[]][])('reads the wake-up Claude Code waits for stopped at %s, since it waits for one at a time', async (_by, input, answer, after) => {
+  const hosted = await opened(CLAUDE);
+
+  expect(await jobsIn(hosted, [...wakes('call-first', {}, { scheduledFor: 7_258_118_400_000 }), ...wakes('call-next', input, answer), '@say done'])).toEqual([
+    job('call-first', 'schedule', 'stopped', { next: '2200-01-01T00:00:00.000Z', asks: 'Check the build' }),
+    ...after,
+  ]);
+  expect(contentOf(ended(hosted)[0]!).state.running).toEqual(countsOf(after));
+});
+
 it.each([
   ['a Kill', { kind: 'kill' }, 'stopped'],
   ["a change of the chat's Engine", { kind: 'change_engine' }, 'ended'],
@@ -743,10 +793,7 @@ it('tells House after a planned restart the end of a job of an ended turn and of
   await killed(hosted);
 });
 
-it.each([
-  ['this release', (log: string) => log, [job('job-1', 'shell', 'ended', ALONE)]],
-  ['one that kept no jobs', (log: string) => log.replace(/"jobs":\[[^\]]*\],/, (jobs) => ' '.repeat(jobs.length)), undefined],
-] as const)("takes over a turn that goes on after an error with the jobs the log of %s names", async (_release, logged, jobs) => {
+it('takes over a turn that goes on after an error with the jobs of the process before it', async () => {
   const hosted = await opened(CLAUDE);
   await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail Overloaded' }));
   await writeFile(join(hosted.home, 'unscripted'), '@say going on\n@gate restarted\n@say done');
@@ -754,15 +801,11 @@ it.each([
   await until(async () => (await hosted.adapterLog()).filter(({ method }) => method === 'session/prompt').length === 2);
   await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('"text":"going on"')));
 
-  await next(hosted, async () => {
-    const { log, entries } = await held(hosted);
-    expect(entries.join('\n')).toContain('"jobs":[{"key":"job-1"');
-    await writeFile(log, logged(await readFile(log, 'utf8')));
-  });
+  await next(hosted);
   await gate(hosted, 'restarted');
 
   const [end] = await ends(hosted, 1);
   expect(contentOf(end!).parts.at(-1)).toEqual(textPart('going ondone'));
-  expect(contentOf(end!).jobs).toEqual(jobs);
+  expect(contentOf(end!).jobs).toEqual([job('job-1', 'shell', 'ended', ALONE)]);
   await killed(hosted);
 });

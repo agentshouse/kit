@@ -736,7 +736,7 @@ const app = agent({ name: 'adapter-double' })
     }
     return { sessionId, configOptions: options() };
   })
-  .onRequest('session/resume', async ({ params }) => {
+  .onRequest('session/resume', async ({ params, client }) => {
     await configured;
     log({ method: 'session/resume', params });
     // Twenty milliseconds resumes the held session as soon as the spec removes its file.
@@ -748,6 +748,8 @@ const app = agent({ name: 'adapter-double' })
     }
     if (existsSync(join(home, 'signed-out'))) throw RequestError.authRequired();
     if (unwritten().includes(params.sessionId)) throw neverWritten(params.sessionId);
+    const told = join(home, 'resume-tells');
+    if (existsSync(told)) await directive(client, params.sessionId, readFileSync(told, 'utf8'));
     return { configOptions: options() };
   })
   .onRequest('session/set_config_option', async ({ params }) => {

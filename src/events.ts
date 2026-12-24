@@ -123,10 +123,9 @@ const ENDED: Record<string, Status> = { completed: 'done', failed: 'failed', sto
 const NOTICES: Record<string, NoticeKind> = { info: 'info', warning: 'warning', error: 'error' };
 // Claude Code names its limit windows without their length, so the Kit holds the length each name stands for.
 const WINDOW_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
-const WAKEUP = /Next wakeup scheduled for \d\d:\d\d:\d\d \(in (\d+)s\)/;
 const CHILD_UPDATES = new Set(['agent_message_chunk', 'tool_call', 'tool_call_update', 'async_task_spawned', 'async_task_state_update']);
 const GROK_JOBS = new Set(['_x.ai/task_backgrounded', '_x.ai/task_completed', '_x.ai/monitor_event']);
-const GROK_WORKFLOW_ENDED: Record<string, Status> = { complete: 'done', failed: 'failed', cancelled: 'stopped' };
+const GROK_WORKFLOW_ENDED: Record<string, Status> = { complete: 'done', interrupted: 'done', failed: 'failed', cancelled: 'stopped' };
 
 function startedItself(result: Fields): boolean {
   return AUTONOMOUS_ORIGINS.has(result.origin?.kind) && (result.user_message_uuids ?? []).length === 0;
@@ -163,13 +162,6 @@ function joined(held: Lifetimes | null | undefined, more: Lifetimes | null): Lif
   if (held === undefined) return more;
   if (held === null || more === null) return null;
   return { cache_write_5m: held.cache_write_5m + more.cache_write_5m, cache_write_1h: held.cache_write_1h + more.cache_write_1h };
-}
-
-function contentText(content: Fields[] | undefined): string {
-  return (content ?? [])
-    .map((entry) => (entry.type === 'content' && entry.content?.type === 'text' ? entry.content.text : ''))
-    .filter((part: string) => part !== '')
-    .join('\n');
 }
 
 function linesOf(text: string): string[] {
@@ -783,12 +775,11 @@ class ClaudeReader extends Reader {
       return this.over(this.crons.get(held.rawInput.id)!, 'stopped');
     }
     if (tool !== 'ScheduleWakeup' || this.wakeups.has(held.id)) return [];
-    if (held.rawInput?.stop === true) return [...this.wakeups].flatMap((id) => this.over(id, 'stopped'));
-    const seconds = WAKEUP.exec(contentText(held.content))?.[1];
-    if (seconds === undefined) return [];
+    const replaced = [...this.wakeups].flatMap((id) => this.over(id, 'stopped'));
+    if (held.rawInput?.stop === true || !(result.scheduledFor > 0)) return replaced;
     this.wakeups.add(held.id);
     this.once.add(held.id);
-    return this.starts(held.id, held.parent, { kind: 'schedule', next: instant(now() + Number(seconds) * 1000), asks, ...given({ label: held.rawInput?.reason }) });
+    return [...replaced, ...this.starts(held.id, held.parent, { kind: 'schedule', next: instant(result.scheduledFor), asks, ...given({ label: held.rawInput?.reason }) })];
   }
 }
 
@@ -979,7 +970,7 @@ class GrokReader extends Reader {
       case '_x.ai/scheduled_task_fired':
         return this.starts(update!.task_id, null, { kind: 'schedule', next: instant(Date.parse(update!.next_fire_at)), asks: update!.prompt });
       case '_x.ai/scheduled_task_deleted':
-        return this.over(update!.task_id, 'stopped');
+        return this.over(update!.task_id, update!.reason === 'deleted' ? 'stopped' : 'done');
       case '_x.ai/session_notification':
         return this.notification(update!);
       default:
