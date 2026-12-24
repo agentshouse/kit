@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
+import { rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -22,8 +23,15 @@ import type { RunWaits } from './run-waits.ts';
 import { WAIT_PATH } from './agent-run.ts';
 import { BRIDGE_RETURNS } from './bridge-wait.ts';
 
+interface BridgePlace {
+  socket: string;
+  port: number;
+  secret: string;
+}
+
 export interface Bridge {
   env: Record<string, string>;
+  place: BridgePlace;
   caller: Caller;
   tool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
   close(): void;
@@ -124,6 +132,11 @@ export function closeBridges(): void {
 
 export async function openBridge(copies: LocalCopies, waits: RunWaits, agentSessionId: string): Promise<Bridge> {
   return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, [dirname(installedHouse()), dirname(process.execPath), await loginPath()].join(delimiter)));
+}
+
+export async function openBridgeAgain(copies: LocalCopies, waits: RunWaits, agentSessionId: string, place: BridgePlace): Promise<Bridge> {
+  await rm(place.socket, { force: true });
+  return bridgeFor(copies, waits, agentSessionHolder(agentSessionId, null), place);
 }
 
 export function openRunBridge(copies: LocalCopies, waits: RunWaits, run: string): Promise<Bridge> {
@@ -254,7 +267,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
   return { caller, forward, write };
 }
 
-async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): Promise<Bridge> {
+async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, again?: BridgePlace): Promise<Bridge> {
   const { path } = holder;
   const { house: origin, credential } = (await readEnrolment())!;
 
@@ -273,7 +286,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
     return forward(text);
   };
 
-  const socketPath = join(socketDirectory(), `${randomUUID()}.sock`);
+  const socketPath = again?.socket ?? join(socketDirectory(), `${randomUUID()}.sock`);
   const calls = createServer(async (request, response) => {
     try {
       const path = request.url ?? '';
@@ -301,7 +314,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
 
   const app = new URL('/app/', origin).href;
   const presented = { ...holder.git, authorization: basic(credential) };
-  const secret = randomBytes(32).toString('hex');
+  const secret = again?.secret ?? randomBytes(32).toString('hex');
   const git = createServer(async (request, response) => {
     const { host, origin: page, authorization } = request.headers;
     if (page !== undefined || host !== address || !same(authorization, basic(secret))) {
@@ -315,9 +328,13 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
     }
     relay(request, response, target, { headers: presented, pass: await held() });
   });
-  git.listen(0, '127.0.0.1');
-  await once(git, 'listening');
-  const address = `127.0.0.1:${(git.address() as AddressInfo).port}`;
+  git.listen(again?.port ?? 0, '127.0.0.1');
+  await once(git, 'listening').catch((error: unknown) => {
+    calls.close();
+    throw error;
+  });
+  const { port } = git.address() as AddressInfo;
+  const address = `127.0.0.1:${port}`;
   const proxy = `http://${address}`;
 
   const bridge: Bridge = {
@@ -333,6 +350,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
       GIT_CONFIG_KEY_2: 'safe.bareRepository',
       GIT_CONFIG_VALUE_2: 'explicit',
     },
+    place: { socket: socketPath, port, secret },
     caller,
     tool: async (name, args) => {
       const forwarded = await forward(JSON.stringify(ownCall(name, args)));

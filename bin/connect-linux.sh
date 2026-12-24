@@ -175,7 +175,7 @@ place_release() {
   fi
   [[ ! -e "$bin/kit" ]] || place_launcher "$prefix" "$bin/kit" ' HOUSE_KIT_COMMAND=kit'
   for placed in "$prefix/releases"/*; do
-    [[ "${placed##*/}" == "$VERSION" || "${placed##*/}" == "$current" ]] || rm -rf "$placed"
+    [[ "${placed##*/}" == "$VERSION" || "${placed##*/}" == "$current" ]] || compgen -G "$KIT_HOME/process-holders/${placed##*/}/*.log" > /dev/null || rm -rf "$placed"
   done
   umask "$mask"
 }

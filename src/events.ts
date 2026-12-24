@@ -1,5 +1,6 @@
 import type { AvailableCommand, SessionConfigOption } from '@agentclientprotocol/sdk';
 import type { ModelTokens, PartOf, SessionState, Subagent } from '@agentshouse/session-content';
+import { now } from './clock.ts';
 import type { Called, FileLines, Kind } from './content.ts';
 
 type Fields = Record<string, any>;
@@ -521,7 +522,7 @@ class ClaudeReader extends Reader {
   }
 
   override began(): Event[] {
-    const fired = [...this.wakeups].filter(([, next]) => next <= Date.now()).map(([id]) => id);
+    const fired = [...this.wakeups].filter(([, next]) => next <= now()).map(([id]) => id);
     for (const id of fired) this.wakeups.delete(id);
     return [...super.began(), ...fired.flatMap((id) => this.forget(id))];
   }
@@ -715,7 +716,7 @@ class ClaudeReader extends Reader {
     }
     const seconds = WAKEUP.exec(contentText(held.content))?.[1];
     if (seconds === undefined) return [];
-    const next = Date.now() + Number(seconds) * 1000;
+    const next = now() + Number(seconds) * 1000;
     this.wakeups.set(held.id, next);
     return this.background(held.id, 'schedule', 'running');
   }

@@ -4,8 +4,10 @@ import { readFileSync, watch, type FSWatcher } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
+import { now } from './clock.ts';
 import { RUNNING_JOB, type Message } from './events.ts';
 import { kitHome, socketDirectory } from './home.ts';
+import { lines } from './lines.ts';
 
 type Fields = Record<string, any>;
 
@@ -171,7 +173,7 @@ class ClaudeWork extends Work {
         if (this.idle) this.answering = true;
         break;
       case 'session_state_changed':
-        if (message.state === 'running' && !this.running) this.wakeups = this.wakeups.filter((due) => due > Date.now());
+        if (message.state === 'running' && !this.running) this.wakeups = this.wakeups.filter((due) => due > now());
         this.running = message.state === 'running';
         this.idle = message.state === 'idle';
         if (this.running) this.answering = false;
@@ -216,7 +218,7 @@ class ClaudeWork extends Work {
       this.wakeups.push(Infinity);
       return;
     }
-    const fires = Date.now() + Number(time[4]) * 1000;
+    const fires = now() + Number(time[4]) * 1000;
     const due = new Date(fires);
     due.setHours(Number(time[1]), Number(time[2]), Number(time[3]), 0);
     if (due.getTime() - fires > HALF_DAY) due.setDate(due.getDate() - 1);
@@ -335,16 +337,14 @@ class CodexWork extends Work {
 
   private connected(socket: Socket): void {
     this.socket = socket;
-    let buffer = '';
+    const split = lines((line) => {
+      const message = this.parsed(line);
+      if (message !== null) this.stream(message, socket);
+    });
     socket.on('error', () => this.lose());
     socket.on('close', () => this.lose());
     socket.setEncoding('utf8').on('data', (chunk: string) => {
-      buffer += chunk;
-      for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
-        const message = this.parsed(buffer.slice(0, index));
-        buffer = buffer.slice(index + 1);
-        if (message !== null) this.stream(message, socket);
-      }
+      split(chunk);
       this.changed();
     });
   }

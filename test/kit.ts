@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
+import { endHolders } from './holders.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 
@@ -41,6 +42,7 @@ export async function cleared(folder: string): Promise<void> {
 export async function temporaryHome(): Promise<string> {
   const home = join(await temporaryDirectory(), '.agents', 'house');
   await mkdir(home, { recursive: true, mode: 0o700 });
+  onTestFinished(() => endHolders(home));
   return home;
 }
 

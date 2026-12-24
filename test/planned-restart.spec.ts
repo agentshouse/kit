@@ -1,0 +1,676 @@
+import type { Operation, Turn } from '@agentshouse/session-content';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, it, onTestFinished } from 'vitest';
+import { KIT_RELEASE } from '../src/harnesses.ts';
+import type { HandedOver } from '../src/planned-restart.ts';
+import { idOf, settle, until, type Received } from './double.ts';
+import {
+  appRemote,
+  clocked,
+  directed,
+  emit,
+  hostKit,
+  lastCall,
+  opened,
+  outcome,
+  restartReports,
+  runs,
+  textPart,
+  type Hosted,
+} from './environment.ts';
+import { CLAUDE, claude, ended, gate, held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
+import { accountOf, alive, runKit, temporaryDirectory } from './kit.ts';
+import { callUpdate, released, serveRelease } from './release.ts';
+
+const PLACED = '0.2.1-c000000000002';
+const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
+const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
+const COUNTED = { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
+const CUT = '@gate more\n@say more\n@wait';
+const ALLOW = { outcome: { outcome: 'selected', optionId: 'allow' } };
+
+async function pair(): Promise<Hosted> {
+  const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }]);
+  await opened(hosted);
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  return hosted;
+}
+
+function starts(hosted: Hosted): Received[] {
+  return hosted.turns.filter((turn) => turn.path === '/kit/turns/start');
+}
+
+function parts(turn: Received): Turn['parts'] {
+  return (turn.body as { content: Turn }).content.parts;
+}
+
+async function running(hosted: Hosted, text: string, agentSession = 'agent-session-1', agent = 'agent-1'): Promise<string> {
+  directed(hosted, text, agentSession, agent);
+  return idOf(await until(() => starts(hosted).find((turn) => idOf(turn, 'session') === agentSession)), 'turn');
+}
+
+async function saying(hosted: Hosted, text: string): Promise<void> {
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.startsWith('<') && entry.includes(`"text":${JSON.stringify(text)}`)));
+}
+
+function operations(hosted: Hosted): Operation[] {
+  return hosted.house.connections.at(-1)!.oneWayCalls.filter(({ type }) => type === 'turn').map(({ operation }) => operation as Operation);
+}
+
+async function asked(hosted: Hosted): Promise<string[]> {
+  return (await hosted.adapterLog()).filter(({ params }) => (params as { cwd?: string } | undefined)?.cwd !== hosted.home).map(({ method }) => String(method));
+}
+
+async function prompts(hosted: Hosted): Promise<string[]> {
+  return (await hosted.adapterLog()).filter(({ method }) => method === 'session/prompt').map(({ text }) => String(text));
+}
+
+async function steers(hosted: Hosted): Promise<string[]> {
+  return (await hosted.adapterLog()).filter(({ method }) => method === '_session/steering').map(({ text }) => String(text));
+}
+
+function takenOver(hosted: Hosted, ...agentSessions: string[]): void {
+  expect(restartReports(hosted.house).at(-1)).toEqual({ planned: true, ...(agentSessions.length === 0 ? {} : { taken_over: agentSessions }) });
+}
+
+it('hands a running Claude Code turn over the stop of its supervisor to the next Kit, which reports the Session taken over, sends House the whole turn and ends it once with every part once, its prompt written once', async () => {
+  const hosted = await claude();
+  const [holder] = holdersOf(hosted.home);
+  const turn = await running(hosted, '@say one\n@tool Read it\n@gate two\n@say two\n@gate three\n@say three');
+  await saying(hosted, 'one');
+  const process = (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt')!.pid as number;
+  let handed: HandedOver[] = [];
+
+  await next(hosted, async () => {
+    handed = record(hosted.home);
+    await gate(hosted, 'two');
+    await saying(hosted, 'two');
+    expect(alive(process)).toBe(true);
+  });
+
+  expect(handed).toEqual([
+    {
+      session: 'agent-session-1',
+      socket: holder!.socket,
+      interface: 1,
+      release: KIT_RELEASE,
+      bridge: expect.stringMatching(/\.sock$/),
+      git_port: expect.any(Number),
+      git_secret: expect.stringMatching(/^[0-9a-f]{64}$/),
+      turns: [turn],
+      acted: expect.any(Number),
+      unconfirmed: [],
+      harness_session: expect.stringMatching(/^session-/),
+      directory: hosted.workingDirectory,
+      route: expect.objectContaining({ agent_id: 'agent-1', harness: CLAUDE, model: 'session-model', effort: 'session-effort', afk: false }),
+    },
+  ]);
+  expect(restartReports(hosted.house)).toEqual([{}, TAKEN]);
+  await until(() => !existsSync(join(hosted.home, 'planned-restart')));
+  hosted.watch(true);
+  await until(() => operations(hosted).length === 3);
+  expect(operations(hosted)).toEqual([
+    { op: 'start', index: 0, part: textPart('one') },
+    { op: 'start', index: 1, part: COUNTED },
+    { op: 'start', index: 2, part: textPart('two') },
+  ]);
+  await gate(hosted, 'three');
+  await until(() => ended(hosted)[0]);
+  await settle();
+  expect(ended(hosted).map((end) => idOf(end, 'turn'))).toEqual([turn]);
+  expect(parts(ended(hosted)[0]!)).toEqual([textPart('one'), COUNTED, textPart('twothree')]);
+  expect(starts(hosted)).toHaveLength(1);
+  expect((await asked(hosted)).filter((method) => ['session/new', 'session/resume', 'session/prompt', 'session/cancel'].includes(method))).toEqual(['session/new', 'session/prompt']);
+  expect(hosted.house.connections.at(-1)!.oneWayCalls).toContainEqual({ type: 'process', session_id: 'agent-session-1', running: true });
+  expect(holdersOf(hosted.home).map(({ pid }) => pid)).toEqual([holder!.pid]);
+  await killed(hosted);
+  await until(() => !alive(process));
+});
+
+it('keeps the time each text of a turn first arrived through the takeover', async () => {
+  const hosted = await claude();
+  await running(hosted, '@say one\n@tool Read it\n@gate two\n@say two\n@gate three');
+  await saying(hosted, 'one');
+  const read = Date.now();
+
+  await next(hosted, async () => {
+    await gate(hosted, 'two');
+    await saying(hosted, 'two');
+  });
+  const back = Date.now();
+  await gate(hosted, 'three');
+
+  const [one, , two] = parts(await until(() => ended(hosted)[0]));
+  const [first, second] = [one, two].map((part) => Date.parse((part as { at: string }).at));
+  expect(first).toBeLessThanOrEqual(read);
+  expect(second).toBeGreaterThanOrEqual(read);
+  expect(second).toBeLessThan(back);
+  await killed(hosted);
+});
+
+it('takes over a turn whose message and output hold the characters that end a line for some readers and not in the log', async () => {
+  const hosted = await claude();
+  const broken = 'one\u2028two\u2029three\rfour';
+  await running(hosted, `@say ${broken}\n@gate go`);
+  await saying(hosted, broken);
+
+  await next(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'go');
+  expect(parts(await until(() => ended(hosted)[0]))).toEqual([textPart(broken)]);
+  await killed(hosted);
+});
+
+it('takes a turn over two planned restarts in a row, the second Kit handing over what the first left it', async () => {
+  const hosted = await claude();
+  const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
+  await saying(hosted, 'one');
+
+  await next(hosted);
+  await gate(hosted, 'two');
+  await saying(hosted, 'two');
+  await next(hosted);
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'three');
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'onetwothree' });
+  expect(idOf(ended(hosted)[0]!, 'turn')).toBe(turn);
+  expect(starts(hosted)).toHaveLength(1);
+  expect(await prompts(hosted)).toHaveLength(1);
+  directed(hosted, '@say after');
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'after' });
+  await killed(hosted);
+});
+
+it('starts and ends a turn the harness started and ended by itself while no Kit was attached, once', async () => {
+  const hosted = await claude();
+  directed(hosted, '@say one\n@unprompted 0 @gate itself; @started; @say itself; @ended');
+  await until(() => ended(hosted)[0]);
+
+  await next(hosted, async () => {
+    await gate(hosted, 'itself');
+    await saying(hosted, 'itself');
+    await settle();
+  });
+
+  await until(() => ended(hosted)[1]);
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'one' }, { text: 'itself' }]);
+  expect(starts(hosted).map((start) => idOf(start, 'turn'))).toEqual(ended(hosted).map((end) => idOf(end, 'turn')));
+  await killed(hosted);
+});
+
+it.each([
+  ['@ask', ALLOW],
+  ['@question', { action: 'accept', content: { colour: 'green' } }],
+])('answers after the restart the question %s raised before it, which reaches the same turn, House asked once', async (question, response) => {
+  const hosted = await claude();
+  const turn = await running(hosted, question);
+  const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
+
+  await next(hosted);
+  hosted.call({ kind: 'answer', interaction_id, response });
+
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: JSON.stringify(response) });
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(hosted.interactions).toHaveLength(1);
+  await killed(hosted);
+});
+
+it('asks House a question the harness raised while no Kit was attached, and takes a question answered before the restart as answered', async () => {
+  const hosted = await claude();
+  await running(hosted, '@ask\n@gate second\n@question');
+  const answer = (at: number, response: unknown) => hosted.call({ kind: 'answer', interaction_id: idOf(hosted.interactions[at]!, 'interaction_id'), response });
+  await until(() => hosted.interactions[0]);
+  answer(0, ALLOW);
+  await saying(hosted, JSON.stringify(ALLOW));
+
+  await next(hosted, async () => {
+    await gate(hosted, 'second');
+    await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('elicitation/create')));
+  });
+  await until(() => hosted.interactions[1]);
+  answer(1, { action: 'decline' });
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: `${JSON.stringify(ALLOW)}${JSON.stringify({ action: 'decline' })}` });
+  expect(hosted.interactions).toHaveLength(2);
+  await killed(hosted);
+});
+
+it('goes on with a turn whose harness stopped waiting on its question while no Kit was attached, the question answered no more', async () => {
+  const hosted = await claude();
+  // The harness stops waiting a second and a half after it asks, once the Kit that heard the question has stopped.
+  await running(hosted, '@abandon 1500\n@say after');
+  await until(() => hosted.interactions[0]);
+
+  await next(hosted, () => until(async () => (await held(hosted)).entries.some((entry) => entry.startsWith('<') && entry.includes('cancel'))));
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  expect((await hosted.adapterLog()).filter((entry) => 'abandoned' in entry)).toMatchObject([{ abandoned: 'cancelled' }]);
+  expect(hosted.interactions).toHaveLength(1);
+  await killed(hosted);
+});
+
+it('steers the message House sends once the next Kit is connected into the turn that ran on', async () => {
+  const hosted = await claude();
+  await running(hosted, '@gate go\n@say first');
+
+  await next(hosted);
+  directed(hosted, '@say steered');
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  await gate(hosted, 'go');
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'steeredfirst' });
+  expect(await steers(hosted)).toEqual(['@say steered']);
+  await killed(hosted);
+});
+
+it('writes a steer the harness had not answered at the restart no second time, and returns its result once House sends the message again', async () => {
+  const hosted = await claude();
+  await running(hosted, '@gate go\n@say first');
+  await gate(hosted, 'hold-steering');
+  directed(hosted, '@say steered');
+  const steer = lastCall();
+  await until(async () => (await steers(hosted))[0]);
+
+  await next(hosted);
+  hosted.call({ kind: 'message', input_id: steer, text: '@say steered', first: false });
+  await settle();
+  expect(hosted.results.map((result) => idOf(result, 'call'))).not.toContain(steer);
+  await rm(join(hosted.home, 'hold-steering'));
+
+  expect(await hosted.result(steer)).toEqual({});
+  await gate(hosted, 'go');
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'steeredfirst' });
+  expect(await steers(hosted)).toEqual(['@say steered']);
+  await killed(hosted);
+});
+
+it.each(['other-model', 'other-effort'])("asks the harness for the model and the effort of one call of House once, with %s unanswered at the restart, and returns the call's result once House sends it again", async (unanswered) => {
+  const hosted = await claude();
+  const settings = async () =>
+    (await hosted.adapterLog()).filter(({ method }) => method === 'session/set_config_option').flatMap(({ params }) => [(params as { value: string }).value].filter((value) => value.startsWith('other-')));
+  const chosen = { kind: 'option', model: 'other-model', effort: 'other-effort' } as const;
+  await writeFile(join(hosted.home, 'hold-option'), unanswered);
+  hosted.call(chosen);
+  const call = lastCall();
+  await until(async () => (await settings()).includes(unanswered));
+
+  await next(hosted);
+  hosted.call({ ...chosen, input_id: call });
+  await settle();
+  expect(hosted.results.map((result) => idOf(result, 'call'))).not.toContain(call);
+  await rm(join(hosted.home, 'hold-option'));
+
+  expect(await hosted.result(call)).toEqual({});
+  expect(await settings()).toEqual(['other-model', 'other-effort']);
+  await killed(hosted);
+});
+
+it('writes a message that waited in the stopped Kit behind the running turn once, when House sends it again to the next one, after that turn', async () => {
+  const hosted = await claude();
+  await running(hosted, '@say first\n@gate go');
+  directed(hosted, '/review\n@say second');
+  const waiting = lastCall();
+  await settle();
+
+  await next(hosted);
+  hosted.call({ kind: 'message', input_id: waiting, text: '/review\n@say second', first: false });
+  await settle();
+  expect(await prompts(hosted)).toHaveLength(1);
+  await gate(hosted, 'go');
+
+  await until(() => ended(hosted)[1]);
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'first' }, { text: 'second' }]);
+  expect(await prompts(hosted)).toEqual(['@say first\n@gate go', '/review\n@say second']);
+  await killed(hosted);
+});
+
+it.each([
+  ['a new process after the one it began in failed', '@fail The connection was lost'],
+  ['its process after its first prompt failed', '@sessionfailure overloaded The connection was lost'],
+])('takes over a turn that went on in %s, with what was said of it before', async (_where, failure) => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure }));
+  await writeFile(join(hosted.home, 'unscripted'), '@say again\n@gate go\n@say  on');
+  const turn = await running(hosted, '@say partial');
+  await until(async () => (await prompts(hosted))[1]);
+  await saying(hosted, 'again');
+
+  await next(hosted);
+  await gate(hosted, 'go');
+
+  const end = await until(() => ended(hosted)[0]);
+  expect(parts(end)).toEqual([textPart('partial'), { type: 'notice', kind: 'retry', text: 'The connection was lost (try 1 of 3)' }, textPart('again on')]);
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(starts(hosted)).toHaveLength(1);
+  expect(await prompts(hosted)).toHaveLength(2);
+  await killed(hosted);
+});
+
+it('interrupts after the restart the turn that ran on, and carries the message that waited behind it', async () => {
+  const hosted = await claude();
+  const turn = await running(hosted, '@say one\n@wait');
+  await saying(hosted, 'one');
+
+  await next(hosted);
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+
+  await until(() => ended(hosted)[0]);
+  expect(outcome(ended(hosted)[0]!.body)).toEqual({ text: 'one' });
+  directed(hosted, '@say after');
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'after' });
+  expect((await asked(hosted)).filter((method) => method === 'session/cancel')).toHaveLength(1);
+  await killed(hosted);
+});
+
+it.each([
+  ['start', '/kit/turns/start', '@gate go\n@say done', async (hosted: Hosted) => gate(hosted, 'go')],
+  ['end', '/kit/turns/end', '@say done', async () => {}],
+])('tells House the %s of a turn it had not confirmed at the restart in the next Kit, with the turn whole', async (_act, path, text, rest) => {
+  const hosted = await claude();
+  const unconfirmed: Received[] = [];
+  hosted.house.route('POST', path, (request) => {
+    unconfirmed.push(request);
+    return { drop: true };
+  });
+  directed(hosted, text);
+  await until(() => unconfirmed[0]);
+
+  await next(hosted, () => {
+    expect(record(hosted.home)[0]!.unconfirmed).toEqual([`${path.slice('/kit/'.length)} ${idOf(unconfirmed[0]!, 'turn')}`]);
+    hosted.house.route('POST', path, (request) => {
+      hosted.turns.push(request);
+      return { body: {} };
+    });
+  });
+  await rest(hosted);
+
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'done' });
+  expect(starts(hosted).map((start) => idOf(start, 'turn'))).toEqual([idOf(end, 'turn')]);
+  expect(idOf(unconfirmed[0]!, 'turn')).toBe(idOf(end, 'turn'));
+  const order = hosted.house.requests.map(({ path: requested }) => requested);
+  expect(order.lastIndexOf('/kit/kits/report-restart')).toBeLessThan(order.lastIndexOf(path));
+  await killed(hosted);
+});
+
+it('returns the result of a message House had not confirmed at the restart once House sends the call again, writing the message no second time', async () => {
+  const hosted = await claude();
+  let dropped = 0;
+  hosted.house.route('POST', '/kit/kit-calls/results/return', () => {
+    dropped++;
+    return { drop: true };
+  });
+  directed(hosted, '@say done');
+  const message = lastCall();
+  await until(() => ended(hosted)[0] ?? (dropped > 0 ? true : undefined));
+  await until(() => dropped > 0);
+
+  await next(hosted, () => {
+    hosted.house.route('POST', '/kit/kit-calls/results/return', (request) => {
+      hosted.results.push(request);
+      return { body: {} };
+    });
+  });
+  hosted.call({ kind: 'message', input_id: message, text: '@say done', first: false });
+
+  expect(await hosted.result(message)).toEqual({});
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'done' });
+  expect(await prompts(hosted)).toEqual(['@say done']);
+  await killed(hosted);
+});
+
+it('puts an image whose upload the restart cut into the turn once, saved by the next Kit, and one saved before it no second time', async () => {
+  const hosted = await claude();
+  const image = emit('session/update', { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/png', data: Buffer.from('slept').toString('base64') } } });
+  let cut = false;
+  hosted.house.route('POST', '/kit/turns/images/declare', (request) => {
+    hosted.images.push(request);
+    const { bytes, sha256 } = request.body as { bytes: number; sha256: string };
+    if (cut) return { drop: true };
+    return { body: hosted.store.declare({ bytes, sha256, path: `version-${idOf(request, 'name')}` }, 32) };
+  });
+  await running(hosted, `${image}\n@gate second\n${image}\n@gate go`);
+  await until(() => hosted.finishes[0]);
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.startsWith('n') && entry.includes('"arrived"')));
+  cut = true;
+  await gate(hosted, 'second');
+  await until(() => hosted.images[1]);
+
+  await next(hosted, () => {
+    cut = false;
+  });
+  await gate(hosted, 'go');
+
+  const names = parts(await until(() => ended(hosted)[0])).map((part) => (part as { name?: string }).name);
+  expect(names).toEqual(['image-1.png', 'image-2.png']);
+  expect(hosted.images.map((request) => idOf(request, 'name'))).toEqual(['image-1.png', 'image-2.png', 'image-2.png']);
+  await killed(hosted);
+});
+
+it("keeps the bridge and the Git remote of the process it takes over at the path and port they had, so its house and git calls go on as its Session's", async () => {
+  const hosted = await claude();
+  const presented = appRemote(hosted.house, 'a'.repeat(40));
+  await running(hosted, '@gate go\n@house search {"query":"after"}\n@git ls-remote ' + `${hosted.house.origin}/app/a_app.git`);
+
+  await next(hosted);
+  await gate(hosted, 'go');
+
+  const [house, git] = await runs(hosted, 2);
+  expect(house).toMatchObject({ status: 0, stdout: 'search answered\n', stderr: '' });
+  expect(git).toMatchObject({ status: 0, stdout: expect.stringContaining('refs/heads/main') });
+  expect(presented.at(-1)).toEqual({ credential: 'ahk_held', agentSession: 'agent-session-1' });
+  await killed(hosted);
+});
+
+it('keeps an idle Claude Code process through the restart into a placed release, counts its idle time from the takeover, and ends it once the window passed since', async () => {
+  const clock = await clocked();
+  const hosted = await claude({ environment: clock.hosting.environment!, node: IDLE_END_CLOCK });
+  await serveRelease(hosted, await released(PLACED));
+  hosted.idleEnd(3_600);
+  directed(hosted, '@say one');
+  await until(() => ended(hosted)[0]);
+  const [holder] = holdersOf(hosted.home);
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.kit.exited).toBe(1);
+  expect(record(hosted.home)[0]).toMatchObject({ session: 'agent-session-1', turns: [], unconfirmed: [] });
+  await clock.shift(50 * 60_000);
+  await started(hosted);
+  takenOver(hosted, 'agent-session-1');
+  hosted.idleEnd(3_600);
+  await clock.shift(100 * 60_000);
+  // In a second the test-only Kit reads its moved clock ten times during an idle end's wait, so a process an idle end would end has ended by then.
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  expect(holdersOf(hosted.home).map(({ pid }) => pid)).toEqual([holder!.pid]);
+  directed(hosted, '@say two');
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'two' });
+  expect((await asked(hosted)).filter((method) => method === 'session/resume')).toEqual([]);
+
+  await clock.shift(170 * 60_000);
+
+  await until(() => hosted.processEnds[0]);
+  await noneHeld(hosted.home);
+});
+
+it('hands a running turn over from a Kit whose wire House refuses, at its restart into the release it placed, telling House in the next Kit what the refused one could not', async () => {
+  const hosted = await claude();
+  await serveRelease(hosted, await released(PLACED));
+  const turn = await running(hosted, '@say one\n@gate two\n@say two');
+  await saying(hosted, 'one');
+  const refused = () => ({ status: 426, body: { error: { code: 'kit_update_required', retryable: false, release: PLACED, commands: {} } } });
+  hosted.house.route('UPGRADE', '/kit/stream', refused);
+  hosted.house.route('POST', '/kit/turns/end', refused);
+
+  hosted.connection.close(1012, 'deploy');
+  await gate(hosted, 'two');
+
+  expect(await hosted.kit.exited).toBe(1);
+  expect(record(hosted.home)).toMatchObject([{ session: 'agent-session-1' }]);
+  hosted.house.route('UPGRADE', '/kit/stream', () => ({}));
+  hosted.house.route('POST', '/kit/turns/end', (request) => {
+    hosted.turns.push(request);
+    return { body: {} };
+  });
+  await started(hosted);
+  takenOver(hosted, 'agent-session-1');
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'onetwo' });
+  expect(idOf(end, 'turn')).toBe(turn);
+  await killed(hosted);
+});
+
+it.each([
+  ['a credential House rejects', async (hosted: Hosted) => hosted.connection.close(1008, 'credential_rejected')],
+  [
+    'house logout',
+    async (hosted: Hosted) => {
+      hosted.house.route('POST', '/kit/kits/log-out', () => ({ body: {} }));
+      await runKit(['logout'], { HOME: accountOf(hosted.home) }).exited;
+    },
+  ],
+  [
+    'a workspace move',
+    async (hosted: Hosted) => {
+      await until(() => hosted.idles.length > 1);
+      const workspace = join(await temporaryDirectory(), 'workspace');
+      await runKit(['settings', 'workspace', workspace], { HOME: accountOf(hosted.home) }).exited;
+    },
+  ],
+])('ends every Session process at %s, handing none over', async (_end, end) => {
+  const hosted = await claude();
+  const [{ pid }] = [await held(hosted)];
+  expect(alive(pid)).toBe(true);
+
+  await end(hosted);
+
+  expect(await hosted.kit.exited).toBe(1);
+  await noneHeld(hosted.home);
+  expect(await readFile(join(hosted.home, 'planned-restart'), 'utf8')).toBe('');
+});
+
+it('ends at its next start the process a crash left under a holder no record names, whose turn it leaves House to fail', async () => {
+  const hosted = await claude();
+  await running(hosted, '@gate go');
+  const [{ pid }] = [await held(hosted)];
+
+  await hosted.restart(async () => expect(alive(pid)).toBe(true));
+
+  expect(restartReports(hosted.house)).toEqual([{}, {}]);
+  expect(ended(hosted)).toEqual([]);
+  await noneHeld(hosted.home);
+});
+
+async function listening(port: number): Promise<void> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
+  onTestFinished(() => void server.close());
+}
+
+async function rewritten(hosted: Hosted, change: (handed: HandedOver) => Partial<HandedOver>): Promise<void> {
+  const handed = record(hosted.home).map((one) => (one.session === 'agent-session-1' ? { ...one, ...change(one) } : one));
+  await writeFile(join(hosted.home, 'planned-restart'), JSON.stringify(handed));
+}
+
+function logOf(hosted: Hosted, handed: HandedOver): string {
+  return holdersOf(hosted.home).find(({ socket }) => socket === handed.socket)!.log;
+}
+
+it.each<[string, (hosted: Hosted, handed: HandedOver) => Promise<void>, string]>([
+  ['a process holder that is gone', async (hosted, { socket }) => process.kill(holdersOf(hosted.home).find((holder) => holder.socket === socket)!.pid, 'SIGKILL') && undefined, 'was not taken over'],
+  ['a process holder of another interface version', (hosted) => rewritten(hosted, () => ({ interface: 2 })), 'its process holder speaks interface 2, and this Kit 1'],
+  ['a log the Kit cannot open', (hosted, handed) => chmod(logOf(hosted, handed), 0o000), 'EACCES'],
+  ['a process holder that ends as its log is read', dying, 'the process that held the harness ended'],
+  ['a log with a line that is no entry', (hosted, handed) => brokenLine(logOf(hosted, handed), (text) => text.indexOf('\n<')), 'its process holder’s log holds a line that is no entry'],
+  ['a log with a line that is no entry past what the earlier Kit read of it', saidMore, 'its process holder’s log holds a line that is no entry'],
+  ['a log that ends before what the earlier Kit read of it', (hosted) => rewritten(hosted, ({ acted }) => ({ acted: acted + 10_000 })), 'its process holder’s log ends before what the earlier Kit read of it'],
+  ['a bridge path something else holds', (_hosted, { bridge }) => mkdir(bridge), 'EISDIR'],
+  ['a Git port another process listens at', (_hosted, { git_port }) => listening(git_port), 'EADDRINUSE'],
+])('ends the process and its holder at %s, that Session alone, and takes the other over', async (_failure, failing, cause) => {
+  const hosted = await pair();
+  await running(hosted, CUT);
+  const turn = await running(hosted, '@say one\n@gate go\n@say two', 'agent-session-2', 'agent-2');
+  const harness = (await until(async () => (await hosted.adapterLog()).find(({ text }) => text === CUT))).pid as number;
+
+  await next(hosted, () => failing(hosted, record(hosted.home).find(({ session }) => session === 'agent-session-1')!));
+
+  takenOver(hosted, 'agent-session-2');
+  expect(hosted.kit.stderr()).toContain('kit: Session agent-session-1 was not taken over: ');
+  expect(hosted.kit.stderr()).toContain(cause);
+  await until(() => holdersOf(hosted.home).length === 1);
+  await until(() => !alive(harness));
+  await gate(hosted, 'go');
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'onetwo' });
+  expect(idOf(end, 'turn')).toBe(turn);
+  directed(hosted, '@say resumed');
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'resumed' });
+  await killed(hosted, 'agent-session-1', 'agent-session-2');
+});
+
+async function brokenLine(log: string, found: (text: string) => number): Promise<void> {
+  const text = await readFile(log, 'utf8');
+  const at = found(text) + 1;
+  await writeFile(log, `${text.slice(0, at)}?${text.slice(at + 1)}`);
+}
+
+async function saidMore(hosted: Hosted, handed: HandedOver): Promise<void> {
+  const log = logOf(hosted, handed);
+  await gate(hosted, 'more');
+  await until(async () => (await readFile(log, 'utf8')).includes('"text":"more"'));
+  await brokenLine(log, (text) => text.lastIndexOf('\n<'));
+}
+
+async function dying(hosted: Hosted, handed: HandedOver): Promise<void> {
+  const { pid, log } = holdersOf(hosted.home).find(({ socket }) => socket === handed.socket)!;
+  process.kill(pid, 'SIGKILL');
+  await until(() => !alive(pid));
+  const holder = spawn(process.execPath, [fileURLToPath(new URL('./dying-holder.ts', import.meta.url)), handed.socket, log], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await once(holder.stdout, 'data');
+}
+
+it('times what a Session says after its takeover failed half way by the clock, not by the log it was reading', async () => {
+  const hosted = await claude();
+  await running(hosted, '@say one\n@wait');
+  await saying(hosted, 'one');
+
+  await next(hosted, async () => {
+    const { log } = await held(hosted);
+    await writeFile(log, (await readFile(log, 'utf8')).replace('{"turn":', '{"TURN":'));
+  });
+  const back = Date.now();
+  directed(hosted, '@say resumed');
+
+  const [resumed] = parts(await until(() => ended(hosted)[0]));
+  expect(hosted.kit.stderr()).toContain('kit: Session agent-session-1 was not taken over: ');
+  expect(resumed).toEqual(textPart('resumed'));
+  expect(Date.parse((resumed as { at: string }).at)).toBeGreaterThanOrEqual(back);
+  await killed(hosted);
+});
+
+it('takes over Claude Code alone, the turn of another harness ending at the restart as it did', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }, { harness: 'codex-acp' }]);
+  await opened(hosted);
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  await running(hosted, '@gate go\n@say on');
+  await running(hosted, '@gate never', 'agent-session-2', 'agent-2');
+  const codex = (await until(async () => (await hosted.adapterLog()).find(({ text }) => text === '@gate never'))).pid as number;
+
+  await stopped(hosted);
+  await until(() => !alive(codex));
+  await started(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'go');
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'on' });
+  expect(ended(hosted)).toHaveLength(1);
+  await killed(hosted);
+});

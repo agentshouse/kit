@@ -328,7 +328,7 @@ async function waitedOn(
   printed: Printed,
   named: (one: Waited) => void,
   refused: (all: Refused[]) => void,
-): Promise<{ waited: Waited[]; left: boolean } | null> {
+): Promise<{ waited: Waited[]; left: boolean }> {
   const waited: Waited[] = [];
   let left = false;
   const leaving = (one: Waited) => {
@@ -343,28 +343,11 @@ async function waitedOn(
       return { waited, left };
     } catch (error) {
       if (!(error instanceof Lost)) throw error;
-      if (asking.inside) return waited.length === 0 && !left ? null : { waited, left };
-      if (!told) printed.note('the Kit process does not answer on this computer; house agent run waits until it does');
+      if (!told && !asking.inside) printed.note('the Kit process does not answer on this computer; house agent run waits until it does');
       told = true;
     }
     await new Promise((resolve) => setTimeout(resolve, KIT_BACK_MS));
   }
-}
-
-function waitAgain(waited: Waited[], asked: string[], length: number): string {
-  const refs = waited.length === 0 ? asked : waited.map(({ document }) => document);
-  const said = (kept: string[]) => `the Kit ended this wait before its Runs ended; house agent run '${JSON.stringify({ refs: kept })}' waits again`;
-  const whole = said(refs);
-  if (whole.length <= length) return whole;
-  const cutNote = (cut: number) => `; ${cut} more of its Runs cut to stay within 30,000 characters`;
-  let used = said([]).length + cutNote(refs.length).length;
-  const kept: string[] = [];
-  for (const ref of refs) {
-    used += JSON.stringify(ref).length + 1;
-    if (used > length) break;
-    kept.push(ref);
-  }
-  return `${said(kept)}${cutNote(refs.length - kept.length)}`;
 }
 
 export async function agentRun(args: string[], asking: Asking, about: string): Promise<void> {
@@ -389,20 +372,16 @@ export async function agentRun(args: string[], asking: Asking, about: string): P
     refusedRef = all.length > 0;
     for (const { ref, refusal } of all) printed.line(`${ref} refused: ${refusal}`, WRITES_MAX);
   };
-  let held: { waited: Waited[]; left: boolean } | null;
+  let held: { waited: Waited[]; left: boolean };
   try {
     held = await waitedOn(asking, refs, printed, named, refusedRefs);
   } catch (error) {
     printed.end();
     throw new Error(cutTo(error instanceof Error ? error.message : String(error), printed.left()));
   }
-  if (held !== null && held.waited.length === 0 && (found || held.left)) {
+  if (held.waited.length === 0) {
     printed.end();
     return;
-  }
-  if (held === null || !ended(held.waited)) {
-    printed.end();
-    throw new Error(waitAgain(held?.waited ?? [], refs, printed.left()));
   }
   const { waited, left } = held;
   for (const one of waited) printed.line(stateLine(one), OUTPUT_MAX - CUT_NOTE);

@@ -6,7 +6,7 @@ import { downloadServed, servedRelease } from './building.ts';
 import type { Calls } from './calls.ts';
 import { closeBridges } from './bridge.ts';
 import { KIT_RELEASE } from './harnesses.ts';
-import { restartPlaced, updateLine } from './end.ts';
+import { updateLine } from './end.ts';
 import { kitHome, readEnrolment } from './home.ts';
 import { killDescendants } from './kill.ts';
 import { recordPlannedRestart } from './planned-restart.ts';
@@ -111,13 +111,10 @@ export class KitUpdate {
     void this.calls.carry(call.input_id, async () => ({ result: await this.queued(() => this.update(call.release)) }));
   }
 
-  async takeRefused(release: string): Promise<never> {
+  async takeRefused(release: string, restart: (placed: string) => void): Promise<void> {
     for (;;) {
       const failure = await this.queued(async () => (this.placed === null ? this.place(release, 'served') : null));
-      if (failure === null) {
-        handOver();
-        restartPlaced(this.placed!);
-      }
+      if (failure === null) return restart(this.placed!);
       process.stderr.write(`kit: ${updateLine(`Kit ${KIT_RELEASE} stays offline and tries again in ${PLACEMENT_RETRY_MS / 60_000} minutes`)}\n`);
       await new Promise((resolve) => setTimeout(resolve, PLACEMENT_RETRY_MS));
     }
