@@ -110,8 +110,6 @@ function plistText(): string {
 \t\t<key>SuccessfulExit</key>
 \t\t<false/>
 \t</dict>
-\t<key>AbandonProcessGroup</key>
-\t<true/>
 \t<key>ProcessType</key>
 \t<string>Interactive</string>
 \t<key>StandardErrorPath</key>

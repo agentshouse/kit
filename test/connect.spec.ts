@@ -566,7 +566,6 @@ it("runs a Mac's Kit as one LaunchAgent naming the one folder's launcher and no 
   const agent = await readFile(join(accountOf(home), 'Library', 'LaunchAgents', 'house-kit.plist'), 'utf8');
   expect(agent).toContain(`<string>${join(home, 'bin', 'house')}</string>\n\t\t<string>resident</string>`);
   expect(agent).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
-  expect(agent).toMatch(/<key>AbandonProcessGroup<\/key>\s*<true\/>/);
   expect(agent).not.toContain('HOUSE_KIT');
   expect(tools.calls('launchctl')).toEqual([
     `print gui/${process.getuid!()}/house-kit`,
