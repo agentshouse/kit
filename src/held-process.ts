@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, rm, rmdir } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, readdir, rm, rmdir } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,15 +65,15 @@ export async function heldNow(): Promise<Holder[]> {
 export type OwnEntry = { acted: number } & ({ message: Message } | { note: Record<string, any> });
 
 export async function ownEntries(holder: Holder): Promise<{ own: OwnEntry[]; logged: number }> {
-  const log = await open(logOf(holder));
   const own: OwnEntry[] = [];
   let logged = 0;
-  for await (const line of log.readLines()) {
+  const split = lines((line) => {
     logged++;
-    if (!line.startsWith('>') && !line.startsWith('n')) continue;
-    const { kind, acted, text } = entryOf(line);
+    if (!line.startsWith('>') && !line.startsWith('n')) return;
+    const { kind, acted, text } = entryOf(line.slice(0, -1));
     own.push({ acted, ...(kind === 'n' ? { note: JSON.parse(text) as Record<string, any> } : { message: JSON.parse(text) as Message }) });
-  }
+  });
+  for await (const chunk of createReadStream(logOf(holder), 'utf8')) split(chunk as string);
   return { own, logged };
 }
 

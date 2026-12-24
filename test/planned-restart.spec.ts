@@ -153,6 +153,20 @@ it('keeps the time each text of a turn first arrived through the takeover', asyn
   await killed(hosted);
 });
 
+it('takes over a turn whose message and output hold the characters that end a line for some readers and not in the log', async () => {
+  const hosted = await claude();
+  const broken = 'one\u2028two\u2029three\rfour';
+  await running(hosted, `@say ${broken}\n@gate go`);
+  await saying(hosted, broken);
+
+  await next(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'go');
+  expect(parts(await until(() => ended(hosted)[0]))).toEqual([textPart(broken)]);
+  await killed(hosted);
+});
+
 it('takes a turn over two planned restarts in a row, the second Kit handing over what the first left it', async () => {
   const hosted = await claude();
   const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
