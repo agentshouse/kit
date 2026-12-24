@@ -1,5 +1,5 @@
 import { SESSION_GIT_HEADER, type DesiredAgentRoute, type KitCall, type KitCallOf, type KitRunState, type KitSkills } from '@agentshouse/kit-wire';
-import { isSubagents, isTurn, type PartOf } from '@agentshouse/session-content';
+import { isTurn, isTurnBackground, type PartOf } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -126,8 +126,8 @@ export interface Hosted {
   agentFolder: string;
   results: Received[];
   turns: Received[];
-  subagents: Received[];
-  subagentsKept: () => Answer | Promise<Answer>;
+  background: Received[];
+  backgroundKept: () => Answer | Promise<Answer>;
   processEnds: Received[];
   processEnded: () => Answer | Promise<Answer>;
   keeps: Received[];
@@ -213,7 +213,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
   await hosting.prepare?.(home);
   const results: Received[] = [];
   const turns: Received[] = [];
-  const subagents: Received[] = [];
+  const background: Received[] = [];
   const interactions: Received[] = [];
   const images: Received[] = [];
   const finishes: Received[] = [];
@@ -258,9 +258,9 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
   });
   house.route('POST', '/kit/turns/end', (request) => {
     const { content } = request.body as { content: unknown };
-    if (isSubagents(content)) {
-      subagents.push(request);
-      return hosted.subagentsKept();
+    if (isTurnBackground(content)) {
+      background.push(request);
+      return hosted.backgroundKept();
     }
     turns.push(request);
     return isTurn(content) ? { body: {} } : { status: 400, body: { error: { code: 'invalid_request', message: 'the content is no Session content', retryable: false } } };
@@ -327,8 +327,8 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     agentFolder,
     results,
     turns,
-    subagents,
-    subagentsKept: () => ({ body: {} }),
+    background,
+    backgroundKept: () => ({ body: {} }),
     processEnds,
     processEnded: () => ({ body: {} }),
     keeps,
