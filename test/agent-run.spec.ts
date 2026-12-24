@@ -10,7 +10,8 @@ import { stringify } from 'yaml';
 import { WebSocket } from 'ws';
 import { settle, startHouse, until, type KitConnection, type Received } from './double.ts';
 import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
-import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
+import { killed, next } from './holders.ts';
+import { accountOf, alive, runKit, stop, temporaryHome } from './kit.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const ROOM = 'garden-club';
@@ -536,12 +537,34 @@ it.each([
   expect(waits.map(({ session_id, runs }) => ({ session_id, runs: [...runs].sort() }))).toEqual([
     { session_id: 'agent-session-1', runs: [second!, WAITED_RUN].sort() },
   ]);
-  expect(await cut.ended).toEqual({
-    status: 1,
-    stdout: `${second}\n`,
-    stderr: `house: the Kit ended this wait before its Runs ended; house agent run '{"refs":["${second}"]}' waits again\n`,
-  });
   await until(async () => (await records(hosted)).length === 0);
+  await settle();
+  expect(alive(cut.pid)).toBe(true);
+  expect(cut.stdout()).toBe(`${second}\n`);
+});
+
+it("waits on in a Claude Code Session through a planned restart, printing nothing of it, and reports its Run once it is idle, House told of no ended wait and the Session's process kept from its idle end meanwhile", async () => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted, 'runs.out');
+  told(hosted, run(9), 'working', { name: 'rev-9' });
+  await settle();
+
+  await next(hosted);
+
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).toEqual({ planned: true, taken_over: ['agent-session-1'] });
+  await named(hosted, [run(9)]);
+  told(hosted, run(9), 'working', { name: 'rev-9' });
+  const activity = () => hosted.house.connections.at(-1)!.oneWayCalls.findLast((oneWayCall) => oneWayCall.type === 'activity');
+  await until(() => activity()?.background === 'runs');
+  expect(await records(hosted)).toEqual([{ conversation_id: 'agent-session-1', runs: [WAITED_RUN] }]);
+  told(hosted, run(9), 'idle', { name: 'rev-9' });
+
+  const printed = () => readFile(join(hosted.home, 'runs.out'), 'utf8');
+  await until(async () => (await printed()).endsWith(' idle\n'));
+  expect(await printed()).toBe(`rev-9 ${WAITED_RUN} idle\n`);
+  expect(hosted.keeps).toEqual([]);
+  await killed(hosted);
 });
 
 it("keeps the wait of a command your own agent holds outside any Session through a Kit restart, recording nothing, and reads its Runs' states again once the Kit is back", async () => {
@@ -587,27 +610,17 @@ it('keeps its output within 30,000 characters, cutting the lines past it and say
   expect(stdout).toMatch(/\n\d+ more lines cut to stay within 30,000 characters\n$/u);
 });
 
-it('keeps its output within 30,000 characters where its bridge closes, listing the Runs to wait on again that fit and saying how many it cut, writing each Run once where the Runs before it in this command took its time', async () => {
+it('writes each of 450 Runs once where the Runs before it in this command took its time', async () => {
   const hosted = await hostKit();
   const count = 450;
   const held = holding(hosted);
   const bridge = await bridgeOf(hosted);
-  const command = agentRun(hosted, { runs: Array.from({ length: count }, () => REVIEW) }, bridge);
+  agentRun(hosted, { runs: Array.from({ length: count }, () => REVIEW) }, bridge);
+
   await named(hosted, Array.from({ length: count }, (_unused, index) => run(index + 1)));
-  const documents = await written(held, count);
+
+  expect(new Set(await written(held, count)).size).toBe(count);
   expect(held.updates).toHaveLength(count);
-
-  await restarted(hosted, 'SIGKILL');
-
-  const { status, stdout, stderr } = await command.ended;
-  expect(status).toBe(1);
-  expect(stdout.length + stderr.length).toBeLessThanOrEqual(30_000);
-  expect(stdout).toMatch(/\n\d+ more lines cut to stay within 30,000 characters\n$/u);
-  const [, again, cut] =
-    /^house: the Kit ended this wait before its Runs ended; house agent run '(.+)' waits again; (\d+) more of its Runs cut to stay within 30,000 characters\n$/u.exec(stderr)!;
-  const { refs } = JSON.parse(again!) as { refs: string[] };
-  expect(refs).toEqual(documents.slice(0, refs.length));
-  expect(refs.length + Number(cut)).toBe(count);
 });
 
 it.each([
