@@ -509,6 +509,7 @@ it('leaves a new Claude Code session to generate its own title and passes the ha
           { type: 'assistant' },
           { type: 'rate_limit_event' },
           { type: 'prompt_suggestion' },
+          { type: 'command_lifecycle' },
         ],
       },
     },

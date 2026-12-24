@@ -1,5 +1,5 @@
 import type { AvailableCommand, SessionConfigOption } from '@agentclientprotocol/sdk';
-import type { ModelTokens, PartOf, SessionState, Subagent } from '@agentshouse/session-content';
+import type { Job, ModelTokens, PartOf, SessionState, Subagent } from '@agentshouse/session-content';
 import { now } from './clock.ts';
 import type { Called, FileLines, Kind } from './content.ts';
 
@@ -46,13 +46,27 @@ interface Whole {
   output: number;
 }
 
+export type Named = Pick<Subagent, 'label' | 'task'>;
+
 export interface CallEvent {
   kind: 'call';
   key: string;
   parent: string | null;
   first: boolean;
   call: Called;
-  state: Subagent['state'] | null;
+  subagent: ({ readonly state: Subagent['state'] } & Named) | null;
+}
+
+type ToldOf<One> = One extends unknown ? Omit<One, 'key' | 'started' | 'state' | 'ended'> : never;
+
+export type JobTold = ToldOf<Job>;
+
+export interface JobEvent {
+  kind: 'job';
+  key: string;
+  parent: string | null;
+  told: JobTold;
+  state: Job['state'];
 }
 
 export interface SaidEvent {
@@ -68,6 +82,7 @@ export type Event =
   | { kind: 'ended'; stop: Stop | null }
   | { kind: 'text'; id: string | null; text: string }
   | CallEvent
+  | JobEvent
   | SaidEvent
   | { kind: 'notice'; notice: NoticeKind; text: string }
   | { kind: 'failure'; failure: HarnessFailure }
@@ -93,17 +108,26 @@ interface Call {
   imaged: boolean;
 }
 
+interface HeldJob {
+  readonly parent: string | null;
+  readonly told: JobTold;
+  readonly status: Status;
+}
+
 const AUTONOMOUS_ORIGINS = new Set(['task-notification', 'peer', 'coordinator', 'observer', 'observer-activity']);
+
+const REPEATS_FOR = 7 * 24 * 60 * 60 * 1000;
 
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 export const RUNNING_JOB = new Set(['running', 'paused']);
-const STATES: Record<Status, Subagent['state']> = { running: 'running', done: 'ended', failed: 'failed', stopped: 'ended' };
+const STATES: Record<Status, Job['state']> = { running: 'running', done: 'ended', failed: 'failed', stopped: 'stopped' };
 const ENDED: Record<string, Status> = { completed: 'done', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped' };
 const NOTICES: Record<string, NoticeKind> = { info: 'info', warning: 'warning', error: 'error' };
 // Claude Code names its limit windows without their length, so the Kit holds the length each name stands for.
 const WINDOW_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
-const WAKEUP = /Next wakeup scheduled for \d\d:\d\d:\d\d \(in (\d+)s\)/;
-const CHILD_UPDATES = new Set(['agent_message_chunk', 'tool_call', 'tool_call_update']);
+const CHILD_UPDATES = new Set(['agent_message_chunk', 'tool_call', 'tool_call_update', 'async_task_spawned', 'async_task_state_update']);
+const GROK_JOBS = new Set(['_x.ai/task_backgrounded', '_x.ai/task_completed', '_x.ai/monitor_event']);
+const GROK_WORKFLOW_ENDED: Record<string, Status> = { complete: 'done', interrupted: 'done', failed: 'failed', cancelled: 'stopped' };
 
 function startedItself(result: Fields): boolean {
   return AUTONOMOUS_ORIGINS.has(result.origin?.kind) && (result.user_message_uuids ?? []).length === 0;
@@ -142,13 +166,6 @@ function joined(held: Lifetimes | null | undefined, more: Lifetimes | null): Lif
   return { cache_write_5m: held.cache_write_5m + more.cache_write_5m, cache_write_1h: held.cache_write_1h + more.cache_write_1h };
 }
 
-function contentText(content: Fields[] | undefined): string {
-  return (content ?? [])
-    .map((entry) => (entry.type === 'content' && entry.content?.type === 'text' ? entry.content.text : ''))
-    .filter((part: string) => part !== '')
-    .join('\n');
-}
-
 function linesOf(text: string): string[] {
   return text === '' ? [] : text.replace(/\n$/, '').split('\n');
 }
@@ -159,6 +176,18 @@ function count(value: unknown): number | null {
 
 function instant(milliseconds: number): string {
   return new Date(milliseconds).toISOString();
+}
+
+function given<Key extends string>(texts: Record<Key, unknown>): { readonly [K in Key]?: string } {
+  return Object.fromEntries(Object.entries(texts).filter(([, text]) => typeof text === 'string' && text.trim() !== '')) as { [K in Key]?: string };
+}
+
+function onOneLine(text: unknown): string {
+  return String(text).trim().replace(/\s+/g, ' ');
+}
+
+function commandLabel(description: unknown, command: unknown): Named {
+  return onOneLine(description) === onOneLine(command) ? {} : given({ label: description });
 }
 
 function changeCounts(diff: string): { added: number; removed: number } {
@@ -249,8 +278,9 @@ function backgroundKey(id: string): string {
 abstract class Reader {
   session: string | null = null;
   protected readonly calls = new Map<string, Call>();
-  private readonly owners = new Map<string, string | null>();
-  private readonly backgrounds = new Map<string, Running>();
+  private readonly subagents = new Map<string, { readonly parent: string | null; readonly named: Named }>();
+  private readonly jobs = new Map<string, HeldJob>();
+  protected readonly lastFrom = new Map<string, number>();
   private readonly work = new Map<string, Running>();
   private readonly seenOptions = new Map<string, unknown>();
   private readonly requestedOptions = new Map<string, unknown>();
@@ -282,7 +312,14 @@ abstract class Reader {
 
   began(): Event[] {
     this.edits.clear();
-    return this.editedFiles();
+    return [...this.editedFiles(), ...this.due(false)];
+  }
+
+  protected due(fired: boolean): Event[] {
+    return [...this.jobs].flatMap(([key, { told, status }]) => {
+      if (status !== 'running' || told.kind !== 'schedule' || (told.next === null ? !fired : Date.parse(told.next) > now())) return [];
+      return (this.lastFrom.get(key) ?? Infinity) <= now() ? this.over(key, 'done') : this.tells(key, { ...told, next: null });
+    });
   }
 
   closeTurn(): void {
@@ -345,15 +382,13 @@ abstract class Reader {
           this.turns.add(update.asyncTaskId);
           return [];
         }
-        this.handedOff(update.toolCallId);
-        return this.background(update.asyncTaskId, update.taskType === 'shell' || update.taskType === 'monitor' ? update.taskType : 'task', 'running');
+        return this.spawned(update, parent);
       case 'async_task_state_update':
         if (this.turns.has(update.asyncTaskId)) {
           if (!RUNNING_JOB.has(update.state)) this.turns.delete(update.asyncTaskId);
           return [];
         }
-        if (RUNNING_JOB.has(update.state) || !this.backgrounds.has(update.asyncTaskId)) return [];
-        return this.background(update.asyncTaskId, this.backgrounds.get(update.asyncTaskId)!, ENDED[update.state] ?? 'done');
+        return RUNNING_JOB.has(update.state) ? [] : this.over(update.asyncTaskId, ENDED[update.state] ?? 'done');
       default:
         return [];
     }
@@ -377,15 +412,44 @@ abstract class Reader {
     if (held !== undefined && !FINISHED.has(held.status)) held.status = 'completed';
   }
 
-  protected background(id: string, kind: Running, status: Status): Event[] {
-    if (status === 'running') this.backgrounds.set(id, kind);
-    else this.backgrounds.delete(id);
-    return this.runs(backgroundKey(id), status === 'running' ? kind : null);
+  private spawned(update: Fields, parent: string | null): Event[] {
+    const call = this.calls.get(update.toolCallId);
+    this.handedOff(update.toolCallId);
+    const kind = update.taskType === 'shell' || update.taskType === 'monitor' ? update.taskType : 'task';
+    const label = kind === 'task' ? given({ label: update.description }) : commandLabel(call?.rawInput?.description, call?.rawInput?.command);
+    return this.starts(update.asyncTaskId, call?.parent ?? parent, { kind, ...label, ...(update.canStop === true ? { stop: 'alone' } : {}) });
   }
 
-  protected forget(id: string): Event[] {
-    this.backgrounds.delete(id);
-    return this.runs(backgroundKey(id), null);
+  protected starts(key: string, parent: string | null, told: JobTold): Event[] {
+    const held = this.jobs.get(key);
+    const merged = { ...held?.told, ...told } as JobTold;
+    if (held?.status === 'running') return this.tells(key, merged);
+    this.jobs.set(key, { parent: held?.parent ?? parent, told: merged, status: 'running' });
+    return [...this.runs(backgroundKey(key), told.kind), this.stands(key)];
+  }
+
+  private tells(key: string, told: JobTold): Event[] {
+    const held = this.jobs.get(key)!;
+    if (JSON.stringify(held.told) === JSON.stringify(told)) return [];
+    this.jobs.set(key, { ...held, told });
+    return [this.stands(key)];
+  }
+
+  protected over(key: string, status: Status): Event[] {
+    const held = this.jobs.get(key);
+    if (held === undefined || held.status === status || (held.status !== 'running' && status === 'stopped')) return [];
+    this.jobs.set(key, { ...held, status });
+    return [...this.runs(backgroundKey(key), null), this.stands(key)];
+  }
+
+  protected reported(key: string): Event[] {
+    const told = this.jobs.get(key)?.told;
+    return told?.kind === 'monitor' ? this.tells(key, { ...told, reports: { count: (told.reports?.count ?? 0) + 1, last: instant(now()) } }) : [];
+  }
+
+  private stands(key: string): JobEvent {
+    const { parent, told, status } = this.jobs.get(key)!;
+    return { kind: 'job', key, parent, told, state: STATES[status] };
   }
 
   protected runs(key: string, running: Running | null): Event[] {
@@ -435,18 +499,24 @@ abstract class Reader {
     const first = held.counted === null;
     held.counted ??= this.kindOf(held);
     if (held.counted === 'plan') return [];
-    if (held.counted === 'subagent') return this.subagent(held.id, held.parent, this.subagentStatus(held), first, this.subagentNow(held));
+    if (held.counted === 'subagent') return this.subagent(held.id, held.parent, this.subagentStatus(held), first, this.named(held), this.subagentNow(held));
     const call: Called = { kind: held.counted, files: held.counted === 'edit' ? this.filesOf(held) : [], failed: this.failed(held) };
-    return [{ kind: 'call', key: held.id, parent: held.parent, first, call, state: null }, ...this.edited(held.id, call), ...this.produced(held)];
+    return [{ kind: 'call', key: held.id, parent: held.parent, first, call, subagent: null }, ...this.edited(held.id, call), ...this.produced(held)];
   }
 
-  protected subagent(key: string, parent: string | null, status: Status, first: boolean, now = status): Event[] {
-    if (!this.owners.has(key)) this.owners.set(key, parent);
+  protected subagent(key: string, parent: string | null, status: Status, first: boolean, named: Named, now = status): Event[] {
+    const held = this.subagents.get(key);
+    const kept = { parent: held?.parent ?? parent, named: { ...held?.named, ...named } };
+    this.subagents.set(key, kept);
     const call: Called = { kind: 'other', files: [], failed: status === 'failed' };
     return [
-      { kind: 'call', key, parent: this.owners.get(key)!, first, call, state: STATES[now] },
+      { kind: 'call', key, parent: kept.parent, first, call, subagent: { state: STATES[now], ...kept.named } },
       ...this.runs(key, now === 'running' ? 'subagent' : null),
     ];
+  }
+
+  protected named(held: Call): Named {
+    return given({ label: held.rawInput?.description, task: held.rawInput?.prompt });
   }
 
   protected subagentStatus(held: Call): Status {
@@ -501,7 +571,8 @@ class ClaudeReader extends Reader {
   private readonly answers = new Map<string, Fields>();
   private readonly windows = new Map<string, Limit>();
   private readonly crons = new Map<string, string>();
-  private readonly wakeups = new Map<string, number>();
+  private readonly wakeups = new Set<string>();
+  private readonly resumedAs = new Map<string, Named>();
   private readonly lived = new Map<string, Lifetimes | null>();
   private breakdown: readonly { readonly name: string; readonly tokens: number }[] = [];
   private stop: Stop | null = null;
@@ -519,12 +590,6 @@ class ClaudeReader extends Reader {
 
   private measured(usage: Record<string, Fields> | undefined): void {
     for (const [model, used] of Object.entries(usage ?? {})) this.lived.set(model, joined(this.lived.get(model), lifetimesOf(used)));
-  }
-
-  override began(): Event[] {
-    const fired = [...this.wakeups].filter(([, next]) => next <= now()).map(([id]) => id);
-    for (const id of fired) this.wakeups.delete(id);
-    return [...super.began(), ...fired.flatMap((id) => this.forget(id))];
   }
 
   protected override own(message: Message): Event[] {
@@ -553,6 +618,7 @@ class ClaudeReader extends Reader {
   protected override extension(message: Message): Event[] {
     if (message.method !== '_claude/sdkMessage') return [];
     const sdk = message.params!.message as Fields;
+    if (sdk.type === 'command_lifecycle') return sdk.wakeup_source === undefined ? [] : this.due(sdk.wakeup_source === 'schedule_wakeup');
     const speaking = this.tasks.get(sdk.agent_id);
     if (speaking !== undefined && typeof sdk.parent_tool_use_id === 'string') this.launches.set(sdk.parent_tool_use_id, speaking.key);
     if (sdk.subtype === 'session_state_changed') return sdk.state === 'idle' && this.resulted ? this.cycleEnded() : [];
@@ -583,6 +649,7 @@ class ClaudeReader extends Reader {
       const call = this.calls.get(sdk.tool_use_id);
       if (call === undefined || sdk.subagent_type === undefined || this.toolName(call) !== 'SendMessage') return [];
       call.counted = 'subagent';
+      this.resumedAs.set(call.id, given({ label: sdk.description, task: sdk.prompt }));
       return this.resume(call.id);
     }
     if (known?.run !== undefined && sdk.run_id < known.run) return [];
@@ -686,6 +753,10 @@ class ClaudeReader extends Reader {
     return this.resumed.get(held.id) ?? this.subagentStatus(held);
   }
 
+  protected override named(held: Call): Named {
+    return this.resumedAs.get(held.id) ?? super.named(held);
+  }
+
   protected override filesOf(held: Call): FileLines[] {
     const result = this.answers.get(held.id) ?? {};
     const path = result.filePath ?? held.rawInput?.file_path;
@@ -699,26 +770,21 @@ class ClaudeReader extends Reader {
     if (held.status !== 'completed') return [];
     const tool = this.toolName(held);
     const result = this.answers.get(held.id) ?? {};
+    const asks = String(held.rawInput?.prompt ?? '');
     if (tool === 'CronCreate' && typeof result.id === 'string' && !this.crons.has(result.id)) {
       this.crons.set(result.id, held.id);
-      return this.background(held.id, 'schedule', 'running');
+      this.lastFrom.set(held.id, result.recurring === false ? 0 : now() + REPEATS_FOR);
+      return this.starts(held.id, held.parent, { kind: 'schedule', next: typeof result.nextFireAt === 'number' ? instant(result.nextFireAt) : null, asks });
     }
     if (tool === 'CronDelete' && typeof held.rawInput?.id === 'string' && this.crons.has(held.rawInput.id)) {
-      const created = this.crons.get(held.rawInput.id)!;
-      this.crons.delete(held.rawInput.id);
-      return this.background(created, 'schedule', 'stopped');
+      return this.over(this.crons.get(held.rawInput.id)!, 'stopped');
     }
     if (tool !== 'ScheduleWakeup' || this.wakeups.has(held.id)) return [];
-    if (held.rawInput?.stop === true) {
-      const stopped = [...this.wakeups.keys()];
-      this.wakeups.clear();
-      return stopped.flatMap((id) => this.background(id, 'schedule', 'stopped'));
-    }
-    const seconds = WAKEUP.exec(contentText(held.content))?.[1];
-    if (seconds === undefined) return [];
-    const next = now() + Number(seconds) * 1000;
-    this.wakeups.set(held.id, next);
-    return this.background(held.id, 'schedule', 'running');
+    const replaced = [...this.wakeups].flatMap((id) => this.over(id, 'stopped'));
+    if (held.rawInput?.stop === true || !(result.scheduledFor > 0)) return replaced;
+    this.wakeups.add(held.id);
+    this.lastFrom.set(held.id, 0);
+    return [...replaced, ...this.starts(held.id, held.parent, { kind: 'schedule', next: instant(result.scheduledFor), asks, ...given({ label: held.rawInput?.reason }) })];
   }
 }
 
@@ -787,11 +853,12 @@ class CodexReader extends Reader {
       case 'subagent_spawned': {
         const first = !this.children.has(update.subagentSessionId);
         this.children.add(update.subagentSessionId);
-        return this.subagent(update.subagentSessionId, parent, 'running', first);
+        const task = update.task === `Delegated task for ${update.name}` ? null : update.task;
+        return this.subagent(update.subagentSessionId, parent, 'running', first, given({ label: update.name, task }));
       }
       case 'subagent_state_update':
         if (!this.children.has(update.subagentSessionId)) return [];
-        return this.subagent(update.subagentSessionId, parent, ENDED[update.state] ?? 'failed', false);
+        return this.subagent(update.subagentSessionId, parent, ENDED[update.state] ?? 'failed', false, {});
       default:
         return super.update(update, parent);
     }
@@ -833,7 +900,6 @@ class GrokReader extends Reader {
   protected override readonly watchedOptions: Record<string, NoticeKind> = {};
   private readonly children = new Map<string, string | null>();
   private readonly settled = new Map<string, Status>();
-  private readonly schedules = new Set<string>();
   private models: Fields[] = [];
   private model: string | null = null;
 
@@ -862,7 +928,9 @@ class GrokReader extends Reader {
   protected override elsewhere(session: string, message: Message): Event[] {
     const parent = this.children.get(session);
     const update = message.params?.update as Fields | undefined;
-    if (typeof parent !== 'string' || message.method !== 'session/update' || !CHILD_UPDATES.has(update?.sessionUpdate)) return [];
+    if (typeof parent !== 'string') return [];
+    if (GROK_JOBS.has(message.method!)) return this.extension(message);
+    if (message.method !== 'session/update' || !CHILD_UPDATES.has(update?.sessionUpdate)) return [];
     return this.update(update!, parent);
   }
 
@@ -891,19 +959,23 @@ class GrokReader extends Reader {
   protected override extension(message: Message): Event[] {
     const update = message.params?.update as Fields | undefined;
     switch (message.method) {
-      case '_x.ai/task_backgrounded':
+      case '_x.ai/task_backgrounded': {
         this.handedOff(update!.tool_call_id);
-        return this.background(update!.task_id, 'shell', 'running');
+        const parent = this.calls.get(update!.tool_call_id)?.parent ?? null;
+        const kind = update!.monitor_description === undefined ? 'shell' : 'monitor';
+        return this.starts(update!.task_id, parent, { kind, ...commandLabel(update!.description, update!.command) });
+      }
+      case '_x.ai/monitor_event':
+        return this.reported(update!.task_id);
       case '_x.ai/task_completed': {
         const snapshot = update!.task_snapshot as Fields;
-        return this.background(snapshot.task_id, 'shell', snapshot.exit_code === 0 ? 'done' : 'failed');
+        return this.over(snapshot.task_id, snapshot.explicitly_killed === true ? 'stopped' : snapshot.exit_code === 0 ? 'done' : 'failed');
       }
-      case '_x.ai/scheduled_task_created': {
-        this.schedules.add(update!.task_id);
-        return this.background(update!.task_id, 'schedule', 'running');
-      }
+      case '_x.ai/scheduled_task_created':
+      case '_x.ai/scheduled_task_fired':
+        return this.starts(update!.task_id, null, { kind: 'schedule', next: instant(Date.parse(update!.next_fire_at)), asks: update!.prompt });
       case '_x.ai/scheduled_task_deleted':
-        return this.schedules.delete(update!.task_id) ? this.background(update!.task_id, 'schedule', 'stopped') : [];
+        return this.over(update!.task_id, update!.reason === 'deleted' ? 'stopped' : 'done');
       case '_x.ai/session_notification':
         return this.notification(update!);
       default:
@@ -934,6 +1006,10 @@ class GrokReader extends Reader {
         this.settled.set(key, ENDED[update.status] ?? 'failed');
         const held = this.calls.get(key);
         return held === undefined ? [] : this.shown(held);
+      }
+      case 'workflow_updated': {
+        const ended = GROK_WORKFLOW_ENDED[update.status];
+        return ended === undefined ? this.starts(update.run_id, null, { kind: 'task', ...given({ label: update.objective }) }) : this.over(update.run_id, ended);
       }
       case 'auto_compact_completed':
         return [{ kind: 'notice', notice: 'compaction', text: '' }];

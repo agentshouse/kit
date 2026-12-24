@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DesiredAgentRoute, KitCall } from '@agentshouse/kit-wire';
-import { isState, isTurn, withSubagents, type Operation, type Part, type SessionState, type Subagents, type Turn } from '@agentshouse/session-content';
+import { isState, isTurn, withSubagents, type Operation, type Part, type SessionState, type Turn, type TurnBackground } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
@@ -1609,13 +1609,13 @@ it.each([
     expect(hosted.images).toEqual([]);
     expect(ended[3]!.parts).toEqual([textPart('done')]);
     expect(ended[3]!.state.running).toEqual([]);
-    const held = () => hosted.subagents.map((sent) => (sent.body as { content: Subagents }).content.subagents).reduce(withSubagents, []).find(({ parent }) => parent === null);
+    const held = () => hosted.background.map((sent) => (sent.body as { content: TurnBackground }).content.subagents ?? []).reduce(withSubagents, []).find(({ parent }) => parent === null);
     await until(() => held()?.state === 'ended');
-    const { key } = held()!;
-    expect(ended[0]!.subagents).toEqual([{ key, parent: null, started: expect.any(String), state: 'running', parts: [] }]);
+    const named = { key: held()!.key, parent: null, started: expect.any(String), label: 'Sleep twice', ...(kind === 'grok-build' ? {} : { task: expect.any(String) }) };
+    expect(ended[0]!.subagents).toEqual([{ ...named, state: 'running', parts: [] }]);
     for (const later of ended.slice(1)) expect(later).not.toHaveProperty('subagents');
-    expect(held()).toEqual({ key, parent: null, started: expect.any(String), state: 'ended', ended: expect.any(String), parts: [textPart('slept')] });
-    expect(new Set(hosted.subagents.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(endedTurns(hosted)[0]!, 'turn')]));
+    expect(held()).toEqual({ ...named, state: 'ended', ended: expect.any(String), parts: [textPart('slept')] });
+    expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(endedTurns(hosted)[0]!, 'turn')]));
   },
 );
 

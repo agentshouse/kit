@@ -1,4 +1,4 @@
-import { applied, isOperation, isState, isSubagentOperation, isTurn, type Operation, type Part, type PartOf, type SessionState, type Turn } from '@agentshouse/session-content';
+import { applied, isBackgroundOperation, isOperation, isState, isTurn, type Operation, type Part, type PartOf, type SessionState, type Turn } from '@agentshouse/session-content';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -568,7 +568,7 @@ it.each(['claude-tools', 'grok-tools', 'claude-web', 'codex-web'])(
       let parts: readonly Part[] = [];
       for (const operation of operationsOf(hosted, idOf(ended, 'turn'))) {
         expect(isOperation(operation)).toBe(true);
-        if (isSubagentOperation(operation)) continue;
+        if (isBackgroundOperation(operation)) continue;
         if (operation.op === 'set') expect(operation.part).not.toEqual(parts[operation.index]);
         parts = applied(parts, operation)!;
       }

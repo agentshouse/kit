@@ -23,13 +23,14 @@ import type {
   KitQuestion,
   SecretCeremonyStep,
 } from '@agentshouse/kit-wire';
-import type { Operation, Part, PartOf, SessionState, Subagent, Subagents as SubagentsContent, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
+import type { Background as BackgroundContent, Operation, Part, PartOf, SessionState, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay, setImmediate as settled } from 'node:timers/promises';
 import { unlessAborted } from './abort.ts';
 import { connected, heldProcess, signedOut, startAdapter, type Adapter } from './acp.ts';
 import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
+import { Background, filled } from './background.ts';
 import { openBridge, openBridgeAgain, type Bridge } from './bridge.ts';
 import { HARNESSES } from './harnesses.ts';
 import { endHolder, HeldProcess, ownEntries, type OwnEntry } from './held-process.ts';
@@ -37,7 +38,7 @@ import { takenOver, type Repeat } from './held-stream.ts';
 import { HOLDER_INTERFACE } from './holder-interface.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
-import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
+import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type JobEvent, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import type { Calls } from './calls.ts';
@@ -50,7 +51,6 @@ import { killMarked } from './kill.ts';
 import type { HandedOver, LaunchRoute } from './planned-restart.ts';
 import type { RunWaits } from './run-waits.ts';
 import { asksSecret, formProperties, holdSecretInput } from './secret-input.ts';
-import { Subagents } from './subagents.ts';
 import { unserved } from './wire.ts';
 import { workFor, type Work } from './work.ts';
 
@@ -336,8 +336,8 @@ function steers(adapter: Adapter): boolean {
 class Turn {
   readonly id: string;
   readonly content: Content;
-  readonly subagents: Subagents;
-  subagentsQueued = false;
+  readonly background: Background;
+  backgroundQueued = false;
   questions = 0;
   secrets = 0;
   prompted = false;
@@ -355,10 +355,10 @@ class Turn {
   readonly returns: Promise<unknown>[] = [];
   reported: Promise<unknown> = Promise.resolve();
 
-  constructor(id: string, emit: (operation: Operation) => void, settled: () => void, parts?: readonly Part[], subagents?: readonly Subagent[]) {
+  constructor(id: string, emit: (operation: Operation) => void, settled: () => void, parts?: readonly Part[], background?: BackgroundContent) {
     this.id = id;
     this.content = new Content(emit, parts);
-    this.subagents = new Subagents(emit, settled, subagents);
+    this.background = new Background(emit, settled, background);
   }
 }
 
@@ -435,7 +435,9 @@ class AgentSession {
   moves = 0;
   unsteeredAt = -1;
   sending: Promise<void> | null = null;
-  readonly subagents = new Map<string, Subagents>();
+  readonly background = new Map<string, Background>();
+  latest: Turn | null = null;
+  readonly early: JobEvent[] = [];
   opening: Bridge | null = null;
   steering: Steering | null = null;
   launch: Launch | null = null;
@@ -772,11 +774,12 @@ export class AgentSessions {
   }
 
   private continues(agentSession: AgentSession, repeating: Repeating, note: Fields): void {
-    const turn = this.newTurn(agentSession, note.continues, note.parts, note.subagents);
+    const { subagents = [], jobs = [] } = note;
+    const turn = this.newTurn(agentSession, note.continues, note.parts, { subagents, jobs });
     Object.assign(turn, { tries: note.tries, images: note.images, stopped: note.stopped, prompted: true, quietUntil: note.run ? Date.now() + ACTIVITY_REPORT_MS : Infinity });
     repeating.turns.set(turn.id, turn);
     agentSession.turns.add(turn);
-    agentSession.turn = turn;
+    this.runs(agentSession, turn);
     agentSession.tokens = note.tokens;
   }
 
@@ -1296,6 +1299,7 @@ export class AgentSessions {
     const reader = readerFor(route.harness);
     reader.session = sessionId;
     agentSession.reader = reader;
+    agentSession.early.length = 0;
     const app = this.client(agentSession, route);
     const harness = await unlessAborted(this.kit.agents.harness(route.harness), agentSession.killed.signal);
     const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
@@ -1359,7 +1363,7 @@ export class AgentSessions {
       if (renames !== null && place.name !== null) {
         await step(unopened, agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
-      if (opened.sessionId !== agentSession.session) agentSession.state = QUIET;
+      if (opened.sessionId !== (agentSession.session ?? sessionId)) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       await this.kit.copies.worksIn(agentSession.id, place.directory);
@@ -1434,8 +1438,9 @@ export class AgentSessions {
     this.timeIdleEnd(agentSession);
     agentSession.commands = null;
     agentSession.options = null;
-    for (const subagents of new Set(agentSession.subagents.values())) subagents.cut();
-    agentSession.subagents.clear();
+    for (const background of new Set(agentSession.background.values())) background.cut(running.killed && !agentSession.cutByChange ? 'stopped' : 'ended');
+    agentSession.background.clear();
+    agentSession.latest = null;
     this.stated(agentSession, { running: [] });
     for (const [id, question] of this.questions) {
       if (question.agentSession === agentSession) this.questions.delete(id);
@@ -1549,16 +1554,16 @@ export class AgentSessions {
   }
 
   private replay(agentSession: AgentSession, turn: Turn): void {
-    for (const operation of [...turn.content.operations(), ...turn.subagents.operations()]) this.write(agentSession, turn, operation);
+    for (const operation of [...turn.content.operations(), ...turn.background.operations()]) this.write(agentSession, turn, operation);
   }
 
-  private newTurn(agentSession: AgentSession, id: string, parts?: readonly Part[], subagents?: readonly Subagent[]): Turn {
+  private newTurn(agentSession: AgentSession, id: string, parts?: readonly Part[], background?: BackgroundContent): Turn {
     const turn: Turn = new Turn(
       id,
       (operation) => this.write(agentSession, turn, operation),
-      () => this.sendSubagents(agentSession, turn),
+      () => this.sendBackground(agentSession, turn),
       parts,
-      subagents,
+      background,
     );
     return turn;
   }
@@ -1583,11 +1588,16 @@ export class AgentSessions {
       this.note(agentSession, { run: turn.id });
     });
     turn.reported = started.catch(logged);
-    agentSession.turn = turn;
     this.stated(agentSession, { suggestion: null });
+    this.runs(agentSession, turn);
     for (const event of agentSession.reader?.began() ?? []) this.event(agentSession, event);
     this.changed(agentSession);
     return turn;
+  }
+
+  private runs(agentSession: AgentSession, turn: Turn): void {
+    agentSession.turn = agentSession.latest = turn;
+    for (const event of agentSession.early.splice(0)) this.event(agentSession, event);
   }
 
   private endExited(agentSession: AgentSession, turn: Turn, { killed }: Running, cause: string): void {
@@ -1609,7 +1619,7 @@ export class AgentSessions {
     agentSession.restedAt = Date.now();
     agentSession.turns.delete(turn);
     if (agentSession.turn === turn) agentSession.turn = null;
-    const subagents = turn.subagents.whole();
+    const background = turn.background.whole();
     const tokens = agentSession.tokens;
     agentSession.tokens = [];
     if (tokens.length > 0) this.stated(agentSession, { tokens: addedTokens(agentSession.state.tokens, tokens) });
@@ -1617,7 +1627,7 @@ export class AgentSessions {
     const body = () =>
       Promise.allSettled([...turn.uploads, ...turn.returns]).then(() => ({
         ...turnOf(agentSession, turn),
-        content: { parts: turn.content.parts, tokens, state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
+        content: { parts: turn.content.parts, tokens, state, ...background } satisfies TurnContent,
         ...(failed === null ? {} : { failed: failed.failure }),
         ...(engineChanged ? { engine_changed: true as const } : {}),
       }));
@@ -1626,19 +1636,19 @@ export class AgentSessions {
     this.changed(agentSession);
   }
 
-  private sendSubagents(agentSession: AgentSession, turn: Turn): void {
-    if (!turn.ended || turn.subagentsQueued || this.stopping) return;
+  private sendBackground(agentSession: AgentSession, turn: Turn): void {
+    if (!turn.ended || turn.backgroundQueued || this.stopping) return;
     const subject = `${turn.id} sub-agents`;
     if (agentSession.repeating?.unconfirmed.includes(`turns/end ${subject}`) === false) {
-      turn.subagents.taken();
+      turn.background.taken();
       return;
     }
-    turn.subagentsQueued = true;
+    turn.backgroundQueued = true;
     const reports = agentSession.reports;
     const body = () =>
       reports.then(() => {
-        turn.subagentsQueued = false;
-        return { ...turnOf(agentSession, turn), content: { subagents: turn.subagents.taken() } satisfies SubagentsContent };
+        turn.backgroundQueued = false;
+        return { ...turnOf(agentSession, turn), content: turn.background.taken() };
       });
     void this.deliver(agentSession, 'turns/end', subject, body).catch(logged);
   }
@@ -1704,13 +1714,13 @@ export class AgentSessions {
     if (agentSession.kills > 0) return this.cut(agentSession, turn);
     if (agentSession.running === null) return this.end(agentSession, turn, errored, errored.notice);
     if (turn.stopped) return this.end(agentSession, turn, null);
-    agentSession.turn ??= turn;
     turn.prompted = true;
     turn.content.add({ type: 'notice', kind: 'retry', text: `${errored.notice} (try ${turn.tries} of ${TRIES})` });
     if (retired !== null) {
-      const { id, content, subagents, tries, images, stopped, quietUntil } = turn;
-      this.note(agentSession, { continues: id, parts: content.parts, subagents: subagents.all(), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
+      const { id, content, background, tries, images, stopped, quietUntil } = turn;
+      this.note(agentSession, { continues: id, parts: content.parts, ...filled(background.all()), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
     }
+    this.runs(agentSession, agentSession.turn ?? turn);
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
     this.next(agentSession);
   }
@@ -1734,7 +1744,7 @@ export class AgentSessions {
       this.errored(agentSession, turn, failedWith(turn.failure), null);
       return;
     }
-    const held = stop !== null && !turn.steered && turn.subagents.runs();
+    const held = stop !== null && !turn.steered && turn.background.subagentRuns();
     if (!turn.prompted || held) {
       this.took(turn);
       this.end(agentSession, turn, stop === 'refusal' ? { failure: 'refused', cause: REFUSED } : null);
@@ -1855,6 +1865,9 @@ export class AgentSessions {
       case 'said':
         this.subagentSaid(agentSession, event);
         return;
+      case 'job':
+        this.job(agentSession, event);
+        return;
       case 'failure':
         if (agentSession.turn !== null) agentSession.turn.failure = event.failure;
         return;
@@ -1901,18 +1914,30 @@ export class AgentSessions {
     this.started(agentSession).content.call(event.key, null, event.call);
   }
 
-  private subagent(agentSession: AgentSession, { key, parent, first, state }: CallEvent): void {
-    const starting = parent === null ? agentSession.turn?.subagents : agentSession.subagents.get(parent);
+  private subagent(agentSession: AgentSession, { key, parent, first, subagent }: CallEvent): void {
+    const starting = parent === null ? agentSession.turn?.background : agentSession.background.get(parent);
     if (first && parent !== null) starting?.worked(parent);
-    if (state === null) return;
-    if (starting !== undefined && !agentSession.subagents.has(key)) agentSession.subagents.set(key, starting);
-    agentSession.subagents.get(key)?.stands(key, parent, state);
+    if (subagent === null) return;
+    if (starting !== undefined && !agentSession.background.has(key)) agentSession.background.set(key, starting);
+    agentSession.background.get(key)?.subagent(key, parent, subagent.state, subagent);
   }
 
   private subagentSaid(agentSession: AgentSession, { key, id, text, whole }: SaidEvent): void {
-    const subagents = agentSession.subagents.get(key);
-    subagents?.said(key, id, text);
-    if (whole) subagents?.worked(key);
+    const background = agentSession.background.get(key);
+    background?.said(key, id, text);
+    if (whole) background?.worked(key);
+  }
+
+  private job(agentSession: AgentSession, event: JobEvent): void {
+    const { key, parent, told, state } = event;
+    const { background, turn, latest } = agentSession;
+    const starting = background.get(key) ?? (parent === null ? undefined : background.get(parent)) ?? (turn ?? latest)?.background;
+    if (starting === undefined) {
+      agentSession.early.push(event);
+      return;
+    }
+    background.set(key, starting);
+    starting.job(key, told, state);
   }
 
   private image(agentSession: AgentSession, turn: Turn, data: string, mediaType: string): Promise<void> {
