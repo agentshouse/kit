@@ -4,6 +4,7 @@ import { readFileSync, watch, type FSWatcher } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
+import { now } from './clock.ts';
 import { RUNNING_JOB, type Message } from './events.ts';
 import { kitHome, socketDirectory } from './home.ts';
 
@@ -171,7 +172,7 @@ class ClaudeWork extends Work {
         if (this.idle) this.answering = true;
         break;
       case 'session_state_changed':
-        if (message.state === 'running' && !this.running) this.wakeups = this.wakeups.filter((due) => due > Date.now());
+        if (message.state === 'running' && !this.running) this.wakeups = this.wakeups.filter((due) => due > now());
         this.running = message.state === 'running';
         this.idle = message.state === 'idle';
         if (this.running) this.answering = false;
@@ -216,7 +217,7 @@ class ClaudeWork extends Work {
       this.wakeups.push(Infinity);
       return;
     }
-    const fires = Date.now() + Number(time[4]) * 1000;
+    const fires = now() + Number(time[4]) * 1000;
     const due = new Date(fires);
     due.setHours(Number(time[1]), Number(time[2]), Number(time[3]), 0);
     if (due.getTime() - fires > HALF_DAY) due.setDate(due.getDate() - 1);

@@ -54,7 +54,8 @@ export interface Told {
 }
 
 export interface EndedWaits {
-  waits: { session_id: string; runs: string[] }[];
+  held: ReadonlyMap<string, number>;
+  waits(takenOver: readonly string[]): { session_id: string; runs: string[] }[];
   forget(): Promise<void>;
 }
 
@@ -82,18 +83,22 @@ export async function endedWaits(): Promise<EndedWaits> {
   const folder = join(kitHome(), RECORDS);
   const files = (await readdir(folder).catch(() => [] as string[])).filter((file) => file.endsWith('.json'));
   const byAgentSession = new Map<string, Set<string>>();
+  const held = new Map<string, number>();
   for (const file of files) {
     const record = await readHome<WaitRecord>(join(RECORDS, file));
     if (record === null) continue;
     const runs = byAgentSession.get(record.conversation_id) ?? new Set<string>();
     for (const run of record.runs.filter(isRoomPath)) runs.add(run);
     byAgentSession.set(record.conversation_id, runs);
+    held.set(record.conversation_id, (held.get(record.conversation_id) ?? 0) + 1);
   }
   return {
-    waits: [...byAgentSession]
-      .filter(([, runs]) => runs.size > 0)
-      .map(([agentSession, runs]) => ({ session_id: agentSession, runs: [...runs].slice(0, KIT_WAITED_RUNS_MAX) }))
-      .slice(0, KIT_WAITS_MAX),
+    held,
+    waits: (takenOver) =>
+      [...byAgentSession]
+        .filter(([agentSession, runs]) => runs.size > 0 && !takenOver.includes(agentSession))
+        .map(([agentSession, runs]) => ({ session_id: agentSession, runs: [...runs].slice(0, KIT_WAITED_RUNS_MAX) }))
+        .slice(0, KIT_WAITS_MAX),
     forget: async () => {
       await Promise.all(files.map((file) => rm(join(folder, file), { force: true })));
     },
@@ -103,11 +108,16 @@ export async function endedWaits(): Promise<EndedWaits> {
 export class RunWaits {
   private readonly waits = new Map<string, Wait>();
   private readonly closed = new Map<string, Closed[]>();
+  private readonly returning = new Map<string, number>();
   private stopping = false;
   private readonly held: WaitsHeld;
 
   constructor(held: WaitsHeld) {
     this.held = held;
+  }
+
+  returns(agentSession: string, waits: number): void {
+    this.returning.set(agentSession, waits);
   }
 
   async serve(agentSession: string | null, request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -158,7 +168,10 @@ export class RunWaits {
       records: Promise.resolve(),
       heard: (line) => response.write(line),
     };
-    if (agentSession !== null) this.unclose(agentSession, documents);
+    if (agentSession !== null) {
+      this.unclose(agentSession, documents);
+      this.returning.set(agentSession, Math.max(0, (this.returning.get(agentSession) ?? 0) - 1));
+    }
     this.waits.set(id, wait);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });
     response.write(`${JSON.stringify(answered)}\n`);
@@ -188,7 +201,7 @@ export class RunWaits {
   }
 
   told(agentSession: string): Told {
-    const told: Told = { none: 0, counts: 0, unknown: 0 };
+    const told: Told = { none: 0, counts: 0, unknown: this.returning.get(agentSession) ?? 0 };
     for (const wait of this.waits.values()) {
       if (wait.session !== agentSession || !wait.background || wait.left || wait.documents.size === 0) continue;
       const flags = [...wait.documents.keys()].map((run) => wait.work.get(run));
@@ -205,9 +218,10 @@ export class RunWaits {
     if (handOver && runs.length > 0) await this.held.keep(agentSession, runs);
   }
 
-  async leaveAll(): Promise<void> {
+  async leaveAll(runningOn: ReadonlySet<string>): Promise<void> {
     const agentSessions = new Set([...this.waits.values()].flatMap((wait) => (wait.session === null ? [] : [wait.session])));
     for (const agentSession of this.closed.keys()) agentSessions.add(agentSession);
+    for (const agentSession of runningOn) agentSessions.delete(agentSession);
     await Promise.all(
       [...agentSessions].map(async (agentSession) => {
         const waits = [...this.waits.values()].filter((wait) => wait.session === agentSession);

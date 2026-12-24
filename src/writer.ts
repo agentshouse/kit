@@ -1,4 +1,5 @@
 import type { SubagentOperation } from '@agentshouse/session-content';
+import { now } from './clock.ts';
 
 type TextOperation = Extract<SubagentOperation, { op: 'subagent_said' }>['operation'];
 
@@ -20,7 +21,7 @@ export class Writer {
       return;
     }
     this.writing = { id, index: next };
-    this.emit({ op: 'start', index: next, part: { type: 'text', text, at: new Date().toISOString() } });
+    this.emit({ op: 'start', index: next, part: { type: 'text', text, at: new Date(now()).toISOString() } });
   }
 
   close(): boolean {

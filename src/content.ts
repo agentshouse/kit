@@ -41,15 +41,16 @@ function none(): Counts {
 }
 
 export class Content {
-  parts: readonly Part[] = [];
+  parts: readonly Part[];
   private readonly emit: (operation: PartOperation) => void;
   private readonly calls = new Map<string, Counted>();
   private readonly carries = new Map<number, number>();
   private readonly writer = new Writer((operation) => this.apply(operation));
   private stretch: number | null = null;
 
-  constructor(emit: (operation: PartOperation) => void) {
+  constructor(emit: (operation: PartOperation) => void, parts: readonly Part[] = []) {
     this.emit = emit;
+    this.parts = parts;
   }
 
   holds(key: string): boolean {
