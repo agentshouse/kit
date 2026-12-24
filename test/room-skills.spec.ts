@@ -153,17 +153,18 @@ it("writes into a copied Room's folder, in .agents/skills and .claude/skills ali
   expect(roomAsks(hosted)).toEqual([{ op: 'skill', room: notes.ref, long: true }]);
 });
 
-it("writes a member's own skill of a listed name in place of the Room owner's", async () => {
-  own = { [OWNED]: MINE };
+it("writes each listed skill as House answers it for the Room, whatever the member's own skill of that name holds", async () => {
+  own = { [OWNED]: MINE, [SECOND]: { 'SKILL.md': 'My own second skill\n' } };
   const { hosted, rooms, notes } = await staged();
   await rooms.download([notes]);
   notes.approved = 2;
-  notes.skills = [owned()];
+  notes.skills = [owned(), { name: SECOND, files: {} }];
 
   expect(await house(hosted, notes.repository, 'download')).toMatchObject({ status: 0 });
 
-  expect(await written(notes.repository, OWNED)).toEqual(MINE);
-  expect(await recorded(notes)).toEqual(record([OWNED], [OWNED], 2));
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+  expect(await written(notes.repository, SECOND)).toEqual(await packaged(SECOND));
+  expect(await recorded(notes)).toEqual(record([OWNED, SECOND], [OWNED, SECOND], 2));
 });
 
 it("writes none for a member at no version, asking House nothing of the Room's skills", async () => {
@@ -247,7 +248,7 @@ it("rewrites the skills in every Room's folder, the one a Run works in among the
   expect(await recorded(notes)).toEqual(record([OWNED, SECOND], [SECOND, OWNED]));
 });
 
-it("rewrites the skills at the notice naming the Private Room once the member's own skill of a listed name changes, and as a Kit release starts once it changed the package's text of a listed House skill", async () => {
+it("keeps a listed skill at the version the member follows while their own skill of that name changes, rewrites it once they follow the version that carries the change, and rewrites a listed House skill as a Kit release starts that changed the package's text of it", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned(), { name: SECOND, files: {} }]);
   const privateRoom = rooms.room('private');
   privateRoom.instructions = INSTRUCTIONS;
@@ -257,11 +258,13 @@ it("rewrites the skills at the notice naming the Private Room once the member's 
 
   own = { [OWNED]: MINE };
   noticed(hosted, privateRoom);
-  await holds(notes.repository, OWNED, MINE);
+  await settle();
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
 
-  own = {};
-  noticed(hosted, privateRoom);
-  await holds(notes.repository, OWNED, OWNED_FILES);
+  notes.approved = 2;
+  notes.skills = [owned(MINE), { name: SECOND, files: {} }];
+  noticed(hosted, notes);
+  await holds(notes.repository, OWNED, MINE);
   await recordedWhole(notes);
 
   const manifest = (await manifestOf(notes)) as { skills: { sources: Record<string, string>; digest: string } };
@@ -275,9 +278,9 @@ it("rewrites the skills at the notice naming the Private Room once the member's 
   await hosted.restart();
   await until(async () => ((await recorded(notes)) as { digest: string }).digest === digest);
   expect(await written(notes.repository, SECOND)).toEqual(await packaged(SECOND));
-  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+  expect(await written(notes.repository, OWNED)).toEqual(MINE);
 
-  expect(await recorded(notes)).toEqual({ ...record([OWNED, SECOND], [OWNED, SECOND]), sources });
+  expect(await recorded(notes)).toEqual({ ...record([OWNED, SECOND], [OWNED, SECOND], 2), sources });
 });
 
 it("asks House nothing of a Room's skills at a connection's opening or a notice naming the Private Room while nothing they come from changed, and reads again only the Rooms listing a name whose source changed", async () => {
@@ -296,18 +299,17 @@ it("asks House nothing of a Room's skills at a connection's opening or a notice 
   const asked = roomAsks(hosted).length;
 
   await reconnected(hosted);
+  own = { [OWNED]: MINE };
   noticed(hosted, privateRoom);
   await settle();
 
   expect(roomAsks(hosted)).toHaveLength(asked);
 
-  own = { [OWNED]: MINE };
-  noticed(hosted, privateRoom);
-  await holds(notes.repository, OWNED, MINE);
-  await settle();
+  await kitSettings(hosted, 'skills', SECOND);
 
-  expect(roomAsks(hosted).slice(asked)).toEqual([{ op: 'skill', room: notes.ref, long: true }]);
-  expect(await written(plans.repository, SECOND)).toEqual(await packaged(SECOND));
+  expect(roomAsks(hosted).slice(asked)).toEqual([{ op: 'skill', room: plans.ref, long: true }]);
+  await absent(join(plans.repository, '.agents', 'skills', SECOND));
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
 });
 
 it("deletes only the skills it wrote, with their manifest record, once the Environment no longer reaches the Room, and keeps a file House holds in a skills folder", async () => {
