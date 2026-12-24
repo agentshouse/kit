@@ -356,6 +356,7 @@ interface Running {
   work: Work;
   route: LaunchRoute;
   directory: string;
+  setBefore?: Map<string, Promise<void>>;
 }
 
 type Fields = Record<string, any>;
@@ -448,7 +449,6 @@ class AgentSession {
   readonly reportedRestart = Promise.withResolvers<void>();
   adopted: Promise<unknown> = Promise.resolve();
   readonly released = new AbortController();
-  readonly setBefore = new Map<string, Promise<void>>();
 
   constructor(id: string) {
     this.id = id;
@@ -685,7 +685,7 @@ export class AgentSessions {
       return this.read(agentSession, reader, work, message);
     });
     const adapter: Adapter = { ...process, held, initialized: {} as InitializeResponse };
-    const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory };
+    const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory, setBefore: new Map() };
     agentSession.running = running;
     await taken.repeated;
     const turns = [...agentSession.turns].map((turn) => turn.id);
@@ -774,11 +774,11 @@ export class AgentSessions {
   }
 
   private setsBefore(agentSession: AgentSession, repeating: Repeating, params: Fields): void {
-    const { reader, adapter } = agentSession.running!;
+    const { reader, adapter, setBefore } = agentSession.running!;
     reader.requested(params.configId, params.value);
     if (repeating.sets === null) return;
     const answered = Promise.withResolvers<void>();
-    agentSession.setBefore.set(repeating.sets, answered.promise);
+    setBefore!.set(repeating.sets, answered.promise);
     repeating.setting.set(params, answered.resolve);
     adapter.connection.signal.addEventListener('abort', () => answered.resolve(), { once: true });
     repeating.sets = null;
@@ -1167,7 +1167,7 @@ export class AgentSessions {
     for (const [category, value] of [['model', chosen.model], [EFFORT, chosen.effort]] as const) {
       if (value === undefined) continue;
       const sets = `${chosen.input_id} ${category}`;
-      const before = agentSession.setBefore.get(sets);
+      const before = running.setBefore?.get(sets);
       if (before !== undefined) {
         await before;
         continue;

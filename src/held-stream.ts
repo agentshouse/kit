@@ -99,11 +99,12 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
   const caughtUp = Promise.withResolvers<void>();
   const failed = Promise.withResolvers<never>();
   let repeating = true;
-  let gone = false;
+  let read = false;
+  let abandoned = false;
 
   failed.promise.catch(() => undefined);
   void held.ended.then((cause) => {
-    gone = true;
+    abandoned = !read;
     failed.reject(new Error(cause));
   });
 
@@ -147,13 +148,13 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
     };
     held.read(
       async ({ kind, time, text }, at) => {
+        if (at > logged) await live;
+        if (abandoned) return;
         if (at > logged) {
-          await live;
           const message = kind === '<' ? messageIn(text) : null;
           if (message !== null) await act(message, passing);
           return;
         }
-        if (gone) return;
         readAt(time);
         try {
           if (repeating) await repeatOwn(at - 1);
@@ -170,7 +171,9 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
         } finally {
           readAt(null);
         }
-        if (at === logged) caughtUp.resolve();
+        if (at !== logged) return;
+        read = true;
+        caughtUp.resolve();
       },
       (error) => {
         process.stderr.write(`kit: ${error.message}\n`);
