@@ -7,7 +7,7 @@ const LATE_MS = 300;
 
 const emit = Server.prototype.emit as Emit;
 Server.prototype.emit = function (this: Server, event: string | symbol, ...args: unknown[]): boolean {
-  if (event === 'connection' && this.constructor === Server) {
+  if (event === 'connection' && String(this.address()).endsWith('.stream')) {
     const socket = args[0] as Socket;
     const own = socket.emit as Emit;
     socket.emit = function (this: Socket, name: string | symbol, ...rest: unknown[]): boolean {

@@ -561,10 +561,8 @@ it.each([
   for (const [session, wait] of waits()) connection.send({ type: 'run', run: run(9), wait, state: 'working', work: session === 'agent-session-1' && work, name: 'rev-9' });
   await settle();
   const keeps: unknown[] = [];
-  hosted.house.route('POST', '/kit/waits/keep', async ({ body }) => {
+  hosted.house.route('POST', '/kit/waits/keep', ({ body }) => {
     keeps.push(body);
-    // Half a second lets the ended commands close their waits while the Kit still waits for this answer.
-    await new Promise((resolve) => setTimeout(resolve, 500));
     return { body: {} };
   });
   const kept = { session: 'agent-session-1', runs: [run(9)] };
@@ -574,7 +572,11 @@ it.each([
   }
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 4);
 
+  connection.transport.pause();
   for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  await until(() => processesOf(accountOf(hosted.home)).every((pid) => pid === hosted.kit.pid));
+  await settle();
+  connection.transport.resume();
   await hosted.kit.exited;
   await started(hosted);
 

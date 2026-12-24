@@ -255,9 +255,9 @@ it.each([
   ['reports its thread idle and answers', []],
   ['answers with no report', ['@answer']],
 ] as [string, string[]][])(
-  "counts each file codex-acp's recording edits in its turn when Codex's own stream reaches the Kit only after its adapter %s",
+  "counts each file codex-acp's recording edits in its turn when Codex's own stream reaches its process holder only after its adapter %s",
   async (_closing, closing) => {
-    const { ended } = await composed('codex-acp', async (hosted) => [...(await ONCE['codex-acp']!(hosted)), ...closing], { node: ['--import', LATE_STREAM] });
+    const { ended } = await composed('codex-acp', async (hosted) => [...(await ONCE['codex-acp']!(hosted)), ...closing], { environment: { NODE_OPTIONS: `--import=${LATE_STREAM}` } });
 
     expect(ended.content.parts).toEqual([counts({ edited: 1, added: 1 }), text('Edited it once.'), counts({ added: 1 }), text('done')]);
   },
