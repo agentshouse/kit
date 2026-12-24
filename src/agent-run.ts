@@ -1,5 +1,5 @@
 import { KIT_WAITED_RUNS_MAX, type KitRunState } from '@agentshouse/kit-wire';
-import { apply, create, definitionAt, HOUSE_ROOM_TYPES, HOUSE_TYPED_PATHS, serialize, writeRoomPath, type Change } from '@agentshouse/mdmodel';
+import { apply, create, HOUSE_MODEL_DECLARATION, readTypes, serialize, writeRoomPath, type Change } from '@agentshouse/mdmodel';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
 import { text as textOf } from 'node:stream/consumers';
@@ -7,7 +7,7 @@ import { KIT_BACK_MS } from './bridge-wait.ts';
 import { answerDocument } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
-export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
+export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 
 export const WAIT_PATH = '/runs/wait';
 
@@ -21,7 +21,15 @@ const CUT_NOTE = 80;
 
 const BRIEF_FIELDS = ['repository', 'code', 'branch', 'worktree_path'] as const;
 
-const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function', 'payload', ...BRIEF_FIELDS]);
+const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function_id', 'payload', ...BRIEF_FIELDS]);
+
+const BY_ID = `name its Agent Function by its id in "agent_function_id", which house agent '{"op":"room_agents","room":"<handle>"}' lists`;
+
+const { repository, code, branch, worktree_path } = HOUSE_MODEL_DECLARATION['house-run'].properties;
+
+const STARTED_RUN = readTypes(
+  JSON.stringify({ run: { properties: { agent_function: { title: 'Agent function', type: 'string' }, repository, code, branch, worktree_path } } }),
+).types.run;
 
 export const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'stopped', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
 
@@ -69,7 +77,7 @@ export interface Asking {
 
 interface Entry {
   room: string;
-  agent_function: string;
+  agent_function_id: string;
   payload?: string;
   [field: string]: unknown;
 }
@@ -79,6 +87,10 @@ interface Waited {
   name: string | null;
   state: KitRunState | null;
   cause: string | null;
+}
+
+interface RoomAgents {
+  agent_functions?: { agent_function_id: string; name: string }[];
 }
 
 type Given = { runs: Entry[] } | { refs: string[] };
@@ -119,10 +131,10 @@ class Printed {
 function entryOf(run: unknown, index: number): Entry {
   if (typeof run !== 'object' || run === null || Array.isArray(run)) throw new Error(`each of "runs" is an object; ${AGENT_RUN_USAGE}`);
   const other = Object.keys(run).find((key) => !ENTRY_KEYS.has(key));
-  if (other !== undefined) throw new Error(`runs[${index}] takes no "${other}"; ${AGENT_RUN_USAGE}`);
-  const { room, agent_function: name, payload } = run as Record<string, unknown>;
-  if (typeof room !== 'string' || room === '' || typeof name !== 'string' || name === '' || (payload !== undefined && typeof payload !== 'string')) {
-    throw new Error(`runs[${index}] names its "room" and "agent_function", and its "payload" is text; ${AGENT_RUN_USAGE}`);
+  if (other !== undefined) throw new Error(`runs[${index}] takes no "${other}"${other === 'agent_function' ? `: ${BY_ID}` : ''}; ${AGENT_RUN_USAGE}`);
+  const { room, agent_function_id: id, payload } = run as Record<string, unknown>;
+  if (typeof room !== 'string' || room === '' || typeof id !== 'string' || id === '' || (payload !== undefined && typeof payload !== 'string')) {
+    throw new Error(`runs[${index}] names its "room" and "agent_function_id", and its "payload" is text; ${AGENT_RUN_USAGE}`);
   }
   return run as Entry;
 }
@@ -156,14 +168,14 @@ function written(at: Date): string {
   return at.toISOString().slice(0, 19).replace('T', '-').replaceAll(':', '');
 }
 
-function documentText(path: string, entry: Entry): string {
-  const definition = definitionAt(HOUSE_ROOM_TYPES, path, HOUSE_TYPED_PATHS)(undefined);
-  const blank = create(undefined, definition);
+function documentText(entry: Entry): string {
+  const blank = create(undefined, STARTED_RUN);
   const changes: Change[] = [
+    { kind: 'field', name: 'agent_function', value: entry.agent_function_id, prior: undefined },
     ...BRIEF_FIELDS.flatMap((name): Change[] => (entry[name] === undefined ? [] : [{ kind: 'field', name, value: entry[name], prior: blank.fields[name] }])),
     ...(entry.payload === undefined || entry.payload === '' ? [] : [{ kind: 'text' as const, value: entry.payload, prior: '' }]),
   ];
-  const applied = apply(blank, changes, definition);
+  const applied = apply(blank, changes, STARTED_RUN);
   if (applied.outcome === 'refuse') throw new Error(`${applied.refusal.rule}${applied.refusal.location === undefined ? '' : ` at ${applied.refusal.location}`}`);
   return serialize(applied.document);
 }
@@ -173,12 +185,17 @@ function clashed(error: unknown): boolean {
   return refusal?.code === 'edit_conflict' && refusal.conflicts.some((conflict) => conflict.code === 'path_exists');
 }
 
-async function writtenRun(entry: Entry, asking: Asking, tried: Map<string, number>): Promise<string> {
+async function namesIn(room: string, asking: Asking): Promise<Map<string, string>> {
+  const { agent_functions: listed = [] } = answerDocument<RoomAgents>(await asking.call('agent', { op: 'room_agents', room, long: true }));
+  return new Map(listed.map(({ agent_function_id: id, name }) => [id, name]));
+}
+
+async function writtenRun(entry: Entry, folder: string, asking: Asking, tried: Map<string, number>): Promise<string> {
   const name = written(new Date());
-  const stamp = writeRoomPath({ handle: entry.room, path: `house/agent-runs/${entry.agent_function}/${name}` });
+  const content = documentText(entry);
+  const stamp = writeRoomPath({ handle: entry.room, path: `house/agent-runs/${folder}/${name}` });
   for (let clash = (tried.get(stamp) ?? 0) + 1; ; clash++) {
-    const path = `house/agent-runs/${entry.agent_function}/${clash === 1 ? name : `${name}-${clash}`}.md`;
-    const content = documentText(path, entry);
+    const path = `house/agent-runs/${folder}/${clash === 1 ? name : `${name}-${clash}`}.md`;
     try {
       const answer = answerDocument<{ results: { path: string }[] }>(
         await asking.call('update', { changes: [{ op: 'write', path: writeRoomPath({ handle: entry.room, path }), content }] }),
@@ -195,10 +212,13 @@ async function writtenRun(entry: Entry, asking: Asking, tried: Map<string, numbe
 async function writtenRuns(runs: Entry[], asking: Asking, printed: Printed): Promise<{ documents: string[]; refused: boolean }> {
   const documents: string[] = [];
   const tried = new Map<string, number>();
+  const named = new Map<string, Map<string, string>>();
   let refused = false;
   for (const [index, entry] of runs.entries()) {
     try {
-      const document = await writtenRun(entry, asking, tried);
+      const names = named.get(entry.room) ?? (await namesIn(entry.room, asking));
+      named.set(entry.room, names);
+      const document = await writtenRun(entry, names.get(entry.agent_function_id) ?? entry.agent_function_id, asking, tried);
       documents.push(document);
       printed.line(document, WRITES_MAX);
     } catch (error) {

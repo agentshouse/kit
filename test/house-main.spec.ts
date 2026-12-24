@@ -39,7 +39,7 @@ const KIT_VERBS = [
   "settings: prints Kit's settings, or changes which skills Kit installs or where its workspace is",
   "git-credential: answers git with this computer's House credential; git runs it",
 ];
-const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
+const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 const AGENT_RUN =
   'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, stopped, not started, declined, withdrawn, deleted or no longer readable, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs", each a Run document, it writes nothing and waits again, printing House\'s refusal of a ref beside the rest';
 const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}', with "path" "rooms/<handle>/<reference>" for a revision`;

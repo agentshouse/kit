@@ -15,9 +15,11 @@ import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const ROOM = 'garden-club';
 const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
-const REVIEW = { room: ROOM, agent_function: 'review', payload: 'the diff' };
-const PLANNED = { room: ROOM, agent_function: 'plan', payload: 'the plan', repository: 'https://example.com/garden.git', code: 'existing', branch: 'plan-1', worktree_path: '/srv/garden.worktrees/plan-1' };
-const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function":"<name>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
+const REVIEW_ID = '019a0000-0000-7000-8000-00000000000a';
+const PLAN_ID = '019a0000-0000-7000-8000-00000000000b';
+const REVIEW = { room: ROOM, agent_function_id: REVIEW_ID, payload: 'the diff' };
+const PLANNED = { room: ROOM, agent_function_id: PLAN_ID, payload: 'the plan', repository: 'https://example.com/garden.git', code: 'existing', branch: 'plan-1', worktree_path: '/srv/garden.worktrees/plan-1' };
+const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
 interface Command {
@@ -41,6 +43,8 @@ interface Held {
   updates: Received[];
   finds: Find[];
   runs: Map<string, string>;
+  names: Map<string, string>;
+  asked: Record<string, unknown>[];
   refusals: Map<string, string>;
   refusing: Map<number, string>;
   clashing: number;
@@ -51,7 +55,12 @@ function run(index: number): string {
 }
 
 function holding(hosted: Hosted, documents: Record<string, string> = {}): Held {
-  const held: Held = { writes: [], updates: [], finds: [], runs: new Map(Object.entries(documents)), refusals: new Map(), refusing: new Map(), clashing: 0 };
+  const held: Held = { writes: [], updates: [], finds: [], runs: new Map(Object.entries(documents)), names: new Map([[REVIEW_ID, 'review'], [PLAN_ID, 'plan']]), asked: [], refusals: new Map(), refusing: new Map(), clashing: 0 };
+  hosted.tools.agent = (args): ToolResult => {
+    held.asked.push(args);
+    const listed = [...held.names].map(([id, name]) => ({ agent_function_id: id, name, description: `Does ${name}`, input: '', agent: run(0) }));
+    return { content: [{ type: 'text', text: stringify({ agent_functions: listed }) }] };
+  };
   hosted.tools.update = (args, request): ToolResult => {
     const [change] = (args as { changes: Write[] }).changes;
     held.updates.push(request);
@@ -155,7 +164,7 @@ function written(held: Held, count: number): Promise<string[]> {
   return until(() => (held.writes.length >= count ? held.writes.map(({ path }) => path) : undefined));
 }
 
-it("writes each Run's document through update, prints each document and then its Session's name, starts nothing through request_send, and ends once both are idle with exit 0", async () => {
+it("writes each Run's document through update, naming its Agent Function by its id in the folder of the name House answers for it, prints each document and then its Session's name, starts nothing through request_send, and ends once both are idle with exit 0", async () => {
   const hosted = await hostKit();
   const held = holding(hosted);
   const starts = startingNothing(hosted);
@@ -167,9 +176,10 @@ it("writes each Run's document through update, prints each document and then its
   expect(review).toMatch(WRITTEN('review'));
   expect(plan).toMatch(WRITTEN('plan'));
   expect(held.writes.map(({ content }) => content)).toEqual([
-    '---\n---\nthe diff',
-    '---\n---\n- **Repository**: https://example.com/garden.git\n- **Code**: existing\n- **Branch**: plan-1\n- **Worktree path**: /srv/garden.worktrees/plan-1\n\n---\nthe plan',
+    `---\n---\n- **Agent function**: ${REVIEW_ID}\n\n---\nthe diff`,
+    `---\n---\n- **Agent function**: ${PLAN_ID}\n- **Repository**: https://example.com/garden.git\n- **Code**: existing\n- **Branch**: plan-1\n- **Worktree path**: /srv/garden.worktrees/plan-1\n\n---\nthe plan`,
   ]);
+  expect(held.asked).toEqual([{ op: 'room_agents', room: ROOM, long: true }]);
   expect(held.updates.map((request) => (request.body as McpCall).params._meta[SESSION_META_KEY])).toEqual(['agent-session-1', 'agent-session-1']);
   const { wait } = await named(hosted, [run(1), run(2)]);
   expect(held.finds).toEqual([{ refs: [review, plan], session: 'agent-session-1' }]);
@@ -189,6 +199,29 @@ it("writes each Run's document through update, prints each document and then its
   });
   expect(starts).toEqual([]);
   await until(() => waitings(hosted.house.connections.at(-1)!).find((waiting) => waiting.wait === wait && waiting.runs.length === 0));
+});
+
+it("prints House's refusal of an id the Room lists no Agent Function by, and writes a Run of a renamed one into the folder of its new name", async () => {
+  const hosted = await hostKit();
+  const held = holding(hosted);
+  const unknown = '019a0000-0000-7000-8000-00000000000c';
+  held.names.set(REVIEW_ID, 'Deep review');
+  held.refusing.set(0, `not_found: no Agent Function of yours is ${unknown}`);
+  const bridge = await bridgeOf(hosted);
+
+  const command = agentRun(hosted, { runs: [{ ...REVIEW, agent_function_id: unknown }, REVIEW] }, bridge);
+
+  const [document] = await written(held, 1);
+  expect(document).toMatch(WRITTEN('Deep review'));
+  const [refused] = held.updates.map((request) => ((request.body as McpCall).params.arguments as { changes: Write[] }).changes[0]!.content);
+  expect(refused).toBe(`---\n---\n- **Agent function**: ${unknown}\n\n---\nthe diff`);
+  await named(hosted, [run(1)]);
+  told(hosted, run(1), 'idle', { name: 'rev-1' });
+  expect(await command.ended).toEqual({
+    status: 1,
+    stdout: `runs[0] refused: not_found: no Agent Function of yours is ${unknown}\n${document}\nrev-1 ${document}\nrev-1 ${document} idle\n`,
+    stderr: '',
+  });
 });
 
 it('writes a Run whose document path another holds at the next free one, -2, -3', async () => {
@@ -617,7 +650,11 @@ it.each([
   [['{"runs":["review"]}'], `each of "runs" is an object; ${USAGE}`],
   ...['copy', 'copy_path', 'dedup_key', 'agent'].map((field) => [[JSON.stringify({ runs: [REVIEW, { ...REVIEW, [field]: 'new' }] })], `runs[1] takes no "${field}"; ${USAGE}`]),
   ...Object.entries({ model: 'session-model', effort: 'high', read_only: true }).map(([field, value]) => [[JSON.stringify({ runs: [{ ...PLANNED, [field]: value }] })], `runs[0] takes no "${field}"; ${USAGE}`]),
-  [[JSON.stringify({ runs: [{ room: ROOM, payload: 'the diff' }] })], `runs[0] names its "room" and "agent_function", and its "payload" is text; ${USAGE}`],
+  [
+    [JSON.stringify({ runs: [REVIEW, { room: ROOM, agent_function: 'review', payload: 'the diff' }] })],
+    `runs[1] takes no "agent_function": name its Agent Function by its id in "agent_function_id", which house agent '{"op":"room_agents","room":"<handle>"}' lists; ${USAGE}`,
+  ],
+  [[JSON.stringify({ runs: [{ room: ROOM, payload: 'the diff' }] })], `runs[0] names its "room" and "agent_function_id", and its "payload" is text; ${USAGE}`],
   [['{"refs":[""]}'], `each of "refs" is a Run document; ${USAGE}`],
   [[JSON.stringify({ refs: Array.from({ length: 1001 }, () => WAITED_RUN) })], 'house agent run waits on at most 1000 Runs at once'],
   [['{"refs":["rev-1"]}', '--wait'], USAGE],
