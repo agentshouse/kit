@@ -759,9 +759,9 @@ it('ends a schedule that runs once with the turn that starts when it was due, an
 });
 
 const FIRES = fileURLToPath(new URL('./fixtures/events/claude-schedule-fires.jsonl', import.meta.url));
-const MADE = `@play ${FIRES} 0 23`;
-const FIRST_FIRING = `@play ${FIRES} 23 35`;
-const SECOND_FIRING = `@play ${FIRES} 35 47`;
+const MADE = `@play ${FIRES} 0 25`;
+const FIRST_FIRING = `@play ${FIRES} 25 38`;
+const SECOND_FIRING = `@play ${FIRES} 38 51`;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
@@ -775,7 +775,7 @@ it('ends a schedule that repeats as it fires for the last time, the first time s
   const later = job('call-later', 'schedule', 'running', { next: '2200-01-01T00:00:00.000Z', asks: 'Check later' });
 
   const made = [MADE, ...scheduled('later', { recurring: true, nextFireAt: 7_258_118_400_000 }), `@unprompted 0 @gate before;${FIRST_FIRING};@gate week;${SECOND_FIRING}`];
-  expect(await jobsIn(hosted, made)).toEqual([...minutely('running', '2026-12-24T17:35:10.182Z', '2026-12-24T17:35:07.378Z'), later]);
+  expect(await jobsIn(hosted, made)).toEqual([...minutely('running', '2026-12-24T18:29:14.295Z', '2026-12-24T18:29:18.480Z'), later]);
   await shift(7 * DAY - HOUR);
   await gate(hosted, 'before');
   await ends(hosted, 2);
@@ -795,22 +795,28 @@ it('ends a schedule that repeats as it fires for the last time, the first time s
 
 const FIRES_BESIDE = fileURLToPath(new URL('./fixtures/events/claude-schedule-fires-beside-helper.jsonl', import.meta.url));
 
-it('ends a schedule as it fires for the last time beside a sub-agent that works, where Claude Code names the firing as the turn starts', async () => {
+it.each([
+  ['inside a prompt that waits for its answer', true, 36, 45],
+  ['as it opens a turn of its own', false, 45, 54],
+  ['in the turn a firing before it opened', false, 54, 62],
+])('ends a schedule as it fires for the last time beside a sub-agent that works, %s', async (_at, prompted, from, to) => {
   const { shift, hosting } = await clocked();
   const hosted = await opened(CLAUDE, hosting);
   const minutely = (state: Job['state'], next: string | null) => job('toolu_1_0', 'schedule', state, { next, asks: 'say one' });
+  const once = (state: Job['state']) => job('toolu_1_1', 'schedule', state, { next: '2026-12-24T18:29:00.000Z', asks: 'say once' });
+  const fires = `@gate week;@play ${FIRES_BESIDE} ${from} ${to}`;
 
-  expect(await jobsIn(hosted, [`@play ${FIRES_BESIDE} 0 23`, `@unprompted 0 @gate week;@play ${FIRES_BESIDE} 30 37`])).toEqual([minutely('running', '2026-12-24T18:09:00.276Z')]);
+  expect(await jobsIn(hosted, [`@play ${FIRES_BESIDE} 0 36`, ...(prompted ? [] : [`@unprompted 0 ${fires}`])])).toEqual([minutely('running', '2026-12-24T18:29:05.253Z'), once('running')]);
   await jobsIn(hosted, ['@say on']);
   await until(() => hosted.background[0]);
   await settle();
-  expect(hosted.background.flatMap(jobsAfter)).toEqual([minutely('running', null)]);
+  expect(hosted.background.flatMap(jobsAfter)).toEqual([minutely('running', null), once('ended')]);
 
+  if (prompted) hosted.call({ kind: 'message', text: fires.replace(';', '\n'), first: false });
   await shift(7 * DAY);
   await gate(hosted, 'week');
-  await ends(hosted, 3);
-  await until(() => hosted.background.flatMap(jobsAfter).at(-1)?.state === 'ended');
-  expect(hosted.background.flatMap(jobsAfter)).toEqual([minutely('running', null), minutely('ended', null)]);
+  await until(() => hosted.background.flatMap(jobsAfter).length === 3);
+  expect(hosted.background.flatMap(jobsAfter).at(-1)).toEqual(minutely('ended', null));
 });
 
 function wakes(id: string, input: Record<string, unknown>, answer: Record<string, unknown>): string[] {
@@ -821,6 +827,17 @@ function wakes(id: string, input: Record<string, unknown>, answer: Record<string
     update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' }),
   ];
 }
+
+it('ends what runs once as it fires inside a prompt that waits for its answer', async () => {
+  const hosted = await opened(CLAUDE);
+  const next = '2025-10-09T08:53:20.000Z';
+  const fires = (source: string) => raw({ type: 'command_lifecycle', state: 'started', wakeup_source: source });
+
+  expect(await jobsIn(hosted, [...wakes('call-wake', {}, { scheduledFor: 1_760_000_000_000 }), fires('loop_wakeup'), ...scheduled('once', { recurring: false, nextFireAt: 1_760_000_000_000 }), fires('schedule_wakeup'), '@say fired'])).toEqual([
+    job('call-wake', 'schedule', 'ended', { next, asks: 'Check the build' }),
+    job('call-once', 'schedule', 'ended', { next, asks: 'Check once' }),
+  ]);
+});
 
 it.each([
   ['the next one it sets', { reason: 'Still building' }, { scheduledFor: 7_258_118_460_000 }, [job('call-next', 'schedule', 'running', { next: '2200-01-01T00:01:00.000Z', asks: 'Check the build', label: 'Still building' })]],

@@ -116,7 +116,6 @@ interface HeldJob {
 
 const AUTONOMOUS_ORIGINS = new Set(['task-notification', 'peer', 'coordinator', 'observer', 'observer-activity']);
 
-const SCHEDULE_FIRED = 'A scheduled task fired.';
 const REPEATS_FOR = 7 * 24 * 60 * 60 * 1000;
 
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
@@ -286,7 +285,7 @@ abstract class Reader {
   private readonly seenOptions = new Map<string, unknown>();
   private readonly requestedOptions = new Map<string, unknown>();
   private readonly compactions = new Set<string>();
-  protected readonly turns = new Set<string>();
+  private readonly turns = new Set<string>();
   private readonly edits = new Map<string, readonly FileLines[]>();
   protected abstract readonly watchedOptions: Record<string, NoticeKind>;
 
@@ -605,9 +604,8 @@ class ClaudeReader extends Reader {
   }
 
   protected override update(update: Fields, parent: string | null): Event[] {
-    const events = super.update(update, parent);
-    if (update.description === SCHEDULE_FIRED && this.turns.has(update.asyncTaskId)) return [...events, ...this.due(true)];
-    return update.sessionUpdate === 'usage_update' && update.cost !== undefined ? [...events, ...this.cycleEnded()] : events;
+    if (update.sessionUpdate !== 'usage_update' || update.cost === undefined) return super.update(update, parent);
+    return [...super.update(update, parent), ...this.cycleEnded()];
   }
 
   private cycleEnded(): Event[] {
@@ -620,6 +618,7 @@ class ClaudeReader extends Reader {
   protected override extension(message: Message): Event[] {
     if (message.method !== '_claude/sdkMessage') return [];
     const sdk = message.params!.message as Fields;
+    if (sdk.type === 'command_lifecycle') return sdk.wakeup_source === undefined ? [] : this.due(sdk.wakeup_source === 'schedule_wakeup');
     const speaking = this.tasks.get(sdk.agent_id);
     if (speaking !== undefined && typeof sdk.parent_tool_use_id === 'string') this.launches.set(sdk.parent_tool_use_id, speaking.key);
     if (sdk.subtype === 'session_state_changed') return sdk.state === 'idle' && this.resulted ? this.cycleEnded() : [];

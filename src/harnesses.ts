@@ -55,7 +55,7 @@ const RAW_SUBTYPES = [
   'hook_response',
 ];
 
-const RAW_TYPES = ['result', 'user', 'assistant', 'rate_limit_event', 'prompt_suggestion'];
+const RAW_TYPES = ['result', 'user', 'assistant', 'rate_limit_event', 'prompt_suggestion', 'command_lifecycle'];
 
 async function executable(path: string): Promise<boolean> {
   try {
