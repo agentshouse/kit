@@ -506,6 +506,119 @@ it('keeps an idle Claude Code process through the restart into a placed release,
 it.each<[string, Record<string, string>]>([
   ['Kit', {}],
   ["Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }],
+])('hands a running turn of a %s to the next one at once for the release an update call placed, and the turn ends once and whole in the process it began in', async (_kit, environment) => {
+  const hosted = await claude({ environment });
+  const [holder] = holdersOf(hosted.home);
+  await serveRelease(hosted, await released(PLACED));
+  const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
+  await saying(hosted, 'one');
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.kit.exited).toBe(1);
+  expect(await hosted.result('update-1')).toEqual({});
+  await gate(hosted, 'two');
+  await saying(hosted, 'two');
+  await started(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'three');
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'onetwothree' });
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(starts(hosted)).toHaveLength(1);
+  expect(await prompts(hosted)).toHaveLength(1);
+  expect(holdersOf(hosted.home).map(({ pid }) => pid)).toEqual([holder!.pid]);
+  await killed(hosted);
+});
+
+it('ends for the release an update call placed only once a chat that was starting took the message that waited for it, and the next Kit goes on with its turn, the message written once', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }]);
+  await opened(hosted);
+  await serveRelease(hosted, await released(PLACED));
+  const turn = await running(hosted, '@say one\n@gate go\n@say two');
+  await saying(hosted, 'one');
+  await gate(hosted, 'hold-new');
+  hosted.call({ kind: 'open', session_id: 'agent-session-2', agent_id: 'agent-2' });
+  const opening = lastCall();
+  const hello = '@gate hi\n@say hello';
+  directed(hosted, hello, 'agent-session-2', 'agent-2');
+  const waiting = lastCall();
+  await until(async () => (await asked(hosted)).filter((method) => method === 'session/new').length === 2);
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  await rm(join(hosted.home, 'hold-new'));
+  expect(await hosted.kit.exited).toBe(1);
+  expect(record(hosted.home).map(({ session, turns }) => [session, turns.length])).toEqual([['agent-session-1', 1], ['agent-session-2', 1]]);
+  await started(hosted);
+
+  takenOver(hosted, 'agent-session-1', 'agent-session-2');
+  const unreturned = (call: string) => !hosted.results.some((result) => idOf(result, 'call') === call);
+  if (unreturned(opening)) hosted.call({ kind: 'open', input_id: opening, session_id: 'agent-session-2', agent_id: 'agent-2' });
+  if (unreturned(waiting)) hosted.call({ kind: 'message', input_id: waiting, session_id: 'agent-session-2', agent_id: 'agent-2', text: hello, first: false });
+  expect(await hosted.result(opening)).toEqual({ harness_session_id: expect.any(String) });
+  await hosted.result(waiting);
+  await gate(hosted, 'hi');
+  const greeted = await until(() => ended(hosted)[0]);
+  expect([idOf(greeted, 'session'), outcome(greeted.body)]).toEqual(['agent-session-2', { text: 'hello' }]);
+  await gate(hosted, 'go');
+  const end = await until(() => ended(hosted)[1]);
+  expect([idOf(end, 'turn'), outcome(end.body)]).toEqual([turn, { text: 'onetwo' }]);
+  expect(await prompts(hosted)).toEqual(['@say one\n@gate go\n@say two', hello]);
+  expect(await steers(hosted)).toEqual([]);
+  expect((await asked(hosted)).filter((method) => method === 'session/new')).toHaveLength(2);
+  await killed(hosted, 'agent-session-1', 'agent-session-2');
+});
+
+it('ends for the release an update call placed, though a chat it waited for could not start', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }]);
+  await serveRelease(hosted, await released(PLACED));
+  await gate(hosted, 'hold-new');
+  hosted.call({ kind: 'open' });
+  const { pid } = (await until(async () => (await hosted.adapterLog()).find(({ method }) => method === 'session/new'))) as { pid: number };
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  process.kill(pid, 'SIGKILL');
+
+  expect(await hosted.kit.exited).toBe(1);
+  expect(record(hosted.home)).toEqual([]);
+  await noneHeld(hosted.home);
+});
+
+it('ends for the release an update call placed only once the harness of a failed prompt that was starting anew goes on with its turn, and hands that turn over', async () => {
+  const hosted = await claude();
+  await serveRelease(hosted, await released(PLACED));
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await writeFile(join(hosted.home, 'unscripted'), '@say again\n@gate go\n@say  on');
+  await gate(hosted, 'hold-resume');
+  const turn = await running(hosted, '@say partial');
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  await rm(join(hosted.home, 'hold-resume'));
+  expect(await hosted.kit.exited).toBe(1);
+  await started(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'go');
+  const end = await until(() => ended(hosted)[0]);
+  expect(parts(end)).toEqual([textPart('partial'), { type: 'notice', kind: 'retry', text: 'The connection was lost (try 1 of 3)' }, textPart('again on')]);
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(await prompts(hosted)).toHaveLength(2);
+  await killed(hosted);
+});
+
+it.each<[string, Record<string, string>]>([
+  ['Kit', {}],
+  ["Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }],
 ])('lets go of a running turn as House first refuses the wire of a %s, its record written and its bridge and Git proxy closed before its placement starts, and the next one sends House whole what the harness wrote meanwhile', async (_kit, environment) => {
   const hosted = await claude({ environment });
   const [holder] = holdersOf(hosted.home);

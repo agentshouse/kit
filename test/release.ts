@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
+import { HOLDER_INTERFACE } from '../src/holder-interface.ts';
 import type { HandedOver } from '../src/planned-restart.ts';
 import { placeAdapter } from './adapters.ts';
 import type { Hosted } from './environment.ts';
@@ -123,11 +124,12 @@ export interface ServedBuilding {
   asked: () => Promise<void>;
 }
 
-export async function serveRelease(hosted: Hosted, release: Released, installer?: string): Promise<ServedBuilding> {
+export async function serveRelease(hosted: Hosted, release: Released, installer?: string, holderInterface: number | null = HOLDER_INTERFACE): Promise<ServedBuilding> {
   const files: Record<string, Buffer> = { ...served(release), 'connect-linux.sh': await readFile(installer ?? (await placing(release))) };
   const manifest = {
     schemaVersion: 3,
     version: release.version,
+    ...(holderInterface === null ? {} : { holderInterface }),
     hosts: { linux: 'connect-linux.sh', macos: 'connect-linux.sh', windows: 'connect-windows.ps1' },
     files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, { sha256: sha256(bytes) }])),
   };
@@ -141,6 +143,10 @@ export async function serveRelease(hosted: Hosted, release: Released, installer?
     return { bytes: { type: 'application/octet-stream', content: bytes } };
   });
   return building;
+}
+
+export function serveOtherInterface(hosted: Hosted, release: Released): Promise<ServedBuilding> {
+  return serveRelease(hosted, release, undefined, HOLDER_INTERFACE + 1);
 }
 
 export function callUpdate(hosted: Hosted, id: string, release: string): void {

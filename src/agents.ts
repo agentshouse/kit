@@ -25,7 +25,7 @@ interface Link {
   watcher: FSWatcher | null;
 }
 
-// A model read opens one session and reads each model's settings within seconds, so one unfinished after ten minutes has hung, and ending it frees the idle report every update and restart waits for.
+// A model read opens one session and reads each model's settings within seconds, so one unfinished after ten minutes has hung, and ending it frees the idle report.
 export const MODEL_READ_MS = 10 * 60_000;
 
 const UNNAMED = { default_model: null, default_effort: null };
@@ -240,6 +240,8 @@ export class Agents {
   private refreshing = 0;
   private loaded: Promise<unknown> = Promise.resolve();
   private updating: Promise<void> | null = null;
+  private commands = 0;
+  private leaving = false;
   private readonly links = new Map<string, Link>();
   private readonly relinks = new Set<string>();
   private relinking = 0;
@@ -252,6 +254,14 @@ export class Agents {
 
   idle(): boolean {
     return this.refreshing === 0 && this.updating === null;
+  }
+
+  harnessesWhole(): boolean {
+    return this.commands === 0;
+  }
+
+  leaves(): void {
+    this.leaving = true;
   }
 
   linksRead(): boolean {
@@ -297,7 +307,7 @@ export class Agents {
       .then(async () => {
         for (const kind of this.desired.agents) {
           if (this.installs.has(kind) || !this.readings.get(kind)?.release) continue;
-          const failure = await updateHarness(kind);
+          const failure = await this.changes(() => updateHarness(kind));
           if (failure !== null) process.stderr.write(`kit: ${kind} did not update: ${failure}\n`);
         }
       })
@@ -351,6 +361,15 @@ export class Agents {
     return sending;
   }
 
+  private async changes(command: () => Promise<string | null>): Promise<string | null> {
+    if (this.leaving) return new Promise(() => undefined);
+    this.commands++;
+    return command().finally(() => {
+      this.commands--;
+      this.changed();
+    });
+  }
+
   private nextRead(kind: string): number {
     const read = (this.reads.get(kind) ?? 0) + 1;
     this.reads.set(kind, read);
@@ -390,7 +409,7 @@ export class Agents {
     if (found !== null) return found;
     this.installs.set(kind, owner);
     this.report().catch(logged);
-    const installing = this.installing.catch(() => undefined).then(() => installHarness(kind, signal));
+    const installing = this.installing.catch(() => undefined).then(() => this.changes(() => installHarness(kind, signal)));
     this.installing = installing;
     const failure = await installing;
     if (failure !== null) throw new Error(failure);

@@ -23,6 +23,7 @@ async function enrolled(house: string): Promise<{ home: string; building: typeof
 const MANIFEST = {
   schemaVersion: 3,
   version: '0.2.1-c000000000002',
+  holderInterface: 3,
   hosts: { linux: 'connect-linux.sh', macos: 'connect-linux.sh', windows: 'connect-windows.ps1' },
   files: { 'connect-linux.sh': { sha256: SHA256 }, 'connect-windows.ps1': { sha256: '0'.repeat(64) } },
 };
@@ -32,12 +33,12 @@ function serving(house: House, prefix = '', manifest: unknown = MANIFEST): void 
   house.route('GET', `${prefix}/kit-installer/connect-linux.sh`, () => ({ bytes: { type: 'application/octet-stream', content: CONTENT } }));
 }
 
-it('reads the Kit release the House its enrolment names serves, with its Linux installer and that file’s sha256, and downloads that file', async () => {
+it('reads the Kit release the House its enrolment names serves, with its Linux installer, that file’s sha256 and the interface its process holders speak, and downloads that file', async () => {
   const house = await startHouse();
   serving(house);
   const { home, building } = await enrolled(house.origin);
 
-  expect(await building.servedRelease()).toEqual({ version: '0.2.1-c000000000002', installer: 'connect-linux.sh', sha256: SHA256 });
+  expect(await building.servedRelease()).toEqual({ version: '0.2.1-c000000000002', installer: 'connect-linux.sh', sha256: SHA256, holderInterface: 3 });
   await building.downloadServed('connect-linux.sh', SHA256, join(home, 'file'));
 
   expect(await readFile(join(home, 'file'))).toEqual(CONTENT);

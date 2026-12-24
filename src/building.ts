@@ -21,11 +21,13 @@ export interface ServedRelease {
   version: string;
   installer: string;
   sha256: string;
+  holderInterface: unknown;
 }
 
 export async function servedRelease(signal?: AbortSignal): Promise<ServedRelease> {
   const manifest = (await (await served(MANIFEST, signal)).json()) as {
     version?: unknown;
+    holderInterface?: unknown;
     hosts?: { linux?: unknown };
     files?: Record<string, { sha256?: unknown }>;
   };
@@ -34,7 +36,7 @@ export async function servedRelease(signal?: AbortSignal): Promise<ServedRelease
   if (typeof manifest.version !== 'string' || typeof installer !== 'string' || typeof sha256 !== 'string') {
     throw new Error(`House serves no Kit release in ${MANIFEST}`);
   }
-  return { version: manifest.version, installer, sha256 };
+  return { version: manifest.version, installer, sha256, holderInterface: manifest.holderInterface };
 }
 
 export async function downloadServed(name: string, sha256: string, destination: string, signal?: AbortSignal, most = Infinity): Promise<void> {

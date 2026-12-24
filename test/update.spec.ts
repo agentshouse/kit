@@ -1,13 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import { access, readdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { HARNESSES, KIT_RELEASE, adapterArchive } from '../src/harnesses.ts';
+import { HOLDER_INTERFACE } from '../src/holder-interface.ts';
 import { settle, until } from './double.ts';
-import { bridgeOf, hostKit, lastCall, releasePrefix, type Hosted } from './environment.ts';
-import { alive, entriesUnder, runKit, stop } from './kit.ts';
-import { ADAPTED, callUpdate, PLACED, placing, released, serveRelease, sha256 } from './release.ts';
+import { bridgeOf, hostKit, installHeld, lastCall, releasePrefix, userBin, type Hosted } from './environment.ts';
+import { MODELS } from './fixtures/harnesses/session-options.ts';
+import { BINS, updatesRun } from './harness.ts';
+import { accountOf, alive, entriesUnder, runKit, stop, temporaryHome } from './kit.ts';
+import { ADAPTED, callUpdate, PLACED, placing, released, serveOtherInterface, serveRelease, sha256 } from './release.ts';
 
 const LATER = '0.2.1-c000000000003';
 const OLDER = '0.2.0-c000000000001';
@@ -59,7 +62,12 @@ async function opened(hosted: Hosted): Promise<void> {
   await hosted.result(lastCall());
 }
 
-it('places the release House names with its adapters beside the one it runs, writing nothing into that one or its settings, and ends with a failure once it is idle so its supervisor starts the new one, recording the restart planned', async () => {
+async function turning(hosted: Hosted): Promise<void> {
+  hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+}
+
+it('places the release House names with its adapters beside the one it runs, writing nothing into that one or its settings, and ends with a failure so its supervisor starts the new one, recording the restart planned', async () => {
   const hosted = await hostKit();
   await serveRelease(hosted, await released(PLACED));
   const running = await entriesUnder(join(prefix(hosted), 'releases', KIT_RELEASE));
@@ -91,19 +99,55 @@ it('tells House of no end of the process it hands to the next Kit when it ends f
   ]);
 });
 
-it('keeps running a turn open when it placed the release, its link on the release it runs, refuses to place another meanwhile, and once that turn ended closes its bridges, turns the link and ends', async () => {
+it('ends for the release it placed at once though a turn is open and a function runs, once House has the result of the call, its bridges closed before it turns the link', async () => {
   const hosted = await hostKit([{}], { node: ['--import', TURNED_LINK] });
   await serveRelease(hosted, await released(PLACED));
   await opened(hosted);
-  hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
-  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await turning(hosted);
+  const returned = Promise.withResolvers<void>();
+  const asked = new Promise<void>((resolve) =>
+    hosted.house.route('POST', '/kit/kit-calls/results/return', async (request) => {
+      resolve();
+      await returned.promise;
+      hosted.results.push(request);
+      return { body: {} };
+    }),
+  );
+  const bridge = await bridgeOf(hosted);
+  await access(bridge);
+
+  callUpdate(hosted, 'update-1', PLACED);
+
+  await asked;
+  hosted.call({ kind: 'run_function', session_id: null, agent_id: null, script: 'sleep 60', input: null, terminal: false, time_cap: 60, output_cap: 65_536 });
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  returned.resolve();
+  expect(await hosted.kit.exited).toBe(1);
+  expect(await hosted.result('update-1')).toEqual({});
+  expect(ended(hosted)).toEqual([]);
+  expect(hosted.kit.stderr()).toContain(`kit: Kit ${PLACED} is placed; its supervisor starts it\n`);
+  expect(hosted.kit.stderr()).not.toContain('it starts once no turn is open');
+  expect(await closedAtTheTurn(hosted, bridge)).toBe(true);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([PLACED, null]);
+});
+
+it.each([
+  ['speak another interface', HOLDER_INTERFACE + 1],
+  ['speak an interface its manifest does not name', null],
+])('keeps running a turn open when it placed a release whose process holders %s, its link on the release it runs, refuses to place another meanwhile, and once that turn ended closes its bridges, turns the link and ends', async (_other, holderInterface) => {
+  const hosted = await hostKit([{}], { node: ['--import', TURNED_LINK] });
+  await serveRelease(hosted, await released(PLACED), undefined, holderInterface);
+  await opened(hosted);
+  await turning(hosted);
 
   callUpdate(hosted, 'update-busy', PLACED);
   expect(await hosted.result('update-busy')).toEqual({});
   callUpdate(hosted, 'update-later', LATER);
-  expect(await hosted.result('update-later')).toEqual({ refused: `Kit ${PLACED} is placed and starts first, once no turn is open` });
+  expect(await hosted.result('update-later')).toEqual({ refused: `Kit ${PLACED} is placed and starts first` });
   await settle();
   expect(alive(hosted.kit.pid)).toBe(true);
+  expect(hosted.kit.stderr()).toContain(`kit: Kit ${PLACED} is placed; it starts once no turn is open\n`);
   expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, PLACED]);
   const bridge = await bridgeOf(hosted);
   await access(bridge);
@@ -115,9 +159,146 @@ it('keeps running a turn open when it placed the release, its link on the releas
   expect([await current(hosted), await waiting(hosted)]).toEqual([PLACED, null]);
 });
 
-it('keeps running while a turn waits on a question, though it reports idle, and ends once that turn ended', async () => {
+it("ends for the release it placed, though a turn is open, only once an AI's own update command its start began ended, and begins none of another AI", async () => {
+  const hosted = await hostKit(Object.keys(BINS).map((harness) => ({ harness })), { untilIdle: false, prepare: (home) => writeFile(join(home, 'update-hold'), '') });
+  await until(() => updatesRun(hosted.home).find((update) => update.held));
+  await serveRelease(hosted, await released(PLACED));
+  await opened(hosted);
+  await turning(hosted);
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  hosted.connection.transport.pause();
+  await rm(join(hosted.home, 'update-hold'));
+
+  expect(await hosted.kit.exited).toBe(1);
+  const updates = updatesRun(hosted.home);
+  expect(updates.at(-1)).toMatchObject({ ended: true });
+  expect(new Set(updates.map(({ kind }) => kind)).size).toBe(1);
+  expect(ended(hosted)).toEqual([]);
+});
+
+it('ends for the release it placed, though a turn is open, only once an AI it was installing is installed', async () => {
   const hosted = await hostKit();
   await serveRelease(hosted, await released(PLACED));
+  await opened(hosted);
+  await turning(hosted);
+  const hold = await installHeld(hosted);
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  await rm(hold);
+
+  expect(await hosted.kit.exited).toBe(1);
+  await access(join(accountOf(hosted.home), '.local', 'bin', BINS['claude-agent-acp']!));
+  expect(ended(hosted)).toEqual([]);
+});
+
+it('ends for the release it placed only once an AI a chat began to install is installed, though that chat was killed meanwhile', async () => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  await serveRelease(hosted, await released(PLACED));
+  const hold = join(hosted.home, 'install-hold-claude-agent-acp');
+  await writeFile(hold, '');
+  await rm(join(userBin(hosted.home), BINS['claude-agent-acp']!));
+  hosted.call({ kind: 'open' });
+  await until(async () => (await readFile(join(hosted.home, 'curl.log'), 'utf8').catch(() => '')).includes('https://claude.ai/install.sh'));
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  hosted.call({ kind: 'kill' });
+  await hosted.result(lastCall());
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  await rm(hold);
+
+  expect(await hosted.kit.exited).toBe(1);
+  await access(join(accountOf(hosted.home), '.local', 'bin', BINS['claude-agent-acp']!));
+});
+
+it('ends for the release it placed at once though a turn is open and the models of the AI its chat installed are still being read', async () => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  await serveRelease(hosted, await released(PLACED));
+  await mkdir(join(hosted.home, 'signed-in'), { recursive: true });
+  await writeFile(join(hosted.home, 'signed-in', 'claude-agent-acp'), '');
+  await writeFile(join(hosted.home, 'probe-hold'), MODELS['claude-agent-acp']![0]!.id);
+  await rm(join(userBin(hosted.home), BINS['claude-agent-acp']!));
+  await opened(hosted);
+  await turning(hosted);
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.heldProbe !== undefined));
+
+  callUpdate(hosted, 'update-1', PLACED);
+
+  expect(await hosted.kit.exited).toBe(1);
+  expect(ended(hosted)).toEqual([]);
+  expect((await hosted.adapterLog()).some((entry) => entry.releasedProbe !== undefined)).toBe(false);
+});
+
+it('ends for the release it placed only once House has the end of a turn whose process is gone', async () => {
+  const hosted = await hostKit();
+  await serveRelease(hosted, await released(PLACED));
+  await opened(hosted);
+  const taken = Promise.withResolvers<void>();
+  const told = new Promise<void>((resolve) =>
+    hosted.house.route('POST', '/kit/turns/end', async (request) => {
+      resolve();
+      await taken.promise;
+      hosted.turns.push(request);
+      return { body: {} };
+    }),
+  );
+  hosted.call({ kind: 'message', text: '@say half\n@exit 1', first: true });
+  await told;
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  taken.resolve();
+
+  expect(await hosted.kit.exited).toBe(1);
+  expect(ended(hosted)).toHaveLength(1);
+});
+
+it('ends at once for a release whose process holders speak another interface where no AI of a chat runs, though a function runs', async () => {
+  const hosted = await hostKit();
+  await serveOtherInterface(hosted, await released(PLACED));
+  hosted.call({ kind: 'run_function', session_id: null, agent_id: null, script: 'sleep 60', input: null, terminal: false, time_cap: 60, output_cap: 65_536 });
+
+  callUpdate(hosted, 'update-1', PLACED);
+
+  expect(await hosted.kit.exited).toBe(1);
+  expect(await current(hosted)).toBe(PLACED);
+});
+
+it('keeps running a turn open when it placed a release in the prefix of an install whose service ends every process with Kit, and ends once that turn ended', async () => {
+  const home = await temporaryHome();
+  const earlier = join(accountOf(home), '.local', 'share', 'house-kit');
+  await mkdir(dirname(earlier), { recursive: true });
+  await symlink(releasePrefix(home), earlier);
+  const hosted = await hostKit([{}], { home, skills: [], environment: { HOUSE_KIT_PREFIX: earlier, HOUSE_KIT_HOME: home, HOUSE_KIT_WORKSPACE: join(accountOf(home), 'house') } });
+  expect(hosted.kit.stderr()).toContain('kit: Kit stays where it was installed and moves at its next start: ');
+  await serveRelease(hosted, await released(PLACED));
+  await opened(hosted);
+  await turning(hosted);
+
+  callUpdate(hosted, 'update-1', PLACED);
+  expect(await hosted.result('update-1')).toEqual({});
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  await writeFile(join(home, 'go'), '');
+
+  expect(await hosted.kit.exited).toBe(1);
+  expect(ended(hosted)).toHaveLength(1);
+  expect(await current(hosted)).toBe(PLACED);
+});
+
+it('keeps running for a release whose process holders speak another interface while a turn waits on a question, though it reports idle, and ends once that turn ended', async () => {
+  const hosted = await hostKit();
+  await serveOtherInterface(hosted, await released(PLACED));
   await opened(hosted);
   await until(() => hosted.idles[1]);
   hosted.call({ kind: 'message', text: '@ask', first: true });
@@ -165,20 +346,14 @@ it.each([
   expect(await current(hosted)).toBe(PLACED);
 });
 
-it("places the release House names on a Sandbox, answers, reports it idle again and keeps running with its link on the release it runs, and the Kit the Sandbox's next start starts turns the link and ends, recording no planned restart, so its supervisor starts the placed release", async () => {
+it("turns the link at its next start where a Sandbox's stop ended the Kit before it ended for the release it placed, opening no Kit connection on the release before, so its loop starts the placed one", async () => {
   const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
-  await serveRelease(hosted, await released(PLACED));
-  const idled = hosted.idles.length;
-
+  await serveOtherInterface(hosted, await released(PLACED));
+  await opened(hosted);
+  await turning(hosted);
   callUpdate(hosted, 'update-1', PLACED);
-
   expect(await hosted.result('update-1')).toEqual({});
-  await until(() => hosted.idles.length > idled);
-  await settle();
-  expect(alive(hosted.kit.pid)).toBe(true);
-  expect(hosted.kit.stderr()).toContain(`kit: Kit ${PLACED} is placed; it starts when the Sandbox starts again\n`);
   expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, PLACED]);
-  expect(await placedReleases(hosted)).toEqual([KIT_RELEASE, PLACED].sort());
   stop(hosted.kit.pid);
   await hosted.kit.exited;
   const connections = openings(hosted);
@@ -193,9 +368,10 @@ it("places the release House names on a Sandbox, answers, reports it idle again 
 });
 
 it('turns the link to the release it placed after closing its bridges when its supervisor stops it', async () => {
-  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' }, node: ['--import', TURNED_LINK] });
-  await serveRelease(hosted, await released(PLACED));
+  const hosted = await hostKit([{}], { node: ['--import', TURNED_LINK] });
+  await serveOtherInterface(hosted, await released(PLACED));
   await opened(hosted);
+  await turning(hosted);
   callUpdate(hosted, 'update-1', PLACED);
   expect(await hosted.result('update-1')).toEqual({});
   const bridge = await bridgeOf(hosted);
@@ -225,8 +401,7 @@ it('places the release House names when it refuses its Kit connection for its wi
   const hosted = await hostKit([{}], { node: ['--import', TURNED_LINK] });
   await serveRelease(hosted, await released(PLACED));
   await opened(hosted);
-  hosted.call({ kind: 'message', text: '@gate go\n@say done', first: true });
-  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await turning(hosted);
   const bridge = await bridgeOf(hosted);
   hosted.house.route('UPGRADE', '/kit/stream', () => unserved(PLACED));
 

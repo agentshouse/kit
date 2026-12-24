@@ -211,6 +211,7 @@ export async function resident(): Promise<void> {
   const leave = async (handsOver: boolean, close: () => void): Promise<void> => {
     waits.freeze();
     agentSessions.leaves();
+    agents.leaves();
     recordPlannedRestart();
     await takingOver;
     if (handsOver) {
@@ -241,11 +242,11 @@ export async function resident(): Promise<void> {
   const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
   const idle = () => !working();
   const changed = () => {
-    if (!idle()) {
+    const placed = update.placedRelease();
+    if (placed !== null && agents.harnessesWhole() && (agentSessions.handsOver(placed.keepsProcesses) || (idle() && agentSessions.idle()))) {
+      void stop(() => restartPlaced(placed.version));
+    } else if (!idle()) {
       reported = false;
-    } else if (update.placedRelease() !== null && agentSessions.idle() && process.env.HOUSE_KIT_SANDBOX !== '1') {
-      const placed = update.placedRelease()!;
-      void stop(() => restartPlaced(placed));
     } else if (!reported && agents.linksRead()) {
       reported = true;
       logged(house.deliver('kits/report-idle', {}, idle));
