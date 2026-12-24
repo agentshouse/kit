@@ -83,6 +83,7 @@ ExecStart=${unitWord(launcher())} resident
 Restart=always
 RestartPreventExitStatus=0
 RestartSec=${RESTART_SECONDS}
+KillMode=process
 OOMPolicy=continue
 
 [Install]
@@ -109,6 +110,8 @@ function plistText(): string {
 \t\t<key>SuccessfulExit</key>
 \t\t<false/>
 \t</dict>
+\t<key>AbandonProcessGroup</key>
+\t<true/>
 \t<key>ProcessType</key>
 \t<string>Interactive</string>
 \t<key>StandardErrorPath</key>
@@ -199,14 +202,15 @@ export async function supervise(changed: boolean, restart: boolean, start: boole
     const { target, service } = macos();
     const printed = manage('launchctl', ['print', service]);
     const loaded = printed.status === 0;
+    const runs = /^\tstate = running$/m.test(printed.stdout);
     if (loaded && changed) {
       required('launchctl', ['bootout', service], 'the Kit service could not be stopped');
       load(target, service);
     } else if (!loaded) {
       if (start) load(target, service);
-    } else if (restart) {
-      required('launchctl', ['kickstart', '-k', service], 'the Kit service could not be restarted');
-    } else if (start && !/^\tstate = running$/m.test(printed.stdout)) {
+    } else if (restart && runs) {
+      required('launchctl', ['kill', 'SIGTERM', service], 'the Kit service could not be restarted');
+    } else if ((restart || start) && !runs) {
       required('launchctl', ['kickstart', service], 'the Kit service could not be started');
     }
     return;

@@ -93,6 +93,7 @@ it('connects a fresh Linux account with a login code, writes the absent settings
     'Restart=always',
     'RestartPreventExitStatus=0',
     'RestartSec=5',
+    'KillMode=process',
     'OOMPolicy=continue',
     '',
     '[Install]',
@@ -565,6 +566,7 @@ it("runs a Mac's Kit as one LaunchAgent naming the one folder's launcher and no 
   const agent = await readFile(join(accountOf(home), 'Library', 'LaunchAgents', 'house-kit.plist'), 'utf8');
   expect(agent).toContain(`<string>${join(home, 'bin', 'house')}</string>\n\t\t<string>resident</string>`);
   expect(agent).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
+  expect(agent).toMatch(/<key>AbandonProcessGroup<\/key>\s*<true\/>/);
   expect(agent).not.toContain('HOUSE_KIT');
   expect(tools.calls('launchctl')).toEqual([
     `print gui/${process.getuid!()}/house-kit`,
@@ -572,6 +574,22 @@ it("runs a Mac's Kit as one LaunchAgent naming the one folder's launcher and no 
     `bootstrap gui/${process.getuid!()} ${join(accountOf(home), 'Library', 'LaunchAgents', 'house-kit.plist')}`,
   ]);
   expect(tools.calls('loginctl')).toEqual([]);
+});
+
+it("restarts a Mac's Kit that runs another release by the signal it hands its chats over at, once its LaunchAgent is the one this release writes", async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  redeems(house);
+  accepts(house, 'ahk_code_credential');
+  const service = `gui/${process.getuid!()}/house-kit`;
+  await connect(home, tools, ['--house', house.origin, '--code', 'ahk_code_one'], DARWIN);
+  const before = tools.calls('launchctl').length;
+  await answeringOwner(home, { pid: 1, release: '0.2.1-a' });
+
+  expect(await connect(home, tools, ['--house', house.origin], DARWIN)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(tools.calls('launchctl').slice(before)).toEqual([`print ${service}`, `kill SIGTERM ${service}`]);
 });
 
 it("writes a Mac's LaunchAgent without loading it where nothing connects, and house login loads it", async () => {

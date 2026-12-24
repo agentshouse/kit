@@ -20,6 +20,7 @@ import { moveEarlier } from './earlier.ts';
 import { foldKitIntoHouse } from './one-command.ts';
 import { holdOwner } from './owner.ts';
 import { killDescendants } from './kill.ts';
+import { endLeftRunning, leaveNoneRunning, markStarted } from './left-running.ts';
 import { endedWaits, RunWaits } from './run-waits.ts';
 import { removeInputs, Scripts } from './scripts.ts';
 import { applySettings, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
@@ -135,11 +136,13 @@ export async function resident(): Promise<void> {
   await moveEarlier();
   await mkdir(kitHome(), { recursive: true, mode: 0o700 });
   const lock = await holdOwner();
+  endLeftRunning();
   const placed = turnLink();
   if (placed !== null) restartPlaced(placed);
   await boundLog();
   await foldKitIntoHouse();
   await keepSupervisor();
+  markStarted();
   const forgotten = await forgetRecordedRelay();
   if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
@@ -256,12 +259,17 @@ export async function resident(): Promise<void> {
     process.once(signal, () => {
       void stop(() => {
         removeInputs();
+        leaveNoneRunning();
         process.kill(process.pid, signal);
       }, process.env.HOUSE_KIT_SANDBOX !== '1');
     });
   }
   const unenrolled = () => {
-    if (!enrolled()) void stop(() => process.exit(1), false);
+    if (enrolled()) return;
+    void stop(() => {
+      leaveNoneRunning();
+      process.exit(1);
+    }, false);
   };
   watch(kitHome(), unenrolled);
   unenrolled();

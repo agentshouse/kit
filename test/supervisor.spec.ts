@@ -8,7 +8,8 @@ import { accountOf, runKit, temporaryHome } from './kit.ts';
 import { ROOTED, supervision, type Supervision } from './supervision.ts';
 
 const SIGNAL_ENDS_CLEAN = 'Restart=on-failure\nRestartSec=5\nDelegate=yes\nOOMPolicy=continue';
-const RESTARTS_ALL_BUT_EXIT_0 = 'Restart=always\nRestartPreventExitStatus=0\nRestartSec=5\nOOMPolicy=continue';
+const ENDS_WHAT_KIT_STARTED = 'Restart=always\nRestartPreventExitStatus=0\nRestartSec=5\nOOMPolicy=continue';
+const ENDS_KIT_ALONE = 'Restart=always\nRestartPreventExitStatus=0\nRestartSec=5\nKillMode=process\nOOMPolicy=continue';
 
 async function put(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
@@ -44,10 +45,13 @@ async function linux(service: string, marks: string[] = []) {
   return { tools, home, unit, hosted, placed };
 }
 
-it("rewrites a Linux unit an earlier release wrote, under which a Kit a signal ended stays stopped, at the release's first start, has systemd read it once, and keeps it at the start that follows", async () => {
-  const { tools, home, unit, hosted } = await linux(SIGNAL_ENDS_CLEAN);
+it.each([
+  ['a Kit a signal ended stays stopped', SIGNAL_ENDS_CLEAN],
+  ['the end of Kit ends every process it started', ENDS_WHAT_KIT_STARTED],
+])("rewrites a Linux unit an earlier release wrote, under which %s, at the release's first start, has systemd read it once, and keeps it at the start that follows", async (_under, service) => {
+  const { tools, home, unit, hosted } = await linux(service);
 
-  expect(await readFile(unit, 'utf8')).toBe(unitWith(home, RESTARTS_ALL_BUT_EXIT_0));
+  expect(await readFile(unit, 'utf8')).toBe(unitWith(home, ENDS_KIT_ALONE));
   expect(reloads(tools)).toEqual(['--user daemon-reload']);
   const written = await stat(unit);
 
@@ -58,7 +62,7 @@ it("rewrites a Linux unit an earlier release wrote, under which a Kit a signal e
 });
 
 it('has systemd read a current unit it has not read yet, as after a start whose reload failed, once, and writes nothing', async () => {
-  const { tools, unit, hosted, placed } = await linux(RESTARTS_ALL_BUT_EXIT_0, ['unread']);
+  const { tools, unit, hosted, placed } = await linux(ENDS_KIT_ALONE, ['unread']);
 
   expect(reloads(tools)).toEqual(['--user daemon-reload']);
 
@@ -87,6 +91,7 @@ it("reloads a Mac's LaunchAgent an earlier release wrote otherwise at the releas
   const target = `gui/${process.getuid!()}`;
   expect(await until(() => tools.calls('launchctl').length === 2 && tools.calls('launchctl'))).toEqual([`bootout ${target}/house-kit`, `bootstrap ${target} ${agent}`]);
   expect(await readFile(agent, 'utf8')).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
+  expect(await readFile(agent, 'utf8')).toMatch(/<key>AbandonProcessGroup<\/key>\s*<true\/>/);
   const written = await stat(agent);
 
   const hosted = await hostKit([], { home, skills: [], environment });
