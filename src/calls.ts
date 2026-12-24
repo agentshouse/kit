@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { House } from './api.ts';
 import { kitHome } from './home.ts';
+import { unserved } from './wire.ts';
 
 export interface Carried {
   result: KitCallResult;
@@ -20,6 +21,7 @@ export class Calls {
   private readonly path = join(kitHome(), 'call-results.json');
   private readonly results: Map<string, KitCallResult>;
   private readonly returned = new Set<string>();
+  private readonly returning = new Map<string, KitCallResult>();
   private readonly released = new Set<string>();
   private readonly carrying = new Map<string, number>();
   private readonly settings = new Set<string>();
@@ -39,6 +41,11 @@ export class Calls {
     this.save();
   }
 
+  keepUnreturned(): void {
+    for (const [callId, result] of this.returning) this.results.set(callId, result);
+    if (this.returning.size > 0) this.save();
+  }
+
   idle(): boolean {
     return this.open === 0;
   }
@@ -52,11 +59,11 @@ export class Calls {
     return this.carry(callId, work);
   }
 
-  carry(callId: string, work: () => Promise<Carried>): Promise<void> {
+  carry(callId: string, work: () => Promise<Carried>, adopted: Promise<unknown> = Promise.resolve()): Promise<void> {
     if (this.released.has(callId)) return Promise.resolve();
     const known = this.carried.get(callId);
     const result = this.results.get(callId);
-    const carried = known ?? (result === undefined ? work() : Promise.resolve<Carried>({ result }));
+    const carried = known ?? (result === undefined ? work() : adopted.then((): Carried => ({ result })));
     if (known === undefined) {
       this.carried.set(callId, carried);
       carried.catch(() => this.carried.delete(callId));
@@ -66,12 +73,14 @@ export class Calls {
     this.changed();
     return carried
       .then(async ({ result, release }) => {
+        this.returning.set(callId, result);
         try {
           await this.house.deliver('kit-calls/results/return', { call: callId, ...result });
-        } finally {
-          this.returned.add(callId);
-          if (this.results.delete(callId)) this.save();
+        } catch (error) {
+          if (!unserved()) this.forget(callId);
+          throw error;
         }
+        this.forget(callId);
         if (known === undefined && release) {
           this.carried.delete(callId);
           this.released.add(callId);
@@ -87,6 +96,12 @@ export class Calls {
         } else this.carrying.set(callId, left);
         this.changed();
       });
+  }
+
+  private forget(callId: string): void {
+    this.returning.delete(callId);
+    this.returned.add(callId);
+    if (this.results.delete(callId)) this.save();
   }
 
   private save(): void {

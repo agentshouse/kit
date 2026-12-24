@@ -1,6 +1,6 @@
 import { SESSION_META_KEY, type KitRunState } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +10,8 @@ import { stringify } from 'yaml';
 import { WebSocket } from 'ws';
 import { settle, startHouse, until, type KitConnection, type Received } from './double.ts';
 import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
-import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
+import { holdersOf, killed, next, noneHeld, started } from './holders.ts';
+import { accountOf, alive, runKit, stop, temporaryHome } from './kit.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const ROOM = 'garden-club';
@@ -481,8 +482,11 @@ it("in the background of a Session waits on a held Run and a Run another Session
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
 });
 
-it('leaves with House the no-work waits of a Session process the stopping Kit ends, as at its Sandbox\'s stop, and reports none of them at its next start', async () => {
-  const hosted = await hostKit();
+it.each([
+  ['the stopping Kit ends', 'codex-acp', {}],
+  ["its Sandbox's stop ends, whose Kit hands it to no next one", 'claude-agent-acp', { HOUSE_KIT_SANDBOX: '1' }],
+])('leaves with House the no-work waits of a Session process %s, and reports none of them at its next start', async (_ends, harness, environment) => {
+  const hosted = await hostKit([{ harness }], { environment });
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
   told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
@@ -494,6 +498,116 @@ it('leaves with House the no-work waits of a Session process the stopping Kit en
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
   const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(reports);
   expect(report!.body).toEqual({ planned: true });
+});
+
+it.each<[string, (hosted: Hosted) => Promise<number>]>([
+  ['whose process holder went with the Kit', async (hosted) => holdersOf(hosted.home)[0]!.pid],
+  ['whose harness ended while no Kit ran', async (hosted) => (await hosted.adapterLog()).find(({ method }) => method === 'session/prompt')!.pid as number],
+])('leaves with House at its next start the no-work waits of a Claude Code Session process %s, and tells House none of them ended', async (_ended, ending) => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  await settle();
+
+  await next(hosted, async () => process.kill(await ending(hosted), 'SIGKILL'));
+
+  await until(() => hosted.keeps[0]);
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).not.toHaveProperty('waits');
+  await noneHeld(hosted.home);
+});
+
+function processesOf(account: string): number[] {
+  return readdirSync('/proc').flatMap((entry) => {
+    try {
+      return /^\d+$/u.test(entry) && readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0').includes(`HOME=${account}`) ? [Number(entry)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+it.each([
+  ['no work', false],
+  ['work', true],
+])('loses no wait that counts as %s of a Claude Code Session whose processes the supervisor ends with the Kit, and tells House of no turn that they failed, while the stopping Kit still leaves another Session\'s wait with House', async (_counts, work) => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }, { harness: 'codex-acp' }, { harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  hosted.call({ kind: 'message', session_id: 'agent-session-2', agent_id: 'agent-2', text: '@job job-1 house agent run -\n@runs\n@say waiting', first: true });
+  const connection = hosted.house.connections.at(-1)!;
+  const waits = () => new Map(waitings(connection).map(({ session, wait }) => [session, wait]));
+  await until(() => waits().size === 2 && hosted.turns.filter((turn) => turn.path === '/kit/turns/end').length === 2);
+  for (const [session, wait] of waits()) connection.send({ type: 'run', run: run(9), wait, state: 'working', work: session === 'agent-session-1' && work, name: 'rev-9' });
+  await settle();
+  const keeps: unknown[] = [];
+  hosted.house.route('POST', '/kit/waits/keep', async ({ body }) => {
+    keeps.push(body);
+    // Half a second lets the ended commands close their waits while the Kit still waits for this answer.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return { body: {} };
+  });
+  const kept = { session: 'agent-session-1', runs: [run(9)] };
+  for (const at of [3, 4]) {
+    await opened(hosted, `agent-session-${at}`, `agent-${at}`);
+    hosted.call({ kind: 'message', session_id: `agent-session-${at}`, agent_id: `agent-${at}`, text: '@gate never', first: true });
+  }
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 4);
+
+  for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  await hosted.kit.exited;
+  await started(hosted);
+
+  const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(-1);
+  expect(report!.body).toEqual({ planned: true, ...(work ? { waits: [{ session_id: 'agent-session-1', runs: [WAITED_RUN] }] } : {}) });
+  await until(() => keeps.length >= (work ? 1 : 2));
+  await settle();
+  expect(keeps.filter((body) => (body as typeof kept).session === kept.session)).toEqual(work ? [] : [kept]);
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toHaveLength(2);
+  await noneHeld(hosted.home);
+});
+
+it('takes no call for a Session whose process the supervisor ended with the Kit while the stopping Kit still leaves another its waits, a message and an answer among them', async () => {
+  const hosted = await hostKit([{ harness: 'codex-acp' }, { harness: 'codex-acp' }, { harness: 'codex-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  const idle = { session_id: 'agent-session-2', agent_id: 'agent-2' };
+  await opened(hosted, idle.session_id, idle.agent_id);
+  hosted.call({ kind: 'message', ...idle, text: '@say idle', first: true });
+  const turns = (path: string) => hosted.turns.filter((turn) => turn.path === path).length;
+  await until(() => turns('/kit/turns/end') === 2);
+  const asking = { session_id: 'agent-session-3', agent_id: 'agent-3' };
+  await opened(hosted, asking.session_id, asking.agent_id);
+  hosted.call({ kind: 'message', ...asking, text: '@ask', first: true });
+  const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
+  await settle();
+  const harness = (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt')!.pid as number;
+  const release = Promise.withResolvers<void>();
+  const keep = new Promise<void>((resolve) =>
+    hosted.house.route('POST', '/kit/waits/keep', async () => {
+      resolve();
+      await release.promise;
+      return { body: {} };
+    }),
+  );
+
+  for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  await keep;
+  await until(() => !alive(harness));
+  hosted.call({ kind: 'message', ...idle, text: '@say lost', first: false });
+  const lost = [lastCall()];
+  hosted.call({ kind: 'answer', ...asking, interaction_id, response: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  lost.push(lastCall());
+  await settle();
+  release.resolve();
+  await hosted.kit.exited;
+
+  expect(turns('/kit/turns/start')).toBe(3);
+  expect(hosted.results.filter(({ body }) => lost.includes((body as { call: string }).call))).toEqual([]);
+  await started(hosted);
 });
 
 it('leaves nothing with House for a killed process', async () => {
@@ -569,12 +683,34 @@ it.each([
   expect(waits.map(({ session_id, runs }) => ({ session_id, runs: [...runs].sort() }))).toEqual([
     { session_id: 'agent-session-1', runs: [second!, WAITED_RUN].sort() },
   ]);
-  expect(await cut.ended).toEqual({
-    status: 1,
-    stdout: `${second}\n`,
-    stderr: `house: the Kit ended this wait before its Runs ended; house agent run '{"refs":["${second}"]}' waits again\n`,
-  });
   await until(async () => (await records(hosted)).length === 0);
+  await settle();
+  expect(alive(cut.pid)).toBe(true);
+  expect(cut.stdout()).toBe(`${second}\n`);
+});
+
+it("waits on in a Claude Code Session through a planned restart, printing nothing of it, and reports its Run once it is idle, House told of no ended wait and the Session's process kept from its idle end meanwhile", async () => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted, 'runs.out');
+  told(hosted, run(9), 'working', { name: 'rev-9' });
+  await settle();
+
+  await next(hosted);
+
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).toEqual({ planned: true, taken_over: ['agent-session-1'] });
+  await named(hosted, [run(9)]);
+  told(hosted, run(9), 'working', { name: 'rev-9' });
+  const activity = () => hosted.house.connections.at(-1)!.oneWayCalls.findLast((oneWayCall) => oneWayCall.type === 'activity');
+  await until(() => activity()?.background === 'runs');
+  expect(await records(hosted)).toEqual([{ conversation_id: 'agent-session-1', runs: [WAITED_RUN] }]);
+  told(hosted, run(9), 'idle', { name: 'rev-9' });
+
+  const printed = () => readFile(join(hosted.home, 'runs.out'), 'utf8');
+  await until(async () => (await printed()).endsWith(' idle\n'));
+  expect(await printed()).toBe(`rev-9 ${WAITED_RUN} idle\n`);
+  expect(hosted.keeps).toEqual([]);
+  await killed(hosted);
 });
 
 it("keeps the wait of a command your own agent holds outside any Session through a Kit restart, recording nothing, and reads its Runs' states again once the Kit is back", async () => {
@@ -620,27 +756,17 @@ it('keeps its output within 30,000 characters, cutting the lines past it and say
   expect(stdout).toMatch(/\n\d+ more lines cut to stay within 30,000 characters\n$/u);
 });
 
-it('keeps its output within 30,000 characters where its bridge closes, listing the Runs to wait on again that fit and saying how many it cut, writing each Run once where the Runs before it in this command took its time', async () => {
+it('writes each of 450 Runs once where the Runs before it in this command took its time', async () => {
   const hosted = await hostKit();
   const count = 450;
   const held = holding(hosted);
   const bridge = await bridgeOf(hosted);
-  const command = agentRun(hosted, { runs: Array.from({ length: count }, () => REVIEW) }, bridge);
+  agentRun(hosted, { runs: Array.from({ length: count }, () => REVIEW) }, bridge);
+
   await named(hosted, Array.from({ length: count }, (_unused, index) => run(index + 1)));
-  const documents = await written(held, count);
+
+  expect(new Set(await written(held, count)).size).toBe(count);
   expect(held.updates).toHaveLength(count);
-
-  await restarted(hosted, 'SIGKILL');
-
-  const { status, stdout, stderr } = await command.ended;
-  expect(status).toBe(1);
-  expect(stdout.length + stderr.length).toBeLessThanOrEqual(30_000);
-  expect(stdout).toMatch(/\n\d+ more lines cut to stay within 30,000 characters\n$/u);
-  const [, again, cut] =
-    /^house: the Kit ended this wait before its Runs ended; house agent run '(.+)' waits again; (\d+) more of its Runs cut to stay within 30,000 characters\n$/u.exec(stderr)!;
-  const { refs } = JSON.parse(again!) as { refs: string[] };
-  expect(refs).toEqual(documents.slice(0, refs.length));
-  expect(refs.length + Number(cut)).toBe(count);
 });
 
 it.each([

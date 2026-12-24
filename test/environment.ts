@@ -119,6 +119,7 @@ export interface Hosted {
   home: string;
   workspace: string;
   environment: Record<string, string>;
+  node: string[] | undefined;
   kit: KitRun;
   connection: KitConnection;
   workingDirectory: string;
@@ -319,6 +320,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     home,
     workspace,
     environment,
+    node: hosting.node,
     kit,
     connection,
     workingDirectory,

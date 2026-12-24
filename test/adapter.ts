@@ -68,6 +68,12 @@ async function failingNow(sessionId: string, failure: string): Promise<void> {
   while (existsSync(join(home, 'hold-failure'))) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
+async function released(hold: string, value = ''): Promise<void> {
+  const path = join(home, hold);
+  // Twenty milliseconds answers a request as soon as the spec stops holding it.
+  while (existsSync(path) && readFileSync(path, 'utf8') === value) await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 function unscripted(): string[] {
   const script = join(home, 'unscripted');
   return existsSync(script) ? directives(readFileSync(script, 'utf8')) : ['@say ok'];
@@ -744,8 +750,9 @@ const app = agent({ name: 'adapter-double' })
     if (unwritten().includes(params.sessionId)) throw neverWritten(params.sessionId);
     return { configOptions: options() };
   })
-  .onRequest('session/set_config_option', ({ params }) => {
+  .onRequest('session/set_config_option', async ({ params }) => {
     log({ method: 'session/set_config_option', params });
+    await released('hold-option', String(params.value));
     const option = options().find((candidate) => candidate.id === params.configId);
     if (option === undefined) throw new RequestError(-32602, `Unknown config option: ${params.configId}`);
     const refused = join(home, 'refuse-model');
@@ -772,11 +779,8 @@ const app = agent({ name: 'adapter-double' })
     const text = promptText(params.prompt);
     log({ method: '_session/steering', params, text });
     if (!steers) throw RequestError.methodNotFound('_session/steering');
-    if (existsSync(join(home, 'refuse-steering'))) {
-      // Twenty milliseconds refuses the steer as soon as the spec stops holding it.
-      while (existsSync(join(home, 'hold-steering'))) await new Promise((resolve) => setTimeout(resolve, 20));
-      throw new RequestError(-32603, 'the steer was refused');
-    }
+    await released('hold-steering');
+    if (existsSync(join(home, 'refuse-steering'))) throw new RequestError(-32603, 'the steer was refused');
     const steps = directives(text);
     if ((kind === 'codex-acp' ? turning : prompting).has(params.sessionId)) {
       void (async () => {

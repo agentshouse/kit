@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
+import { lines } from './lines.ts';
 
 const KIT_ANSWER = '"house-kit-';
 const SYNC = 'house-kit/sync';
@@ -8,17 +9,6 @@ const NEVER_ASKS = new Set<unknown>(['thread/start', 'thread/resume', 'thread/fo
 const SETTINGS = 'thread/settings/update';
 const INVALID_REQUEST = -32600;
 const NO_PLAN = 'an AFK chat never asks, so it has no Plan mode';
-
-function lines(each: (line: string) => void): (chunk: string) => void {
-  let buffer = '';
-  return (chunk) => {
-    buffer += chunk;
-    for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
-      each(buffer.slice(0, index + 1));
-      buffer = buffer.slice(index + 1);
-    }
-  };
-}
 
 function answersKit(line: string): boolean {
   if (!line.includes(KIT_ANSWER)) return false;

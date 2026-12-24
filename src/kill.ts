@@ -1,5 +1,5 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 
 const LISTING_BYTES = 1 << 28;
 const GONE = new Set(['ENOENT', 'ESRCH']);
@@ -36,6 +36,9 @@ function parents(): Map<number, number> {
   return found;
 }
 
+const holders = new Map<number, string[]>();
+const letGo = new Set<number>();
+
 function descendants(roots: number[]): number[] {
   const children = new Map<number, number[]>();
   for (const [pid, parent] of parents()) children.set(parent, [...(children.get(parent) ?? []), pid]);
@@ -43,6 +46,7 @@ function descendants(roots: number[]): number[] {
   const pending = roots.flatMap((root) => children.get(root) ?? []);
   while (pending.length > 0) {
     const pid = pending.pop()!;
+    if (letGo.has(pid)) continue;
     tree.push(pid);
     pending.push(...(children.get(pid) ?? []));
   }
@@ -58,13 +62,17 @@ function marked(marker: string): number[] {
     .map(Number);
 }
 
-function carries(pid: string, marker: string): boolean {
+function read(pid: string, name: string): string | null {
   try {
-    return readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').includes(marker);
+    return readFileSync(`/proc/${pid}/${name}`, 'utf8');
   } catch (error) {
-    if (GONE.has(failure(error)) || failure(error) === 'EACCES') return false;
+    if (GONE.has(failure(error)) || failure(error) === 'EACCES') return null;
     throw error;
   }
+}
+
+function carries(pid: string, marker: string): boolean {
+  return (read(pid, 'environ') ?? '').split('\0').includes(marker);
 }
 
 function killAll(pids: number[]): void {
@@ -86,6 +94,25 @@ export function killMarked(marker: string): void {
   killAll([...pids, ...descendants(pids)]);
 }
 
+export function holds(pid: number, files: string[]): void {
+  holders.set(pid, files);
+}
+
+export function holdsNoMore(pid: number, runsOn: boolean): void {
+  holders.delete(pid);
+  if (runsOn) letGo.add(pid);
+}
+
 export function killDescendants(): void {
-  killAll(descendants([process.pid]));
+  const held = [...holders.keys()];
+  killAll([...held, ...descendants([process.pid, ...held])]);
+  for (const file of [...holders.values()].flat()) rmSync(file, { force: true });
+}
+
+export function processNaming(argument: string): number | null {
+  if (process.platform === 'darwin') return [...listed(false)].find(([, { command }]) => command.includes(argument))?.[0] ?? null;
+  for (const entry of readdirSync('/proc')) {
+    if (/^\d+$/.test(entry) && (read(entry, 'cmdline') ?? '').split('\0').includes(argument)) return Number(entry);
+  }
+  return null;
 }

@@ -2,9 +2,11 @@ import {
   client,
   RequestError,
   type AvailableCommand,
+  type ClientApp,
   type ContentBlock,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
+  type InitializeResponse,
   type NewSessionResponse,
   type ResumeSessionRequest,
   type SessionConfigOption,
@@ -21,14 +23,18 @@ import type {
   KitQuestion,
   SecretCeremonyStep,
 } from '@agentshouse/kit-wire';
-import type { Operation, SessionState, Subagents as SubagentsContent, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
+import type { Operation, Part, PartOf, SessionState, Subagent, Subagents as SubagentsContent, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
 import { createHash, randomUUID } from 'node:crypto';
+import { setImmediate as settled } from 'node:timers/promises';
 import { unlessAborted } from './abort.ts';
-import { signedOut, startAdapter, type Adapter } from './acp.ts';
+import { connected, heldProcess, signedOut, startAdapter, type Adapter } from './acp.ts';
 import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
-import { openBridge, type Bridge } from './bridge.ts';
+import { openBridge, openBridgeAgain, type Bridge } from './bridge.ts';
 import { HARNESSES } from './harnesses.ts';
+import { endHolder, HeldProcess, ownEntries, type OwnEntry } from './held-process.ts';
+import { takenOver, type Repeat } from './held-stream.ts';
+import { HOLDER_INTERFACE } from './holder-interface.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
@@ -41,9 +47,11 @@ import { PlaceRefused, refusalOf } from './refusals.ts';
 import { unreached } from './hold.ts';
 import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
+import type { HandedOver, LaunchRoute } from './planned-restart.ts';
 import type { RunWaits } from './run-waits.ts';
-import { holdSecretInput } from './secret-input.ts';
+import { asksSecret, formProperties, holdSecretInput } from './secret-input.ts';
 import { Subagents } from './subagents.ts';
+import { unserved } from './wire.ts';
 import { workFor, type Work } from './work.ts';
 
 export interface Kit {
@@ -60,19 +68,7 @@ type AgentSessionCall = Extract<KitCall, { session_id: string }>;
 
 type Said = Omit<KitCallOf<'message'>, 'kind' | 'message_id'> & { kind: 'message' | 'answer'; message_id: string | null };
 
-type Chosen = Pick<KitCallOf<'option'>, 'model' | 'effort'>;
-
 type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'mode' | 'afk'>;
-
-interface LaunchRoute extends DesiredAgentRoute {
-  harness: string;
-  api_key?: true;
-  provider?: string;
-  model: string;
-  effort: string | null;
-  mode?: string | null;
-  afk: boolean;
-}
 
 const EFFORT = 'thought_level';
 
@@ -323,7 +319,7 @@ function steers(adapter: Adapter): boolean {
 }
 
 class Turn {
-  readonly id = randomUUID();
+  readonly id: string;
   readonly content: Content;
   readonly subagents: Subagents;
   subagentsQueued = false;
@@ -344,9 +340,10 @@ class Turn {
   readonly returns: Promise<unknown>[] = [];
   reported: Promise<unknown> = Promise.resolve();
 
-  constructor(emit: (operation: Operation) => void, settled: () => void) {
-    this.content = new Content(emit);
-    this.subagents = new Subagents(emit, settled);
+  constructor(id: string, emit: (operation: Operation) => void, settled: () => void, parts?: readonly Part[], subagents?: readonly Subagent[]) {
+    this.id = id;
+    this.content = new Content(emit, parts);
+    this.subagents = new Subagents(emit, settled, subagents);
   }
 }
 
@@ -358,7 +355,29 @@ interface Running {
   reader: Reader;
   work: Work;
   route: LaunchRoute;
+  directory: string;
+  setBefore?: Map<string, Promise<void>>;
 }
+
+type Fields = Record<string, any>;
+
+interface PendingImage {
+  arrived(): void;
+  upload(): void;
+}
+
+interface Repeating {
+  own: OwnEntry[];
+  reached: Fields[];
+  unconfirmed: string[];
+  turns: Map<string, Turn>;
+  images: Map<string, PendingImage>;
+  steering: PromiseWithResolvers<unknown>[];
+  sets: string | null;
+  setting: Map<Fields, () => void>;
+}
+
+type Steered = Pick<Waiting, 'settle'> & { call: Pick<Said, 'input_id' | 'message_id' | 'first' | 'harness_session_id'> };
 
 interface Waiting {
   call: Said;
@@ -423,29 +442,33 @@ class AgentSession {
   restedAt = 0;
   idleSince = 0;
   idleEnd: ReturnType<typeof setTimeout> | null = null;
+  held: HeldProcess | null = null;
+  repeating: Repeating | null = null;
+  readonly unconfirmed: string[] = [];
+  reporting = 0;
+  readonly reportedRestart = Promise.withResolvers<void>();
+  adopted: Promise<unknown> = Promise.resolve();
+  readonly released = new AbortController();
 
   constructor(id: string) {
     this.id = id;
   }
 }
 
-interface FormProperty {
-  title?: string;
-  description?: string;
-  _meta?: Record<string, unknown> | null;
+function noted(repeating: Repeating, key: string): Fields {
+  const reached = repeating.reached.findIndex((note) => key in note);
+  if (reached !== -1) return repeating.reached.splice(reached, 1)[0]!;
+  const ahead = repeating.own.findIndex((one) => 'note' in one && key in one.note);
+  if (ahead === -1) throw new Error(`its log names no ${key}`);
+  return (repeating.own.splice(ahead, 1)[0] as { note: Fields }).note;
 }
 
-function formProperties(request: CreateElicitationRequest): Record<string, FormProperty> {
-  if (request.mode !== 'form') return {};
-  return (request as { requestedSchema?: { properties?: Record<string, FormProperty> } }).requestedSchema?.properties ?? {};
+function askAct(interactionId: string): string {
+  return `agent_update.session_ask ${interactionId}`;
 }
 
-function asksSecret(request: CreateElicitationRequest): boolean {
-  return Object.values(formProperties(request)).some((property) =>
-    Object.values(property._meta ?? {}).some(
-      (meta) => typeof meta === 'object' && meta !== null && (meta as { isSecret?: unknown }).isSecret === true,
-    ),
-  );
+function never<T>(): Promise<T> {
+  return new Promise<T>(() => undefined);
 }
 
 export class AgentSessions {
@@ -453,8 +476,9 @@ export class AgentSessions {
   private readonly agentSessions = new Map<string, AgentSession>();
   private readonly questions = new Map<string, Question>();
   private readonly returns = new Map<string, Promise<void>>();
-  private reporting = 0;
+  private readonly allTakenOver = Promise.withResolvers<void>();
   private watched = false;
+  private leaving = false;
   private stopping = false;
   private idleWindowMs: number | null = null;
 
@@ -463,8 +487,9 @@ export class AgentSessions {
   }
 
   call(call: AgentSessionCall): void {
+    if (this.leaving) return;
+    const agentSession = this.agentSession(call.session_id);
     const returned = this.kit.calls.carry(call.input_id, () => {
-      const agentSession = this.agentSession(call.session_id);
       if (call.kind === 'kill') {
         agentSession.kills++;
         agentSession.killed.abort(new Error(KILLED));
@@ -474,19 +499,23 @@ export class AgentSessions {
       if (call.kind === 'interrupt') {
         agentSession.interrupts++;
         agentSession.interrupted.abort();
-        for (const turn of agentSession.turns) turn.stopped ||= turn.id === call.turn_id;
+        for (const turn of agentSession.turns) {
+          if (turn.id !== call.turn_id || turn.stopped) continue;
+          turn.stopped = true;
+          this.note(agentSession, { stopped: turn.id });
+        }
       }
-      const handled = agentSession.queue.then(() => this.carry(agentSession, call));
+      const handled = agentSession.queue.then(() => (this.leaving ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call)));
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));
-    });
+    }, agentSession.adopted);
     if (call.kind !== 'message' || this.returns.has(call.input_id)) return;
     this.returns.set(call.input_id, returned);
     void returned.finally(() => this.returns.delete(call.input_id));
   }
 
   stoppable(): boolean {
-    return this.reporting === 0 && [...this.agentSessions.values()].every(({ activity }) => stoppable(activity));
+    return [...this.agentSessions.values()].every(({ activity, reporting }) => reporting === 0 && stoppable(activity));
   }
 
   idle(): boolean {
@@ -540,7 +569,7 @@ export class AgentSessions {
 
   private endable(agentSession: AgentSession): boolean {
     return (
-      !this.stopping &&
+      !this.leaving &&
       agentSession.running !== null &&
       agentSession.sending === null &&
       agentSession.waiting.length === 0 &&
@@ -552,14 +581,216 @@ export class AgentSessions {
     this.tellActivity(agentSession, false);
     if (!this.endable(agentSession)) return;
     await this.stop(agentSession);
-    await this.deliver(agentSession, 'processes/end', { session: agentSession.id });
+    await this.deliver(agentSession, 'processes/end', null, () => ({ session: agentSession.id }));
+  }
+
+  leaves(): void {
+    this.leaving = true;
   }
 
   stopped(): void {
     this.stopping = true;
     for (const agentSession of this.agentSessions.values()) {
-      if (agentSession.running !== null) this.process(agentSession, false);
+      if (agentSession.running !== null && !agentSession.released.signal.aborted) this.process(agentSession, false);
     }
+  }
+
+  async letGo(): Promise<void> {
+    const held = [...this.agentSessions.values()].filter(({ held, running }) => held !== null && running?.killed === false);
+    for (const { released } of held) released.abort();
+    await settled();
+    await Promise.all(held.map((agentSession) => agentSession.held!.letGo()));
+    for (const agentSession of held) for (const turn of agentSession.turns) this.took(turn);
+    this.kit.calls.keepUnreturned();
+  }
+
+  handedOver(): HandedOver[] {
+    return [...this.agentSessions.values()].flatMap(({ id, held, running, released, turns, unconfirmed }) => {
+      if (held === null || running === null || !released.signal.aborted) return [];
+      return [
+        {
+          session: id,
+          socket: held.holder.socket,
+          interface: HOLDER_INTERFACE,
+          release: held.holder.release,
+          bridge: running.bridge.place.socket,
+          git_port: running.bridge.place.port,
+          turns: [...turns].map((turn) => turn.id),
+          acted: held.acted,
+          unconfirmed: [...new Set(unconfirmed)],
+          harness_session: running.sessionId,
+          directory: running.directory,
+          route: running.route,
+        },
+      ];
+    });
+  }
+
+  async takeOver(handedOver: readonly HandedOver[]): Promise<string[]> {
+    const taken: string[] = [];
+    for (const handed of handedOver) if (await this.takesOver(handed)) taken.push(handed.session);
+    this.allTakenOver.resolve();
+    return taken;
+  }
+
+  private async takesOver(handed: HandedOver): Promise<boolean> {
+    const holder = { socket: handed.socket, release: handed.release };
+    const agentSession = new AgentSession(handed.session);
+    this.agentSessions.set(handed.session, agentSession);
+    try {
+      await this.repeated(agentSession, handed);
+      return true;
+    } catch (error) {
+      logged(new Error(`Session ${handed.session} was not taken over: ${causeOf(error)}`));
+      this.agentSessions.delete(handed.session);
+      for (const [id, question] of this.questions) if (question.agentSession === agentSession) this.questions.delete(id);
+      agentSession.running?.adapter.retire();
+      agentSession.running?.work.close();
+      await endHolder(holder);
+      this.kit.waits.leave(handed.session, true).catch(logged);
+      return false;
+    }
+  }
+
+  runningOn(): ReadonlySet<string> {
+    return new Set([...this.agentSessions.values()].filter(({ released }) => released.signal.aborted).map(({ id }) => id));
+  }
+
+  reportedRestart(): void {
+    for (const { reportedRestart } of this.agentSessions.values()) reportedRestart.resolve();
+  }
+
+  private async repeated(agentSession: AgentSession, handed: HandedOver): Promise<void> {
+    if (handed.interface !== HOLDER_INTERFACE) throw new Error(`its process holder speaks interface ${handed.interface}, and this Kit ${HOLDER_INTERFACE}`);
+    const holder = { socket: handed.socket, release: handed.release };
+    const { own, logged: lines } = await ownEntries(holder);
+    if (handed.acted > lines) throw new Error('its process holder’s log ends before what the earlier Kit read of it');
+    const repeating: Repeating = { own, reached: [], unconfirmed: [...handed.unconfirmed], turns: new Map(), images: new Map(), steering: [], sets: null, setting: new Map() };
+    agentSession.repeating = repeating;
+    agentSession.reports = agentSession.reportedRestart.promise;
+    agentSession.session = handed.harness_session;
+    const { route } = handed;
+    const reader = readerFor(route.harness);
+    agentSession.reader = reader;
+    const work = workFor(
+      route.harness,
+      handed.directory,
+      () => this.changed(agentSession),
+      (message) => this.tapped(agentSession, reader, message),
+    );
+    const held = await HeldProcess.attach(holder).catch((error: unknown) => {
+      work.close();
+      throw error;
+    });
+    agentSession.held = held;
+    const repeat = this.repeat(agentSession, repeating);
+    const taken = takenOver(held, own, lines, handed.acted, repeat, this.allTakenOver.promise);
+    const process = connected({ ...heldProcess(held), stream: taken.stream }, this.client(agentSession, route), (message) => {
+      work.read(message);
+      return this.read(agentSession, reader, work, message);
+    });
+    const adapter: Adapter = { ...process, held, initialized: {} as InitializeResponse };
+    const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory, setBefore: new Map() };
+    agentSession.running = running;
+    await taken.repeated;
+    const turns = [...agentSession.turns].map((turn) => turn.id);
+    if (turns.join() !== handed.turns.join() || repeating.unconfirmed.length > 0) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
+    running.bridge = await openBridgeAgain(this.kit.copies, this.kit.waits, agentSession.id, { socket: handed.bridge, port: handed.git_port });
+    void adapter.exited.then(() => running.bridge.close());
+    agentSession.repeating = null;
+    agentSession.adopted = agentSession.reports;
+    agentSession.restedAt = agentSession.idleSince = Date.now();
+    for (const { upload } of repeating.images.values()) upload();
+    await taken.goOn();
+    void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
+  }
+
+  private repeat(agentSession: AgentSession, repeating: Repeating): Repeat {
+    const { reached, turns } = repeating;
+    const running = () => agentSession.running!;
+    return {
+      note: (note) => {
+        if ('state' in note) agentSession.state = note.state;
+        else if ('continues' in note) this.continues(agentSession, repeating, note);
+        else if ('arrived' in note) {
+          const image = `${note.turn} ${note.image}`;
+          turns.get(note.turn)!.content.arrived(note.arrived);
+          repeating.images.get(image)?.arrived();
+          repeating.images.delete(image);
+        } else if ('run' in note) turns.get(note.run)!.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
+        else if ('stopped' in note) turns.get(note.stopped)!.stopped = true;
+        else if ('ended' in note) this.end(agentSession, turns.get(note.ended)!, null);
+        else if ('asked' in note) {
+          const untold = repeating.unconfirmed.indexOf(askAct(note.asked));
+          if (untold !== -1) repeating.unconfirmed.splice(untold, 1);
+        } else if ('sets' in note) repeating.sets = note.sets;
+        else reached.push(note);
+      },
+      request: (method, params) => {
+        if (method === 'session/resume') running().reader.session = params.sessionId;
+        if (method === 'session/set_config_option') this.setsBefore(agentSession, repeating, params);
+        if (method === '_session/steering') this.steeredBefore(agentSession, repeating);
+        if (method !== 'session/prompt') return;
+        const begun = reached.find((note) => 'turn' in note);
+        if (begun === undefined) this.prompted(agentSession, agentSession.turn!, params.prompt);
+        else this.prompt(agentSession, params.prompt, begun.message, () => undefined);
+      },
+      answered: (method, params, { result, error }) => {
+        if (method === 'initialize') running().adapter.initialized = result as InitializeResponse;
+        if (method === 'session/new') running().reader.session = result!.sessionId;
+        if (method === 'session/set_config_option' && error !== undefined) running().reader.refused(params.configId);
+        repeating.setting.get(params)?.();
+        if (method === '_session/steering') repeating.steering.shift()!.resolve(error ?? result?.outcome);
+        if (result?.configOptions !== undefined) this.options(agentSession, result.configOptions);
+      },
+      asked: () => {
+        if (!running().route.afk) this.started(agentSession);
+      },
+    };
+  }
+
+  private continues(agentSession: AgentSession, repeating: Repeating, note: Fields): void {
+    const turn = this.newTurn(agentSession, note.continues, note.parts, note.subagents);
+    Object.assign(turn, { tries: note.tries, images: note.images, stopped: note.stopped, prompted: true, quietUntil: note.run ? Date.now() + ACTIVITY_REPORT_MS : Infinity });
+    repeating.turns.set(turn.id, turn);
+    agentSession.turns.add(turn);
+    agentSession.turn = turn;
+    agentSession.tokens = note.tokens;
+  }
+
+  private steeredBefore(agentSession: AgentSession, repeating: Repeating): void {
+    const { steers: call } = noted(repeating, 'steers') as { steers: Steered['call'] };
+    const answered = Promise.withResolvers<unknown>();
+    repeating.steering.push(answered);
+    const running = agentSession.running!;
+    running.adapter.connection.signal.addEventListener('abort', () => answered.reject(new Error(INTERRUPTED)), { once: true });
+    let sentAgain: Waiting | undefined;
+    const asked = async () => {
+      const outcome = await answered.promise;
+      const at = agentSession.waiting.findIndex((waiting) => waiting.call.input_id === call.input_id);
+      if (outcome !== 'promptRequired' && at !== -1) sentAgain = agentSession.waiting.splice(at, 1)[0];
+      return outcome;
+    };
+    const settle = (result: KitCallResult) => {
+      if (sentAgain !== undefined) sentAgain.settle(result);
+      else if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
+    };
+    this.sends(agentSession, this.steered(agentSession, running, { call, settle }, asked, () => undefined));
+  }
+
+  private setsBefore(agentSession: AgentSession, repeating: Repeating, params: Fields): void {
+    const { reader, adapter, setBefore } = agentSession.running!;
+    reader.requested(params.configId, params.value);
+    if (repeating.sets === null) return;
+    const answered = Promise.withResolvers<void>();
+    setBefore!.set(repeating.sets, answered.promise);
+    repeating.setting.set(params, answered.resolve);
+    adapter.connection.signal.addEventListener('abort', () => answered.resolve(), { once: true });
+    repeating.sets = null;
+  }
+
+  private note(agentSession: AgentSession, note: Fields): void {
+    if (agentSession.repeating === null) agentSession.held?.note(note);
   }
 
   opened(): void {
@@ -596,7 +827,7 @@ export class AgentSessions {
     if (call.kind === 'open') return this.open(agentSession, call);
     if (call.kind === 'message') return this.message(agentSession, call);
     if (call.kind === 'take_out') return { result: Promise.resolve(this.takeOut(agentSession, call.message_id)) };
-    if (call.kind === 'steer') return { result: Promise.resolve(this.steered(agentSession, call.message_id)) };
+    if (call.kind === 'steer') return { result: Promise.resolve(this.takes(agentSession, call.message_id)) };
     await this.launched(agentSession);
     if (call.kind === 'interrupt') {
       if (--agentSession.interrupts === 0) agentSession.interrupted = new AbortController();
@@ -631,7 +862,7 @@ export class AgentSessions {
     return {};
   }
 
-  private steered(agentSession: AgentSession, messageId: string): KitCallResult {
+  private takes(agentSession: AgentSession, messageId: string): KitCallResult {
     return agentSession.waiting.some((waiting) => waiting.call.message_id === messageId) ? {} : { started: true };
   }
 
@@ -729,6 +960,18 @@ export class AgentSessions {
 
   private async steer(agentSession: AgentSession, running: Running, waiting: Waiting): Promise<void> {
     const prompt = await this.composed(agentSession, waiting);
+    if (this.leaving) return;
+    const { input_id, message_id, first, harness_session_id } = waiting.call;
+    this.note(agentSession, { steers: { input_id, message_id, first, harness_session_id } });
+    const asked = () =>
+      running.adapter.connection.agent
+        .request<{ outcome?: unknown }>('_session/steering', { sessionId: running.sessionId, prompt, _meta: { steering: { idleBehavior: 'promptRequired' } } })
+        .then(({ outcome }) => outcome);
+    await this.steered(agentSession, running, waiting, asked, () => this.putBack(agentSession, waiting));
+  }
+
+  private async steered(agentSession: AgentSession, running: Running, steered: Steered, asked: () => Promise<unknown>, putBack: () => void): Promise<void> {
+    const { call } = steered;
     const moves = agentSession.moves;
     const opened = Promise.withResolvers<string | null>();
     const claimed = Promise.withResolvers<Turn>();
@@ -736,46 +979,41 @@ export class AgentSessions {
     agentSession.steering = steering;
     let outcome: unknown;
     try {
-      ({ outcome } = await running.adapter.connection.agent.request<{ outcome?: unknown }>('_session/steering', {
-        sessionId: running.sessionId,
-        prompt,
-        _meta: { steering: { idleBehavior: 'promptRequired' } },
-      }));
+      outcome = await asked();
     } catch (error) {
       outcome = error;
     }
     const took = outcome === 'injected' || outcome === 'startedNewTurn';
     const lost = !took && agentSession.kills === 0 && running.adapter.connection.signal.aborted;
-    opened.resolve(took ? waiting.call.message_id : null);
+    opened.resolve(took ? call.message_id : null);
     if (agentSession.steering === steering && outcome === 'startedNewTurn' && agentSession.turn === null) this.begin(agentSession);
     const begun = agentSession.steering !== steering;
     if (!begun) agentSession.steering = null;
     if (outcome === 'promptRequired' || lost) {
       if (!lost) agentSession.unsteeredAt = moves;
-      this.putBack(agentSession, waiting);
+      putBack();
     } else if (took) {
       if (outcome === 'injected') {
         for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
       }
-      const { call } = waiting;
       const result: KitCallResult = call.first === true && running.sessionId !== call.harness_session_id ? { harness_session_id: running.sessionId } : {};
-      this.kit.calls.keepResult(call.input_id, result);
+      if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
       if (begun) {
-        void claimed.promise.then((turn) => turn.reported).then(() => waiting.settle(result));
+        void claimed.promise.then((turn) => turn.reported).then(() => steered.settle(result));
         return;
       }
       const turns = [...agentSession.turns];
       const returned = this.returns.get(call.input_id);
       if (returned !== undefined) for (const turn of turns) turn.returns.push(returned);
-      void Promise.all(turns.map((turn) => turn.reported)).then(() => waiting.settle(result));
+      void Promise.all(turns.map((turn) => turn.reported)).then(() => steered.settle(result));
     } else {
       const cause = outcome instanceof Error ? outcome : new Error(`the harness answered ${JSON.stringify(outcome)}`);
-      waiting.settle({ refused: refusal(agentSession, new NotStarted(UNSTEERED, { cause })) });
+      steered.settle({ refused: refusal(agentSession, new NotStarted(UNSTEERED, { cause })) });
     }
   }
 
   private next(agentSession: AgentSession): void {
-    if (this.stopping || agentSession.sending !== null) return;
+    if (this.leaving || agentSession.sending !== null) return;
     if (agentSession.turns.size > 0) {
       this.steerNext(agentSession);
       return;
@@ -839,6 +1077,7 @@ export class AgentSessions {
       return;
     }
     this.starts(agentSession, null);
+    if (this.leaving) return;
     const turn = this.prompt(agentSession, prompt, call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );
@@ -901,7 +1140,9 @@ export class AgentSessions {
     const turn = [...agentSession.turns].find((held) => held.id === turnId);
     if (turn === undefined) return;
     await this.cancel(agentSession);
-    if (!turn.prompted && agentSession.running?.work.runsTurn() === false) this.end(agentSession, turn, null);
+    if (turn.prompted || agentSession.running?.work.runsTurn() !== false) return;
+    this.note(agentSession, { ended: turn.id });
+    this.end(agentSession, turn, null);
   }
 
   private async cancel(agentSession: AgentSession): Promise<void> {
@@ -924,14 +1165,20 @@ export class AgentSessions {
     await running?.adapter.exited;
   }
 
-  private async option(agentSession: AgentSession, chosen: Chosen): Promise<void> {
+  private async option(agentSession: AgentSession, chosen: KitCallOf<'option'>): Promise<void> {
     while (agentSession.running === null && agentSession.sending !== null) await agentSession.sending;
     const running = agentSession.running;
     if (running === null) return;
     for (const [category, value] of [['model', chosen.model], [EFFORT, chosen.effort]] as const) {
       if (value === undefined) continue;
+      const sets = `${chosen.input_id} ${category}`;
+      const before = running.setBefore?.get(sets);
+      if (before !== undefined) {
+        await before;
+        continue;
+      }
       try {
-        const options = await this.setOption(running, agentSession.options ?? [], category, value);
+        const options = await this.setOption(running, agentSession.options ?? [], category, value, () => this.note(agentSession, { sets }));
         if (options === null) continue;
         this.options(agentSession, options);
       } catch (error) {
@@ -940,11 +1187,12 @@ export class AgentSessions {
     }
   }
 
-  private async setOption(running: Running, options: SessionConfigOption[], category: string, value: string): Promise<SessionConfigOption[] | null> {
+  private async setOption(running: Running, options: SessionConfigOption[], category: string, value: string, writes: () => void = () => undefined): Promise<SessionConfigOption[] | null> {
     const option = options.find((candidate) => candidate.category === category);
     if (option === undefined && category === EFFORT) return null;
     const configId = option?.id ?? category;
     running.reader.requested(configId, value);
+    writes();
     try {
       const answered = await running.adapter.connection.agent.request('session/set_config_option', { sessionId: running.sessionId, configId, value });
       return answered.configOptions;
@@ -963,22 +1211,11 @@ export class AgentSessions {
     return route;
   }
 
-  private async start(
-    agentSession: AgentSession,
-    routed: Promise<LaunchRoute>,
-    sessionId: string | null,
-    empty: boolean,
-    bridged: (bridge: Bridge) => void,
-    opening: Opening | null,
-  ): Promise<string> {
-    const route = await routed;
+  private client(agentSession: AgentSession, route: LaunchRoute): ClientApp {
     const { afk } = route;
     const unanswered = (method: string) =>
       faulted(new Error(`Session ${agentSession.id}: ${HARNESSES[route.harness]!.name} sent ${method} from an AFK session, which starts unable to ask`));
-    const reader = readerFor(route.harness);
-    reader.session = sessionId;
-    agentSession.reader = reader;
-    const app = client({ name: '@agentshouse/kit' })
+    return client({ name: '@agentshouse/kit' })
       .onRequest('session/request_permission', ({ params, signal }) => {
         if (afk) throw unanswered('session/request_permission');
         return this.ask(agentSession, 'session/request_permission', params, false, signal);
@@ -999,6 +1236,22 @@ export class AgentSessions {
         if (afk) throw unanswered('_x.ai/mcp/elicit');
         throw RequestError.methodNotFound('_x.ai/mcp/elicit');
       });
+  }
+
+  private async start(
+    agentSession: AgentSession,
+    routed: Promise<LaunchRoute>,
+    sessionId: string | null,
+    empty: boolean,
+    bridged: (bridge: Bridge) => void,
+    opening: Opening | null,
+  ): Promise<string> {
+    const route = await routed;
+    const { afk } = route;
+    const reader = readerFor(route.harness);
+    reader.session = sessionId;
+    agentSession.reader = reader;
+    const app = this.client(agentSession, route);
     const harness = await unlessAborted(this.kit.agents.harness(route.harness), agentSession.killed.signal);
     const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
     if (!signedIn.signed_in) throw new NotStarted(SIGNED_OUT);
@@ -1044,8 +1297,10 @@ export class AgentSessions {
           undefined,
           route.mode === null,
           processStart,
+          HARNESSES[route.harness]!.outlivesRestart,
         ),
       );
+      agentSession.held = adapter.held;
       void adapter.exited.then(() => bridge.close());
       const refused = signInRefusal(route, signInInitialized(route.harness, signedIn, adapter));
       if (refused !== null) throw new NotStarted(refused);
@@ -1061,18 +1316,21 @@ export class AgentSessions {
         await step(unopened, agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== agentSession.session) agentSession.state = QUIET;
-      const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route };
+      const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       agentSession.running = running;
       agentSession.session = running.sessionId;
       agentSession.options = options;
       agentSession.restedAt = agentSession.idleSince = Date.now();
       this.facts(agentSession);
-      this.changed(agentSession);
+      this.note(agentSession, { state: agentSession.state });
+      this.tellActivity(agentSession, true);
+      this.kit.changed();
       this.timeIdleEnd(agentSession);
       void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
       return running.sessionId;
     } catch (error) {
+      agentSession.held = null;
       adapter?.retire();
       work.close();
       bridge.close();
@@ -1114,6 +1372,7 @@ export class AgentSessions {
   }
 
   private exited(agentSession: AgentSession, running: Running, cause: string): void {
+    if (this.leaving) return;
     this.kit.waits.leave(agentSession.id, !running.killed).catch(logged);
     this.detach(agentSession, running);
     if (agentSession.turn !== null) {
@@ -1126,6 +1385,7 @@ export class AgentSessions {
   private detach(agentSession: AgentSession, running: Running, told = true): void {
     running.work.close();
     agentSession.running = null;
+    agentSession.held = null;
     this.timeIdleEnd(agentSession);
     agentSession.commands = null;
     agentSession.options = null;
@@ -1202,15 +1462,33 @@ export class AgentSessions {
   private deliver<Act extends TurnAct>(
     agentSession: AgentSession,
     act: Act,
-    request: KitActRequest<Act> | Promise<KitActRequest<Act>>,
+    subject: string | null,
+    request: () => KitActRequest<Act> | Promise<KitActRequest<Act>>,
     current?: () => boolean,
   ): Promise<KitActAnswer<Act>> {
-    this.reporting++;
-    const delivered = agentSession.reports.then(async () => this.kit.house.deliver(act, await request, current));
+    const { repeating, unconfirmed } = agentSession;
+    const named = subject === null ? null : `${act} ${subject}`;
+    if (repeating !== null) {
+      const confirmed = named === null ? -1 : repeating.unconfirmed.indexOf(named);
+      if (confirmed === -1) return agentSession.reportedRestart.promise.then(() => ({}) as KitActAnswer<Act>);
+      repeating.unconfirmed.splice(confirmed, 1);
+    }
+    if (named !== null) unconfirmed.push(named);
+    agentSession.reporting++;
+    const asked = request();
+    const delivered = agentSession.reports.then(async () => {
+      try {
+        return await this.kit.house.deliver(act, await asked, current);
+      } catch (error) {
+        if (unserved()) return never<KitActAnswer<Act>>();
+        throw error;
+      }
+    });
     agentSession.reports = delivered
       .catch(() => undefined)
       .finally(() => {
-        this.reporting--;
+        agentSession.reporting--;
+        if (named !== null) unconfirmed.splice(unconfirmed.indexOf(named), 1);
         this.changed(agentSession);
       });
     return delivered;
@@ -1225,11 +1503,22 @@ export class AgentSessions {
     for (const operation of [...turn.content.operations(), ...turn.subagents.operations()]) this.write(agentSession, turn, operation);
   }
 
-  private begin(agentSession: AgentSession, prompted?: string | null): Turn {
+  private newTurn(agentSession: AgentSession, id: string, parts?: readonly Part[], subagents?: readonly Subagent[]): Turn {
     const turn: Turn = new Turn(
+      id,
       (operation) => this.write(agentSession, turn, operation),
       () => this.sendSubagents(agentSession, turn),
+      parts,
+      subagents,
     );
+    return turn;
+  }
+
+  private begin(agentSession: AgentSession, prompted?: string | null): Turn {
+    const { repeating } = agentSession;
+    const turn = this.newTurn(agentSession, repeating === null ? randomUUID() : noted(repeating, 'turn').turn);
+    repeating?.turns.set(turn.id, turn);
+    this.note(agentSession, { turn: turn.id, ...(prompted === undefined ? {} : { message: prompted }) });
     agentSession.turns.add(turn);
     agentSession.moves++;
     const steering = agentSession.steering;
@@ -1239,8 +1528,10 @@ export class AgentSessions {
       ...turnOf(agentSession, turn),
       ...(messageId === null ? {} : { message_id: messageId }),
     }));
-    const started = this.deliver(agentSession, 'turns/start', request).then((answer) => {
-      if (answer.run === true) turn.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
+    const started = this.deliver(agentSession, 'turns/start', turn.id, () => request).then((answer) => {
+      if (answer.run !== true) return;
+      turn.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
+      this.note(agentSession, { run: turn.id });
     });
     turn.reported = started.catch(logged);
     agentSession.turn = turn;
@@ -1252,7 +1543,7 @@ export class AgentSessions {
 
   private end(agentSession: AgentSession, turn: Turn, failed: Failed | null, notice: string | null = null): void {
     if (turn.ended || this.stopping) return;
-    if (failed !== null) logged(new Error(`Session ${agentSession.id} turn ${turn.id} failed: ${failed.cause}`));
+    if (failed !== null && agentSession.repeating === null) logged(new Error(`Session ${agentSession.id} turn ${turn.id} failed: ${failed.cause}`));
     if (agentSession.turn === turn) agentSession.reader?.closeTurn();
     if (notice !== null) turn.content.add({ type: 'notice', kind: 'error', text: notice });
     turn.ended = true;
@@ -1263,24 +1554,33 @@ export class AgentSessions {
     const tokens = agentSession.tokens;
     agentSession.tokens = [];
     if (tokens.length > 0) this.stated(agentSession, { tokens: addedTokens(agentSession.state.tokens, tokens) });
-    const body = Promise.allSettled([...turn.uploads, ...turn.returns]).then(() => ({
-      ...turnOf(agentSession, turn),
-      content: { parts: turn.content.parts, tokens, state: agentSession.state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
-      ...(failed === null ? {} : { failed: failed.failure }),
-    }));
-    void this.deliver(agentSession, 'turns/end', body).catch(logged);
+    const { state } = agentSession;
+    const body = () =>
+      Promise.allSettled([...turn.uploads, ...turn.returns]).then(() => ({
+        ...turnOf(agentSession, turn),
+        content: { parts: turn.content.parts, tokens, state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
+        ...(failed === null ? {} : { failed: failed.failure }),
+      }));
+    void this.deliver(agentSession, 'turns/end', turn.id, body).catch(logged);
     this.next(agentSession);
     this.changed(agentSession);
   }
 
   private sendSubagents(agentSession: AgentSession, turn: Turn): void {
     if (!turn.ended || turn.subagentsQueued || this.stopping) return;
+    const subject = `${turn.id} sub-agents`;
+    if (agentSession.repeating?.unconfirmed.includes(`turns/end ${subject}`) === false) {
+      turn.subagents.taken();
+      return;
+    }
     turn.subagentsQueued = true;
-    const body = agentSession.reports.then(() => {
-      turn.subagentsQueued = false;
-      return { ...turnOf(agentSession, turn), content: { subagents: turn.subagents.taken() } satisfies SubagentsContent };
-    });
-    void this.deliver(agentSession, 'turns/end', body).catch(logged);
+    const reports = agentSession.reports;
+    const body = () =>
+      reports.then(() => {
+        turn.subagentsQueued = false;
+        return { ...turnOf(agentSession, turn), content: { subagents: turn.subagents.taken() } satisfies SubagentsContent };
+      });
+    void this.deliver(agentSession, 'turns/end', subject, body).catch(logged);
   }
 
   private prompt(agentSession: AgentSession, prompt: ContentBlock[], messageId: string | null, taken: () => void): Turn {
@@ -1308,7 +1608,8 @@ export class AgentSessions {
       },
       async (error: unknown) => {
         if (running.adapter.connection.signal.aborted) {
-          this.end(agentSession, turn, exitedWith(running, await running.adapter.exited));
+          const cause = await running.adapter.exited;
+          if (!this.leaving) this.end(agentSession, turn, exitedWith(running, cause));
           return;
         }
         this.took(turn);
@@ -1346,6 +1647,10 @@ export class AgentSessions {
     agentSession.turn ??= turn;
     turn.prompted = true;
     turn.content.add({ type: 'notice', kind: 'retry', text: `${errored.notice} (try ${turn.tries} of ${TRIES})` });
+    if (retired !== null) {
+      const { id, content, subagents, tries, images, stopped, quietUntil } = turn;
+      this.note(agentSession, { continues: id, parts: content.parts, subagents: subagents.all(), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
+    }
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
     this.next(agentSession);
   }
@@ -1393,17 +1698,19 @@ export class AgentSessions {
     signal: AbortSignal,
   ): Promise<Response> {
     const turn = this.started(agentSession);
-    const interactionId = randomUUID();
+    const { repeating } = agentSession;
+    const interactionId: string = repeating === null ? randomUUID() : noted(repeating, 'asked').asked;
+    this.note(agentSession, { asked: interactionId });
     const answered = new Promise<Response | null>((answer, fail) => {
       this.questions.set(interactionId, { agentSession, answer: (response) => answer(response as Response) });
       signal.addEventListener('abort', () => answer(null), { once: true });
-      this.deliver(agentSession, 'agent_update.session_ask', {
+      this.deliver(agentSession, 'agent_update.session_ask', interactionId, () => ({
         ...turnOf(agentSession, turn),
         interaction_id: interactionId,
         request: { method, params } as KitQuestion['request'],
         secret,
-      }).then(() => {
-        if (secret) void this.holdSecret(interactionId, params as CreateElicitationRequest);
+      })).then(() => {
+        if (secret) void this.holdSecret(interactionId, params as CreateElicitationRequest, agentSession.released.signal);
       }, fail);
     });
     turn.questions++;
@@ -1421,14 +1728,14 @@ export class AgentSessions {
     }
   }
 
-  private async holdSecret(interactionId: string, request: CreateElicitationRequest): Promise<void> {
+  private async holdSecret(interactionId: string, request: CreateElicitationRequest, released: AbortSignal): Promise<void> {
     const steps: SecretCeremonyStep[] = Object.entries(formProperties(request)).map(([name, property]) => ({
       kind: 'collect',
       label: property.title ?? name,
       name,
       ...(property.description ? { description: property.description } : {}),
     }));
-    const content = await holdSecretInput(this.kit.house, interactionId, steps, () => this.questions.has(interactionId));
+    const content = await holdSecretInput(this.kit.house, interactionId, steps, () => this.questions.has(interactionId), released);
     if (content !== null) this.questions.get(interactionId)?.answer({ action: 'accept', content });
   }
 
@@ -1454,7 +1761,7 @@ export class AgentSessions {
     const turn = agentSession.turn;
     if (turn === null || Date.now() < turn.quietUntil) return;
     turn.quietUntil = Infinity;
-    void this.deliver(agentSession, 'turns/activity/report', turnOf(agentSession, turn), () => false)
+    void this.deliver(agentSession, 'turns/activity/report', null, () => turnOf(agentSession, turn), () => false)
       .catch(logged)
       .finally(() => {
         turn.quietUntil = Date.now() + ACTIVITY_REPORT_MS;
@@ -1548,18 +1855,34 @@ export class AgentSessions {
     if (whole) subagents?.worked(key);
   }
 
-  private async image(agentSession: AgentSession, turn: Turn, data: string, mediaType: string): Promise<void> {
+  private image(agentSession: AgentSession, turn: Turn, data: string, mediaType: string): Promise<void> {
+    const image = ++turn.images;
+    if (agentSession.repeating === null) return this.saved(agentSession, turn, image, data, mediaType);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    agentSession.repeating.images.set(`${turn.id} ${image}`, {
+      arrived: resolve,
+      upload: () => resolve(this.saved(agentSession, turn, image, data, mediaType)),
+    });
+    return promise;
+  }
+
+  private arrived(agentSession: AgentSession, turn: Turn, image: number, part: PartOf<'image'> | PartOf<'notice'>): void {
+    turn.content.arrived(part);
+    this.note(agentSession, { arrived: part, turn: turn.id, image });
+  }
+
+  private async saved(agentSession: AgentSession, turn: Turn, image: number, data: string, mediaType: string): Promise<void> {
     const bytes = Buffer.from(data, 'base64');
-    const name = `image-${++turn.images}.${mediaType.split('/')[1]}`;
+    const name = `image-${image}.${mediaType.split('/')[1]}`;
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     try {
-      const declared = (await this.deliver(agentSession, 'turns/images/declare', {
+      const declared = (await this.deliver(agentSession, 'turns/images/declare', null, () => ({
         ...turnOf(agentSession, turn),
         name,
         media_type: mediaType,
         bytes: bytes.length,
         sha256,
-      })) as { upload: UploadParts };
+      }))) as { upload: UploadParts };
       const saved = await uploaded(declared.upload, {
         name,
         bytes: bytes.length,
@@ -1569,10 +1892,11 @@ export class AgentSessions {
         finish: (upload, partSha256) =>
           this.kit.house.deliver('uploads/finish', { upload, part_sha256: partSha256 }) as Promise<Finished<SavedImage>>,
       });
-      turn.content.arrived({ type: 'image', file: saved.path, name, media_type: mediaType });
+      this.arrived(agentSession, turn, image, { type: 'image', file: saved.path, name, media_type: mediaType });
     } catch (error) {
+      if (unserved()) return never();
       const cause = error instanceof HouseRefusal ? (refusalOf(error.text)?.text ?? causeOf(error)) : causeOf(error);
-      turn.content.arrived({ type: 'notice', kind: 'error', text: `${name} was not saved: ${cause}` });
+      this.arrived(agentSession, turn, image, { type: 'notice', kind: 'error', text: `${name} was not saved: ${cause}` });
     }
   }
 }

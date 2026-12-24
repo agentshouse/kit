@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Answer, type Received } from './double.ts';
 import { emit, hostKit, lastCall, textPart, type Hosted } from './environment.ts';
+import { killed, next } from './holders.ts';
 
 const CLAUDE = 'claude-agent-acp';
 const CODEX = 'codex-acp';
@@ -240,6 +241,43 @@ it.each([
   for (const later of [second!, third!]) expect(contentOf(later)).not.toHaveProperty('subagents');
   expect(contentOf(second!).parts[0]).toEqual({ type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 });
   expect(runningCounts(hosted)).toEqual([0, 1, 0, 1, 0]);
+});
+
+const SECOND = 'call-second';
+
+function begins(key: string): string {
+  return update({ sessionUpdate: 'tool_call', toolCallId: key, title: 'Find the failing specs', kind: 'think', status: 'pending', _meta: { claudeCode: { toolName: 'Agent' } } });
+}
+
+function finishes(key: string): string {
+  return raw({ type: 'system', subtype: 'task_notification', tool_use_id: key, status: 'completed', summary: 'Two specs fail' });
+}
+
+it.each([
+  ['had confirmed', true],
+  ['had not confirmed', false],
+])("tells House after a planned restart what the sub-agents of an ended turn go on to say and their end, where House %s what they said before it", async (_had, confirms) => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: [begins(HELPER), begins(SECOND), '@say launched'].join('\n'), first: false });
+  const [first] = await ends(hosted, 1);
+  const answers = hosted.subagentsKept;
+  if (!confirms) hosted.subagentsKept = () => new Promise(() => undefined);
+  hosted.call({ kind: 'message', text: [words('One found.'), '@say one'].join('\n'), first: false });
+  await until(() => hosted.subagents[0]);
+  hosted.call({ kind: 'message', text: [finishes(HELPER), '@say two'].join('\n'), first: false });
+  if (confirms) await until(() => hosted.subagents[1]);
+  await settle();
+
+  await next(hosted, () => {
+    hosted.subagentsKept = answers;
+  });
+  hosted.call({ kind: 'message', text: [finishes(SECOND), '@say three'].join('\n'), first: false });
+
+  const said = () => hosted.subagents.map(after).reduce(withSubagents, []);
+  await until(() => said().length === 2 && said().every(({ state }) => state === 'ended'));
+  expect(said()).toEqual([over(HELPER, ['One found.']), over(SECOND, ['Two specs fail'])]);
+  expect(new Set(hosted.subagents.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(first!, 'turn')]));
+  await killed(hosted);
 });
 
 it("keeps a turn's count of a failed Claude Code sub-agent when its Agent resumes it in that turn and it completes", async () => {

@@ -12,7 +12,8 @@ import { AgentSessions } from './agent-sessions.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
 import { enrolled, forgetRecordedRelay, kitHome, ownerSocket } from './home.ts';
-import { plannedRestart, recordPlannedRestart, recordRestarts } from './planned-restart.ts';
+import { endHolder, heldNow } from './held-process.ts';
+import { recordPlannedRestart, recordRestarts, takeRecord, type HandedOver } from './planned-restart.ts';
 import { Calls } from './calls.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { moveEarlier } from './earlier.ts';
@@ -111,6 +112,17 @@ function connected(): Promise<void> {
   });
 }
 
+async function endHolders(but: readonly HandedOver[]): Promise<void> {
+  const named = new Set(but.map(({ socket }) => socket));
+  for (const holder of await heldNow()) if (!named.has(holder.socket)) await endHolder(holder);
+}
+
+async function takeOver(agentSessions: AgentSessions, handedOver: readonly HandedOver[]): Promise<string[]> {
+  recordPlannedRestart([]);
+  await endHolders(handedOver);
+  return agentSessions.takeOver(handedOver);
+}
+
 async function started(): Promise<void> {
   await connected();
   await rm(join(kitHome(), 'shim'), { recursive: true, force: true });
@@ -137,7 +149,7 @@ export async function resident(): Promise<void> {
   if (moved !== null) restart(moved);
   await readOnlyStep();
   await copies.load();
-  const planned = plannedRestart();
+  const { planned, handedOver } = takeRecord();
   let running: { agentSessions: AgentSessions; agents: Agents; calls: Calls; stop(then: () => void): Promise<void> } | null = null;
   let settings: Promise<unknown> = Promise.resolve();
   const settle = (change: SettingsChange): Promise<Applied> => {
@@ -181,6 +193,7 @@ export async function resident(): Promise<void> {
     changed: (session) => agentSessions.waited(session),
   });
   await serveOwner(lock, copies, waits, { settle, answered });
+  if (!enrolled()) await endHolders([]);
   await started().catch((error: unknown) => {
     report(error);
     process.exit(1);
@@ -190,15 +203,24 @@ export async function resident(): Promise<void> {
   const agents = new Agents(house, () => changed());
   let reported = false;
   let stopping = false;
-  const stop = async (then: () => void): Promise<void> => {
+  let takingOver: Promise<string[]> = Promise.resolve([]);
+  const stop = async (then: () => void, handsOver = true): Promise<void> => {
     if (stopping) return;
     stopping = true;
+    waits.freeze();
+    agentSessions.leaves();
     recordPlannedRestart();
-    await Promise.race([waits.leaveAll().catch(report), delay(LEAVING_MS, undefined, { ref: false })]);
+    await takingOver;
+    if (handsOver) {
+      await agentSessions.letGo();
+      recordPlannedRestart(agentSessions.handedOver());
+    }
+    await Promise.race([waits.leaveAll(agentSessions.runningOn()).catch(report), delay(LEAVING_MS, undefined, { ref: false })]);
     waits.stop();
     agentSessions.stopped();
     handOver();
     await connection?.close();
+    if (handsOver) recordPlannedRestart(agentSessions.handedOver());
     then();
   };
   const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
@@ -226,28 +248,38 @@ export async function resident(): Promise<void> {
   });
   const signIns = new SignIns(house, agents, calls);
   const update = new KitUpdate(calls);
-  takeUnservedRelease((release) => logged(update.takeRefused(release)));
+  takeUnservedRelease((release) => logged(update.takeRefused(release, (placed) => void stop(() => restartPlaced(placed)))));
   removeInputs();
   const scripts = new Scripts(calls, (oneWayCall) => connection?.send(oneWayCall) ?? false, copies, waits);
-  running = { agentSessions, agents, calls, stop };
+  running = { agentSessions, agents, calls, stop: (then) => stop(then, false) };
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
       void stop(() => {
         removeInputs();
         process.kill(process.pid, signal);
-      });
+      }, process.env.HOUSE_KIT_SANDBOX !== '1');
     });
   }
   const unenrolled = () => {
-    if (!enrolled()) void stop(() => process.exit(1));
+    if (!enrolled()) void stop(() => process.exit(1), false);
   };
   watch(kitHome(), unenrolled);
   unenrolled();
 
+  for (const { session } of handedOver) waits.returns(session, restartEnded.held.get(session) ?? []);
+  takingOver = takeOver(agentSessions, handedOver);
+  const takenOver = await takingOver;
+  for (const session of takenOver) waits.runsOn(session);
+  const ended = restartEnded.waits(takenOver, handedOver.map(({ session }) => session));
   await house
-    .deliver('kits/report-restart', { ...(planned ? { planned } : {}), ...(restartEnded.waits.length > 0 ? { waits: restartEnded.waits } : {}) })
+    .deliver('kits/report-restart', {
+      ...(planned ? { planned } : {}),
+      ...(takenOver.length > 0 ? { taken_over: takenOver } : {}),
+      ...(ended.length > 0 ? { waits: ended } : {}),
+    })
     .then(() => restartEnded.forget())
     .catch(report);
+  agentSessions.reportedRestart();
   logged(agents.refresh());
   agents.updateHarnesses();
   connection = holdConnection({

@@ -128,7 +128,7 @@ it('starts no process for the next message before House has answered the report 
 
   await shift(HOUR + MINUTE);
   await until(() => hosted.processEnds[0]);
-  expect(alive(pid)).toBe(false);
+  await until(() => !alive(pid));
   hosted.call({ kind: 'message', text: '@say again', first: false });
   await wakes();
   expect(await sessions(hosted)).toHaveLength(1);

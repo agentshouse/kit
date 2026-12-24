@@ -8,17 +8,27 @@ import {
 } from '@agentclientprotocol/sdk';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
+import { HeldProcess, type HeldCommand } from './held-process.ts';
+import { heldStream } from './held-stream.ts';
 import { HARNESSES, KIT_RELEASE, PLAIN_LAUNCH, adapterCommand, harnessEnvironment, type Launch } from './harnesses.ts';
 import type { Message } from './events.ts';
 import { killTree } from './kill.ts';
+import { connectionTakes, type Events, type MessageStream } from './messages.ts';
 
 export interface Adapter {
   connection: ClientConnection;
   initialized: InitializeResponse;
+  held: HeldProcess | null;
   exited: Promise<string>;
   lost: Promise<string>;
   kill(): void;
   retire(): void;
+}
+
+export interface HarnessProcess {
+  stream(events: Events): MessageStream;
+  ended: Promise<string>;
+  kill(): void;
 }
 
 const RETIRED = 'the harness was retired';
@@ -29,80 +39,99 @@ export function signedOut(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === SIGNED_OUT;
 }
 
+function childProcess({ command, args, cwd, env }: HeldCommand): HarnessProcess {
+  const child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString('utf8')).slice(-4000);
+  });
+  const ended = new Promise<string>((resolve) => {
+    child.on('error', (error) => resolve(`the harness did not start: ${error.message}`));
+    child.on('exit', (code, signal) => {
+      const last = stderr.trim().split('\n').at(-1);
+      resolve(`the harness exited with ${code ?? signal}${last ? `: ${last}` : ''}`);
+    });
+  });
+  const stream = (events: Events): MessageStream => {
+    const own = ndJsonStream(
+      Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+    );
+    return {
+      writable: own.writable,
+      readable: own.readable.pipeThrough(
+        new TransformStream({
+          transform(message, controller) {
+            const pass = () => {
+              if (connectionTakes(message as Message)) controller.enqueue(message);
+            };
+            const held = events(message as Message);
+            if (held === null) return pass();
+            return held.then(pass);
+          },
+        }),
+      ),
+    };
+  };
+  const kill = () => {
+    if (child.pid !== undefined) killTree(child);
+  };
+  return { stream, ended, kill };
+}
+
+export function heldProcess(held: HeldProcess): HarnessProcess {
+  return { stream: (events) => heldStream(held, events), ended: held.ended, kill: () => held.kill() };
+}
+
+export type Connected = Omit<Adapter, 'initialized' | 'held'>;
+
+export function connected(process: HarnessProcess, app: ClientApp, events: Events): Connected {
+  let owned = true;
+  let retired = false;
+  const connection = app.connect(process.stream((message) => (owned ? events(message) : null)));
+  const { promise: lost, resolve: lose } = Promise.withResolvers<string>();
+  const exited = process.ended.then((cause) => {
+    if (owned) lose(cause);
+    owned = false;
+    connection.close(new Error(cause));
+    return cause;
+  });
+  const retire = () => {
+    owned = false;
+    if (retired) return;
+    retired = true;
+    process.kill();
+    connection.close(new Error(RETIRED));
+  };
+  return { connection, exited, lost, kill: () => process.kill(), retire };
+}
+
 export async function startAdapter(
   kind: string,
   harness: string,
   cwd: string,
   app: ClientApp,
-  events: (message: Message) => Promise<void> | null = () => null,
+  events: Events = () => null,
   added: Record<string, string> = {},
   signal?: AbortSignal,
   fullAccess = false,
   launch: Launch = PLAIN_LAUNCH,
+  outlivesRestart = false,
 ): Promise<Adapter> {
   const adapter = HARNESSES[kind]!.adapter;
-  const child = spawn(adapter === null ? harness : adapterCommand(kind), HARNESSES[kind]!.args(fullAccess), {
+  const command: HeldCommand = {
+    command: adapter === null ? harness : adapterCommand(kind),
+    args: HARNESSES[kind]!.args(fullAccess),
     cwd,
     env: { ...(await harnessEnvironment(kind)), ...(adapter === null ? {} : { ...adapter.env(launch), [adapter.executable]: harness }), ...added },
-    stdio: ['pipe', 'pipe', 'pipe'],
-    detached: true,
-  });
-  let owned = true;
-  let retired = false;
-  let stderr = '';
-  child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-4000);
-  });
-  const stream = ndJsonStream(
-    Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-  );
-  const connection = app.connect({
-    writable: stream.writable,
-    readable: stream.readable.pipeThrough(
-      new TransformStream({
-        transform(message, controller) {
-          const read = message as Message;
-          const held = owned ? events(read) : null;
-          const pass = () => {
-            if (read.id !== undefined || (read.method !== 'session/update' && !read.method!.startsWith('_'))) {
-              controller.enqueue(message);
-            }
-          };
-          if (held === null) return pass();
-          return held.then(pass);
-        },
-      }),
-    ),
-  });
-  const { promise: lost, resolve: lose } = Promise.withResolvers<string>();
-  const exited = new Promise<string>((resolve) => {
-    const end = (cause: string) => {
-      if (owned) lose(cause);
-      owned = false;
-      connection.close(new Error(cause));
-      resolve(cause);
-    };
-    child.on('error', (error) => end(`the harness did not start: ${error.message}`));
-    child.on('exit', (code, signal) => {
-      const last = stderr.trim().split('\n').at(-1);
-      end(`the harness exited with ${code ?? signal}${last ? `: ${last}` : ''}`);
-    });
-  });
-  const kill = () => {
-    if (child.pid !== undefined) killTree(child);
   };
-  const retire = () => {
-    owned = false;
-    if (retired) return;
-    retired = true;
-    kill();
-    connection.close(new Error(RETIRED));
-  };
-  signal?.addEventListener('abort', retire, { once: true });
-  child.on('exit', () => signal?.removeEventListener('abort', retire));
+  const held = outlivesRestart ? await HeldProcess.start(command) : null;
+  const running = connected(held === null ? childProcess(command) : heldProcess(held), app, events);
+  if (signal?.aborted === true) running.retire();
+  else signal?.addEventListener('abort', running.retire, { once: true });
+  void running.exited.then(() => signal?.removeEventListener('abort', running.retire));
   try {
-    const initialized = await connection.agent.request('initialize', {
+    const initialized = await running.connection.agent.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
@@ -113,9 +142,9 @@ export async function startAdapter(
       },
       clientInfo: { name: '@agentshouse/kit', version: KIT_RELEASE },
     });
-    return { connection, initialized, exited, lost, kill, retire };
+    return { ...running, held, initialized };
   } catch (error) {
-    retire();
+    running.retire();
     throw error;
   }
 }
