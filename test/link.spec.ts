@@ -8,10 +8,9 @@ import { KIT_RELEASE } from '../src/harnesses.ts';
 import { until } from './double.ts';
 import { bridgeOf, hostKit, opened, releasePrefix } from './environment.ts';
 import { stop } from './kit.ts';
-import { placing, runnable, serveRelease } from './release.ts';
+import { PLACED, placing, runnable, serveRelease } from './release.ts';
 import { ROOTED, supervision } from './supervision.ts';
 
-const PLACED = '0.2.1-c000000000002';
 const TURNED_LINK = fileURLToPath(new URL('./turned-link.ts', import.meta.url));
 
 const SERVICE = `#!/bin/sh

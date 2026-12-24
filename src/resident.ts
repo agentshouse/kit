@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Agents } from './agents.ts';
 import { house } from './api.ts';
-import { environmentWrite, received } from './bridge.ts';
+import { closeBridges, environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
@@ -158,7 +158,7 @@ export async function resident(): Promise<void> {
   const settle = (change: SettingsChange): Promise<Applied> => {
     const applied = settings.then(() =>
       applySettings(change, {
-        working: () => running !== null && (running.agentSessions.turnRuns() || running.calls.busy()),
+        working: () => running !== null && (running.agentSessions.turnMayRun() || running.calls.busy()),
         end: () => {
           running?.agentSessions.stopped();
           killDescendants();
@@ -207,9 +207,8 @@ export async function resident(): Promise<void> {
   let reported = false;
   let stopping = false;
   let takingOver: Promise<string[]> = Promise.resolve([]);
-  const stop = async (then: () => void, handsOver = true): Promise<void> => {
-    if (stopping) return;
-    stopping = true;
+  let letGo: Promise<void> | null = null;
+  const leave = async (handsOver: boolean, close: () => void): Promise<void> => {
     waits.freeze();
     agentSessions.leaves();
     recordPlannedRestart();
@@ -221,9 +220,22 @@ export async function resident(): Promise<void> {
     await Promise.race([waits.leaveAll(agentSessions.runningOn()).catch(report), delay(LEAVING_MS, undefined, { ref: false })]);
     waits.stop();
     agentSessions.stopped();
-    handOver();
+    close();
     await connection?.close();
     if (handsOver) recordPlannedRestart(agentSessions.handedOver());
+  };
+  const stop = async (then: () => void, handsOver = true): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
+    if (letGo === null) await leave(handsOver, handOver);
+    else {
+      await letGo;
+      if (!handsOver) {
+        await endHolders([]);
+        recordPlannedRestart([]);
+      }
+      handOver();
+    }
     then();
   };
   const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
@@ -251,7 +263,11 @@ export async function resident(): Promise<void> {
   });
   const signIns = new SignIns(house, agents, calls);
   const update = new KitUpdate(calls);
-  takeUnservedRelease((release) => logged(update.takeRefused(release, (placed) => void stop(() => restartPlaced(placed)))));
+  takeUnservedRelease((release) => {
+    if (stopping) return;
+    letGo = leave(true, closeBridges);
+    void letGo.then(() => update.takeRefused(release, (placed) => void stop(() => restartPlaced(placed))));
+  });
   removeInputs();
   const scripts = new Scripts(calls, (oneWayCall) => connection?.send(oneWayCall) ?? false, copies, waits);
   running = { agentSessions, agents, calls, stop: (then) => stop(then, false) };

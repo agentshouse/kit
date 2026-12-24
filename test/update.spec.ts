@@ -7,9 +7,8 @@ import { HARNESSES, KIT_RELEASE, adapterArchive } from '../src/harnesses.ts';
 import { settle, until } from './double.ts';
 import { bridgeOf, hostKit, lastCall, releasePrefix, type Hosted } from './environment.ts';
 import { alive, entriesUnder, runKit, stop } from './kit.ts';
-import { ADAPTED, callUpdate, placing, released, serveRelease, sha256 } from './release.ts';
+import { ADAPTED, callUpdate, PLACED, placing, released, serveRelease, sha256 } from './release.ts';
 
-const PLACED = '0.2.1-c000000000002';
 const LATER = '0.2.1-c000000000003';
 const OLDER = '0.2.0-c000000000001';
 

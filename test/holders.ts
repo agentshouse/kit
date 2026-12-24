@@ -77,7 +77,8 @@ export async function held(hosted: Hosted): Promise<Named & { entries: string[] 
 }
 
 export function record(home: string): HandedOver[] {
-  return JSON.parse(readFileSync(join(home, 'planned-restart'), 'utf8')) as HandedOver[];
+  const text = readFileSync(join(home, 'planned-restart'), 'utf8');
+  return text === '' ? [] : (JSON.parse(text) as HandedOver[]);
 }
 
 export async function stopped(hosted: Hosted): Promise<void> {

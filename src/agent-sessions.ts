@@ -544,8 +544,8 @@ export class AgentSessions {
     return this.stoppable() && [...this.agentSessions.values()].every(({ activity }) => idle(activity));
   }
 
-  turnRuns(): boolean {
-    return [...this.agentSessions.values()].some(({ activity }) => activity.turn !== 'ended');
+  turnMayRun(): boolean {
+    return [...this.agentSessions.values()].some(({ activity, released }) => released.signal.aborted || (!this.stopping && activity.turn !== 'ended'));
   }
 
   runsWaits(id: string): number {
@@ -1710,6 +1710,7 @@ export class AgentSessions {
     turn.asking = true;
     const restarted = retired === null || (await this.launch(agentSession, Promise.resolve(ranWith(retired, agentSession.state)), retired.sessionId, false, null).session.then(() => true, () => false));
     turn.asking = false;
+    if (this.leaving) return;
     if (!restarted) this.process(agentSession, false);
     if (agentSession.kills > 0) return this.cut(agentSession, turn);
     if (agentSession.running === null) return this.end(agentSession, turn, errored, errored.notice);
