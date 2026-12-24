@@ -1,13 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { readFileSync, watch, type FSWatcher } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { now } from './clock.ts';
 import { RUNNING_JOB, type Message } from './events.ts';
-import { kitHome, socketDirectory } from './home.ts';
-import { lines } from './lines.ts';
+import { kitHome } from './home.ts';
+import type { HarnessStream } from './messages.ts';
 
 type Fields = Record<string, any>;
 
@@ -44,7 +40,7 @@ function joined(first: Shown, second: Shown): Shown {
   return first === 'work' || second === 'work' ? 'work' : first === 'runs' || second === 'runs' ? 'runs' : 'none';
 }
 
-export class Work {
+export class Work implements HarnessStream {
   protected readonly changed: () => void;
   private readonly commands = new Map<string, string>();
   private readonly jobs = new Map<string, boolean>();
@@ -53,9 +49,17 @@ export class Work {
     this.changed = changed;
   }
 
-  async open(_harness: string): Promise<Record<string, string>> {
+  environment(_harness: string): Record<string, string> {
     return {};
   }
+
+  streamOpened(): void {}
+
+  streamed(_line: string): void {}
+
+  streamLost(): void {}
+
+  asks(_write: (message: object) => void): void {}
 
   caughtUp(): Promise<void> | null {
     return null;
@@ -274,10 +278,9 @@ class CodexWork extends Work {
   private readonly items = new Map<string, { type: unknown; id: string }>();
   private readonly hooks = new Set<string>();
   private readonly waiting: { heard: number; resolve: () => void }[] = [];
+  private open = false;
   private lost = false;
-  private server: Server | null = null;
-  private path: string | null = null;
-  private socket: Socket | null = null;
+  private write: ((message: object) => void) | null = null;
   private asked = 0;
   private heard = 0;
   private proving = -1;
@@ -288,12 +291,34 @@ class CodexWork extends Work {
     this.tapped = tapped;
   }
 
-  override async open(harness: string): Promise<Record<string, string>> {
-    this.path = join(socketDirectory(), `${randomUUID()}.sock`);
-    this.server = createServer((socket) => this.connected(socket));
-    this.server.listen(this.path);
-    await once(this.server, 'listening');
-    return { CODEX_PATH: codexLauncher(), HOUSE_KIT_CODEX: harness, HOUSE_KIT_CODEX_STREAM: this.path };
+  override environment(harness: string): Record<string, string> {
+    return { CODEX_PATH: codexLauncher(), HOUSE_KIT_CODEX: harness };
+  }
+
+  override streamOpened(): void {
+    this.open = true;
+  }
+
+  override streamed(line: string): void {
+    let message: Message;
+    try {
+      message = JSON.parse(line) as Message;
+    } catch {
+      return this.streamLost();
+    }
+    this.stream(message);
+    this.changed();
+  }
+
+  override streamLost(): void {
+    this.lost = true;
+    this.release();
+    this.changed();
+  }
+
+  override asks(write: (message: object) => void): void {
+    this.write = write;
+    if (this.waiting.length > 0) this.prove();
   }
 
   protected override take(message: Message): void {
@@ -302,7 +327,7 @@ class CodexWork extends Work {
   }
 
   override caughtUp(): Promise<void> | null {
-    if (this.lost || this.socket === null) return null;
+    if (this.lost || !this.open) return null;
     const { promise, resolve } = Promise.withResolvers<void>();
     this.waiting.push({ heard: this.heard, resolve });
     this.prove();
@@ -330,51 +355,17 @@ class CodexWork extends Work {
     return joined(jobs, items);
   }
 
-  override close(): void {
-    this.server?.close();
-    if (this.path !== null) void rm(this.path, { force: true });
-  }
-
-  private connected(socket: Socket): void {
-    this.socket = socket;
-    const split = lines((line) => {
-      const message = this.parsed(line);
-      if (message !== null) this.stream(message, socket);
-    });
-    socket.on('error', () => this.lose());
-    socket.on('close', () => this.lose());
-    socket.setEncoding('utf8').on('data', (chunk: string) => {
-      split(chunk);
-      this.changed();
-    });
-  }
-
-  private parsed(line: string): Message | null {
-    try {
-      return JSON.parse(line) as Message;
-    } catch {
-      this.lost = true;
-      return null;
-    }
-  }
-
-  private lose(): void {
-    this.lost = true;
-    this.release();
-    this.changed();
-  }
-
   private prove(): void {
-    if (this.proving === this.heard) return;
+    if (this.write === null || this.proving === this.heard) return;
     this.proving = this.heard;
-    this.socket!.write(`${JSON.stringify({ jsonrpc: '2.0', id: `${SYNC}${this.heard}`, method: 'house-kit/sync' })}\n`);
+    this.write({ jsonrpc: '2.0', id: `${SYNC}${this.heard}`, method: 'house-kit/sync' });
   }
 
   private release(): void {
     while (this.waiting[0] !== undefined && (this.lost || this.waiting[0].heard <= this.proven)) this.waiting.shift()!.resolve();
   }
 
-  private stream(message: Message, socket: Socket): void {
+  private stream(message: Message): void {
     const params = message.params as Fields;
     if (message.method !== undefined) this.tapped(message);
     switch (message.method) {
@@ -386,9 +377,7 @@ class CodexWork extends Work {
         break;
       case 'thread/queue/changed':
         this.queues.set(params.threadId, ++this.asked);
-        socket.write(
-          `${JSON.stringify({ jsonrpc: '2.0', id: `${QUEUE_LIST}${this.asked}`, method: 'thread/queue/list', params: { threadId: params.threadId } })}\n`,
-        );
+        this.write?.({ jsonrpc: '2.0', id: `${QUEUE_LIST}${this.asked}`, method: 'thread/queue/list', params: { threadId: params.threadId } });
         break;
       case 'thread/goal/updated':
         if (params.goal.status === 'active') this.goals.add(params.threadId);
@@ -416,7 +405,7 @@ class CodexWork extends Work {
 
   private answered(message: Message): void {
     if (typeof message.id === 'string' && message.id.startsWith(SYNC)) {
-      this.proven = Number(message.id.slice(SYNC.length));
+      this.proven = Math.max(this.proven, Number(message.id.slice(SYNC.length)));
       this.release();
     } else if (typeof message.id === 'string' && message.id.startsWith(QUEUE_LIST)) {
       const asked = Number(message.id.slice(QUEUE_LIST.length));

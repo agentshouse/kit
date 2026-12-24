@@ -503,11 +503,8 @@ it("in the background of a Session waits on a held Run and a Run another Session
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
 });
 
-it.each([
-  ['the stopping Kit ends', 'codex-acp', {}],
-  ["its Sandbox's stop ends, whose Kit hands it to no next one", 'claude-agent-acp', { HOUSE_KIT_SANDBOX: '1' }],
-])('leaves with House the no-work waits of a Session process %s, and reports none of them at its next start', async (_ends, harness, environment) => {
-  const hosted = await hostKit([{ harness }], { environment });
+it("leaves with House the no-work waits of a Session process its Sandbox's stop ends, whose Kit hands it to no next one, and reports none of them at its next start", async () => {
+  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
   told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
@@ -552,7 +549,7 @@ function processesOf(account: string): number[] {
 it.each([
   ['no work', false],
   ['work', true],
-])('loses no wait that counts as %s of a Claude Code Session whose processes the supervisor ends with the Kit, and tells House of no turn that they failed, while the stopping Kit still leaves another Session\'s wait with House', async (_counts, work) => {
+])("loses no wait that counts as %s of a Claude Code Session whose processes the supervisor ends with the Kit, beside a Codex Session's wait, and tells House of no turn that they failed", async (_counts, work) => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }, { harness: 'codex-acp' }, { harness: 'claude-agent-acp' }]);
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
@@ -564,10 +561,8 @@ it.each([
   for (const [session, wait] of waits()) connection.send({ type: 'run', run: run(9), wait, state: 'working', work: session === 'agent-session-1' && work, name: 'rev-9' });
   await settle();
   const keeps: unknown[] = [];
-  hosted.house.route('POST', '/kit/waits/keep', async ({ body }) => {
+  hosted.house.route('POST', '/kit/waits/keep', ({ body }) => {
     keeps.push(body);
-    // Half a second lets the ended commands close their waits while the Kit still waits for this answer.
-    await new Promise((resolve) => setTimeout(resolve, 500));
     return { body: {} };
   });
   const kept = { session: 'agent-session-1', runs: [run(9)] };
@@ -577,7 +572,11 @@ it.each([
   }
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 4);
 
+  connection.transport.pause();
   for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  await until(() => processesOf(accountOf(hosted.home)).every((pid) => pid === hosted.kit.pid));
+  await settle();
+  connection.transport.resume();
   await hosted.kit.exited;
   await started(hosted);
 
@@ -590,8 +589,8 @@ it.each([
   await noneHeld(hosted.home);
 });
 
-it('takes no call for a Session whose process the supervisor ended with the Kit while the stopping Kit still leaves another its waits, a message and an answer among them', async () => {
-  const hosted = await hostKit([{ harness: 'codex-acp' }, { harness: 'codex-acp' }, { harness: 'codex-acp' }]);
+it("takes no call for a Session whose process its Sandbox's stop ended with the Kit while the stopping Kit still leaves another its waits, a message and an answer among them", async () => {
+  const hosted = await hostKit([{}, {}, {}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
   told(hosted, run(9), 'working', { name: 'rev-9', work: false });
@@ -783,10 +782,11 @@ it("is refused by the House double in the earlier wire's shape, a run call namin
   expect(hosted.house.refused.splice(0)).toEqual(['the waiting call needs session']);
 });
 
-async function restarted(hosted: Hosted, signal: NodeJS.Signals): Promise<void> {
+async function restarted(hosted: Hosted, signal: NodeJS.Signals, meanwhile: () => void = () => undefined): Promise<void> {
   const [connections, idles] = [hosted.house.connections.length, hosted.idles.length];
   process.kill(hosted.kit.pid, signal);
   await hosted.kit.exited;
+  meanwhile();
   hosted.kit = runKit(['resident'], hosted.environment);
   await until(() => hosted.house.connections.length > connections);
   await until(() => hosted.idles.length > idles);
@@ -794,7 +794,7 @@ async function restarted(hosted: Hosted, signal: NodeJS.Signals): Promise<void> 
 
 it.each([
   ['a crash', 'SIGKILL' as const, {}],
-  ['a planned restart', 'SIGTERM' as const, { planned: true }],
+  ['a planned restart that ended the process', 'SIGTERM' as const, { planned: true }],
 ])("records a Session's waiting Runs in Kit home by their documents, removes the record when the command ends, and reports a record %s left at the next start by its Runs' documents", async (_case, signal, planned) => {
   const hosted = await hostKit();
   const held = holding(hosted, { [WAITED_RUN]: run(9) });
@@ -817,7 +817,7 @@ it.each([
   await until(async () => (await records(hosted)).length === 2);
   const reports = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').length;
   hosted.house.connections.at(-1)!.transport.pause();
-  await restarted(hosted, signal);
+  await restarted(hosted, signal, () => stop(holdersOf(hosted.home)[0]!.pid));
 
   const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(reports);
   const { waits, ...rest } = report!.body as { waits: { session_id: string; runs: string[] }[] };
@@ -831,8 +831,8 @@ it.each([
   expect(cut.stdout()).toBe(`${second}\n`);
 });
 
-it("waits on in a Claude Code Session through a planned restart, printing nothing of it, and reports its Run once it is idle, House told of no ended wait and the Session's process kept from its idle end meanwhile", async () => {
-  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+it.each(['claude-agent-acp', 'codex-acp'])("waits on in a %s Session through a planned restart, printing nothing of it, and reports its Run once it is idle, House told of no ended wait and the Session's process kept from its idle end meanwhile", async (harness) => {
+  const hosted = await hostKit([{ harness }]);
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted, 'runs.out');
   told(hosted, run(9), 'working', { name: 'rev-9' });

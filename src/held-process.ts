@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readdir, rm, rmdir } from 'node:fs/promises';
 import type { Socket } from 'node:net';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connected } from './bridge-wait.ts';
 import type { Message } from './events.ts';
@@ -26,6 +26,7 @@ export interface HeldCommand {
   args: string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
+  stream: string | null;
 }
 
 function idOf(holder: Holder): string {
@@ -36,13 +37,20 @@ function logOf(holder: Holder): string {
   return join(kitHome(), HOLDERS, holder.release, `${idOf(holder)}.log`);
 }
 
+function streamOf(holder: Holder): string {
+  return join(dirname(holder.socket), `${idOf(holder)}.stream`);
+}
+
+function filesOf(holder: Holder): string[] {
+  return [streamOf(holder), holder.socket, logOf(holder)];
+}
+
 function endedWith(how: HarnessEnd, said: string): string {
   return 'unstarted' in how ? `the harness did not start: ${how.unstarted}` : `the harness exited with ${how.exited}${said === '' ? '' : `: ${said}`}`;
 }
 
 async function forget(holder: Holder): Promise<void> {
-  await rm(logOf(holder), { force: true });
-  await rm(holder.socket, { force: true });
+  for (const file of filesOf(holder)) await rm(file, { force: true });
 }
 
 export async function endHolder(holder: Holder): Promise<void> {
@@ -88,6 +96,7 @@ export class HeldProcess {
   private runsOn = false;
   private ending = false;
   private said = '';
+  private gone: () => Promise<void> = async () => undefined;
 
   private constructor(holder: Holder, pid: number, socket: Socket) {
     this.holder = holder;
@@ -96,21 +105,26 @@ export class HeldProcess {
     const { promise, resolve } = Promise.withResolvers<string>();
     this.ended = promise;
     this.end = resolve;
-    holds(pid, [logOf(holder), holder.socket]);
+    holds(pid, filesOf(holder));
     socket.on('error', () => undefined);
     socket.on('close', () => {
       if (this.runsOn) return;
-      holdsNoMore(pid, false);
-      resolve('the process that held the harness ended');
-      void (this.ending ? forget(holder) : endHolder(holder));
+      const died = holdsNoMore(pid, false) && !this.ending;
+      void this.gone().then(() => resolve('the process that held the harness ended'));
+      void (died ? endHolder(holder) : forget(holder));
     });
   }
 
-  static async start({ command, args, cwd, env }: HeldCommand): Promise<HeldProcess> {
+  static async start({ command, args, cwd, env, stream }: HeldCommand): Promise<HeldProcess> {
     const holder = { socket: join(socketDirectory(), `${randomUUID()}.sock`), release: KIT_RELEASE };
     await mkdir(join(kitHome(), HOLDERS, holder.release), { recursive: true, mode: 0o700 });
     const main = fileURLToPath(new URL(`./process-holder${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
-    const child = spawn(process.execPath, [main, holder.socket, logOf(holder), command, ...args], { cwd, env: { ...env, [HOLDER]: holder.socket }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: true });
+    const child = spawn(process.execPath, [main, stream === null ? '' : streamOf(holder), holder.socket, logOf(holder), command, ...args], {
+      cwd,
+      env: { ...env, [HOLDER]: holder.socket, ...(stream === null ? {} : { [stream]: streamOf(holder) }) },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      detached: true,
+    });
     const early = await new Promise<string | null>((resolve) => {
       child.once('message', () => resolve(null));
       child.once('exit', (code, signal) => resolve(`its process holder ended with ${code ?? signal}`));
@@ -136,7 +150,8 @@ export class HeldProcess {
     throw new Error('its process holder is gone');
   }
 
-  read(act: (entry: Entry, at: number) => void | Promise<void>, failed: (error: Error) => void): void {
+  read(act: (entry: Entry, at: number) => void | Promise<void>, failed: (error: Error) => void, gone: () => Promise<void>): void {
+    this.gone = () => gone().catch(failed);
     const pending: string[] = [];
     const split = lines((line) => pending.push(line.slice(0, -1)));
     const take = async () => {
@@ -159,6 +174,10 @@ export class HeldProcess {
 
   write(message: object, secret = false): void {
     this.send(`${secret ? '*' : '>'}${this.acted} ${JSON.stringify(message)}`);
+  }
+
+  ask(message: object): void {
+    this.send(`)${this.acted} ${JSON.stringify(message)}`);
   }
 
   note(note: object): void {

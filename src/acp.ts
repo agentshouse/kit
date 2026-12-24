@@ -13,7 +13,7 @@ import { heldStream } from './held-stream.ts';
 import { HARNESSES, KIT_RELEASE, PLAIN_LAUNCH, adapterCommand, harnessEnvironment, type Launch } from './harnesses.ts';
 import type { Message } from './events.ts';
 import { killTree } from './kill.ts';
-import { connectionTakes, type Events, type MessageStream } from './messages.ts';
+import { connectionTakes, type Events, type HarnessStream, type MessageStream } from './messages.ts';
 
 export interface Adapter {
   connection: ClientConnection;
@@ -52,7 +52,7 @@ function childProcess({ command, args, cwd, env }: HeldCommand): HarnessProcess 
       resolve(`the harness exited with ${code ?? signal}${last ? `: ${last}` : ''}`);
     });
   });
-  const stream = (events: Events): MessageStream => {
+  const stream = (): MessageStream => {
     const own = ndJsonStream(
       Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
       Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
@@ -62,12 +62,7 @@ function childProcess({ command, args, cwd, env }: HeldCommand): HarnessProcess 
       readable: own.readable.pipeThrough(
         new TransformStream({
           transform(message, controller) {
-            const pass = () => {
-              if (connectionTakes(message as Message)) controller.enqueue(message);
-            };
-            const held = events(message as Message);
-            if (held === null) return pass();
-            return held.then(pass);
+            if (connectionTakes(message as Message)) controller.enqueue(message);
           },
         }),
       ),
@@ -79,8 +74,8 @@ function childProcess({ command, args, cwd, env }: HeldCommand): HarnessProcess 
   return { stream, ended, kill };
 }
 
-export function heldProcess(held: HeldProcess): HarnessProcess {
-  return { stream: (events) => heldStream(held, events), ended: held.ended, kill: () => held.kill() };
+export function heldProcess(held: HeldProcess, harness: HarnessStream): HarnessProcess {
+  return { stream: (events) => heldStream(held, events, harness), ended: held.ended, kill: () => held.kill() };
 }
 
 export type Connected = Omit<Adapter, 'initialized' | 'held'>;
@@ -116,7 +111,7 @@ export async function startAdapter(
   signal?: AbortSignal,
   fullAccess = false,
   launch: Launch = PLAIN_LAUNCH,
-  outlivesRestart = false,
+  work: HarnessStream | null = null,
 ): Promise<Adapter> {
   const adapter = HARNESSES[kind]!.adapter;
   const command: HeldCommand = {
@@ -124,9 +119,10 @@ export async function startAdapter(
     args: HARNESSES[kind]!.args(fullAccess),
     cwd,
     env: { ...(await harnessEnvironment(kind)), ...(adapter === null ? {} : { ...adapter.env(launch), [adapter.executable]: harness }), ...added },
+    stream: HARNESSES[kind]!.stream,
   };
-  const held = outlivesRestart ? await HeldProcess.start(command) : null;
-  const running = connected(held === null ? childProcess(command) : heldProcess(held), app, events);
+  const held = work === null ? null : await HeldProcess.start(command);
+  const running = connected(held === null ? childProcess(command) : heldProcess(held, work!), app, events);
   if (signal?.aborted === true) running.retire();
   else signal?.addEventListener('abort', running.retire, { once: true });
   void running.exited.then(() => signal?.removeEventListener('abort', running.retire));

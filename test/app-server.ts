@@ -19,15 +19,19 @@ function write(message: unknown): void {
   if (!hung) process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
+async function queued(id: unknown, threadId: string): Promise<void> {
+  // Twenty milliseconds answers the queue's request as soon as the spec removes its file.
+  while (existsSync(join(home, 'hold-queue'))) await new Promise((resolve) => setTimeout(resolve, 20));
+  const data = Array.from({ length: queues.get(threadId) ?? 0 }, (_, index) => ({ id: `queued-${index}` }));
+  write({ jsonrpc: '2.0', id, result: { data, nextCursor: null } });
+}
+
 createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line) as { id?: unknown; method: string; params: Record<string, any> };
   if (message.method === 'config/read') {
     write({ jsonrpc: '2.0', id: message.id, result: { config: { features: { memories } }, origins: {}, layers: null } });
   }
-  if (message.method === 'thread/queue/list') {
-    const queued = Array.from({ length: queues.get(message.params.threadId) ?? 0 }, (_, index) => ({ id: `queued-${index}` }));
-    write({ jsonrpc: '2.0', id: message.id, result: { data: queued, nextCursor: null } });
-  }
+  if (message.method === 'thread/queue/list') void queued(message.id, message.params.threadId);
   if (THREAD_OPENS.has(message.method)) {
     const { threadId = `thread-${message.id}`, approvalPolicy = 'on-request' } = message.params;
     write({ jsonrpc: '2.0', id: message.id, result: { thread: { id: threadId }, approvalPolicy } });

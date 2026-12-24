@@ -79,7 +79,7 @@ it('places the release House names with its adapters beside the one it runs, wri
   expect(await entriesUnder(join(prefix(hosted), 'releases', KIT_RELEASE))).toEqual(running);
 });
 
-it('tells House that the process of the Session it runs is not running when it ends for the release it placed', async () => {
+it('tells House of no end of the process it hands to the next Kit when it ends for the release it placed', async () => {
   const hosted = await hostKit();
   await serveRelease(hosted, await released(PLACED));
   await opened(hosted);
@@ -89,7 +89,6 @@ it('tells House that the process of the Session it runs is not running when it e
   expect(await hosted.kit.exited).toBe(1);
   expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'process')).toEqual([
     { type: 'process', session_id: 'agent-session-1', running: true },
-    { type: 'process', session_id: 'agent-session-1', running: false },
   ]);
 });
 

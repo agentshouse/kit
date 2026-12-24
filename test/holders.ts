@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { HandedOver } from '../src/planned-restart.ts';
@@ -9,11 +10,17 @@ import { runKit, stop } from './kit.ts';
 const HOLDERS = 'process-holders';
 
 export const CLAUDE = 'claude-agent-acp';
+export const CODEX = 'codex-acp';
+export const GROK = 'grok-build';
 
-export async function claude(hosting: Hosting = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ harness: CLAUDE }], hosting);
+export async function hostedOn(harness: string, hosting: Hosting = {}): Promise<Hosted> {
+  const hosted = await hostKit([{ harness }], hosting);
   await opened(hosted);
   return hosted;
+}
+
+export function claude(hosting: Hosting = {}): Promise<Hosted> {
+  return hostedOn(CLAUDE, hosting);
 }
 
 export function ended(hosted: Hosted): Received[] {
@@ -52,6 +59,12 @@ export async function endHolders(home: string): Promise<void> {
 async function logsOf(home: string): Promise<string[]> {
   const entries = await readdir(join(home, HOLDERS), { recursive: true, withFileTypes: true }).catch(() => []);
   return entries.filter((entry) => entry.isFile()).map(({ name }) => name);
+}
+
+export async function streamsOf(home: string): Promise<string[]> {
+  const folder = createHash('sha256').update(realpathSync(home)).digest('hex').slice(0, 12);
+  const sockets = await readdir(join('/tmp', `hk-${process.geteuid!()}`, folder)).catch(() => []);
+  return sockets.filter((name) => name.endsWith('.stream'));
 }
 
 export async function noneHeld(home: string): Promise<void> {

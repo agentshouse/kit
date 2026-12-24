@@ -98,15 +98,16 @@ export function holds(pid: number, files: string[]): void {
   holders.set(pid, files);
 }
 
-export function holdsNoMore(pid: number, runsOn: boolean): void {
-  holders.delete(pid);
+export function holdsNoMore(pid: number, runsOn: boolean): boolean {
   if (runsOn) letGo.add(pid);
+  return holders.delete(pid);
 }
 
 export function killDescendants(): void {
   const held = [...holders.keys()];
   killAll([...held, ...descendants([process.pid, ...held])]);
   for (const file of [...holders.values()].flat()) rmSync(file, { force: true });
+  holders.clear();
 }
 
 export function processNaming(argument: string): number | null {
