@@ -242,6 +242,20 @@ it('asks House a question the harness raised while no Kit was attached, and take
   await killed(hosted);
 });
 
+it('goes on with a turn whose harness stopped waiting on its question while no Kit was attached, the question answered no more', async () => {
+  const hosted = await claude();
+  // The harness stops waiting a second and a half after it asks, once the Kit that heard the question has stopped.
+  await running(hosted, '@abandon 1500\n@say after');
+  await until(() => hosted.interactions[0]);
+
+  await next(hosted, () => until(async () => (await held(hosted)).entries.some((entry) => entry.startsWith('<') && entry.includes('cancel'))));
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  expect((await hosted.adapterLog()).filter((entry) => 'abandoned' in entry)).toMatchObject([{ abandoned: 'cancelled' }]);
+  expect(hosted.interactions).toHaveLength(1);
+  await killed(hosted);
+});
+
 it('steers the message House sends once the next Kit is connected into the turn that ran on', async () => {
   const hosted = await claude();
   await running(hosted, '@gate go\n@say first');
