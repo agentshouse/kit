@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { now } from './clock.ts';
 import { RUNNING_JOB, type Message } from './events.ts';
 import { kitHome, socketDirectory } from './home.ts';
+import { lines } from './lines.ts';
 
 type Fields = Record<string, any>;
 
@@ -336,16 +337,14 @@ class CodexWork extends Work {
 
   private connected(socket: Socket): void {
     this.socket = socket;
-    let buffer = '';
+    const split = lines((line) => {
+      const message = this.parsed(line);
+      if (message !== null) this.stream(message, socket);
+    });
     socket.on('error', () => this.lose());
     socket.on('close', () => this.lose());
     socket.setEncoding('utf8').on('data', (chunk: string) => {
-      buffer += chunk;
-      for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
-        const message = this.parsed(buffer.slice(0, index));
-        buffer = buffer.slice(index + 1);
-        if (message !== null) this.stream(message, socket);
-      }
+      split(chunk);
       this.changed();
     });
   }

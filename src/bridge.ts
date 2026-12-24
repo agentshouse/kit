@@ -23,7 +23,7 @@ import type { RunWaits } from './run-waits.ts';
 import { WAIT_PATH } from './agent-run.ts';
 import { BRIDGE_RETURNS } from './bridge-wait.ts';
 
-export interface BridgePlace {
+interface BridgePlace {
   socket: string;
   port: number;
 }

@@ -127,7 +127,8 @@ export async function startAdapter(
   };
   const held = outlivesRestart ? await HeldProcess.start(command) : null;
   const running = connected(held === null ? childProcess(command) : heldProcess(held), app, events);
-  signal?.addEventListener('abort', running.retire, { once: true });
+  if (signal?.aborted === true) running.retire();
+  else signal?.addEventListener('abort', running.retire, { once: true });
   void running.exited.then(() => signal?.removeEventListener('abort', running.retire));
   try {
     const initialized = await running.connection.agent.request('initialize', {

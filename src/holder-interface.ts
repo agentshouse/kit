@@ -2,7 +2,7 @@ export const HOLDER_INTERFACE = 1;
 
 export type HarnessEnd = { exited: number | string } | { unstarted: string };
 
-export type EntryKind = '<' | '!' | 'x' | '>' | 'n';
+type EntryKind = '<' | '!' | 'x' | '>' | 'n';
 
 export interface Entry {
   kind: EntryKind;

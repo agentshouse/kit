@@ -78,7 +78,7 @@ export interface Repeat {
   asked(): void;
 }
 
-export interface TakenOver {
+interface TakenOver {
   stream(events: Events): MessageStream;
   repeated: Promise<void>;
   goOn(): Promise<void>;

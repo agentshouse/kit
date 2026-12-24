@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { KIT_RELEASE } from '../src/harnesses.ts';
 import { entryOf } from '../src/holder-interface.ts';
 import { settle, until, type Received } from './double.ts';
-import { hostKit, opened, outcome, type Hosted } from './environment.ts';
+import { hostKit, lastCall, opened, outcome, type Hosted } from './environment.ts';
 import { held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
 import { alive, filesUnder } from './kit.ts';
 
@@ -100,6 +100,22 @@ it('answers after the restart a secret question raised before it, its value in n
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'secret matched' });
   expect(hosted.interactions).toHaveLength(1);
   await killed(hosted);
+});
+
+it('leaves none of a Session killed at any moment of its start', async () => {
+  const hosted = await hostKit(CLAUDE);
+  const killed: string[] = [];
+  // Each Session is killed fifteen milliseconds later into its start than the one before it, so the kills land before, during and after its process holder's start.
+  for (let at = 0; at < 12; at++) {
+    hosted.call({ kind: 'open', session_id: `agent-session-${at}` });
+    await new Promise((resolve) => setTimeout(resolve, at * 15));
+    hosted.call({ kind: 'kill', session_id: `agent-session-${at}` });
+    killed.push(lastCall());
+  }
+
+  for (const kill of killed) await hosted.result(kill);
+  await settle();
+  await noneHeld(hosted.home);
 });
 
 it.each([

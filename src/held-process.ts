@@ -116,7 +116,11 @@ export class HeldProcess {
       throw new Error(`the harness did not start: ${early}`);
     }
     child.unref();
-    return new HeldProcess(holder, child.pid!, await connected(holder.socket));
+    const socket = await connected(holder.socket).catch(async (error: Error) => {
+      await endHolder(holder);
+      throw new Error(`the harness did not start: ${error.message}`);
+    });
+    return new HeldProcess(holder, child.pid!, socket);
   }
 
   static async attach(holder: Holder): Promise<HeldProcess> {
