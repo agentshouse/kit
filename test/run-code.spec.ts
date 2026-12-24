@@ -369,6 +369,44 @@ it("starts each harness in the Room's folder, told the code folder only as a pat
   expect(await codeOf(hosted, 'session/new', 3)).toBeUndefined();
 });
 
+it.each([
+  ['codex-acp', 'claude-agent-acp', 'at once', false],
+  ['grok-build', 'claude-agent-acp', 'after a Kit restart', true],
+  ['claude-agent-acp', 'grok-build', 'at once', false],
+])("opens the next harness of a Run's Session after a change of its Engine, from %s to %s %s, in the worktree the first had and under the Run's name, with no second worktree and no second branch", async (from, to, _when, restarts) => {
+  const { hosted, notes } = await staged([{ harness: from }]);
+  const app = await origin();
+  const clone = cloned(hosted, app.url);
+  listed(hosted, listing([{ url: app.url }]));
+  const code: Code = { kind: 'new_worktree', branch: 'fix-1' };
+  await session(hosted, 1, notes, 'imp-1', app.url, code);
+  const worktree = join(`${clone}.worktrees`, 'fix-1');
+  await turn(hosted, 1, `@sh echo started > ${worktree}/app.txt`);
+  const branches = git(clone, 'branch', '--list');
+  const reads = listReads(hosted);
+
+  hosted.call({ kind: 'change_engine', session_id: 'agent-session-1', agent_id: 'agent-1' });
+  expect(await hosted.result(lastCall())).toEqual({});
+  if (restarts) await hosted.restart();
+  hosted.engines.set('agent-1', { harness: to, model: 'session-model' });
+  await session(hosted, 1, notes, 'imp-1', app.url, code);
+  await turn(hosted, 1, '@say on', { first: true });
+
+  const sessions = (await logged(hosted, 'session/new')).filter(({ params }) => (params as { cwd: string }).cwd !== hosted.home);
+  expect(sessions.map(({ kind, params }) => [kind, (params as { cwd: string }).cwd])).toEqual([
+    [from, notes.repository],
+    [to, notes.repository],
+  ]);
+  if (to === 'claude-agent-acp') {
+    expect(claudeSettings(sessions[1]!.params as Record<string, unknown>)).toMatchObject({ permissions: { additionalDirectories: [worktree] } });
+    expect(sessions[1]!.params).toMatchObject({ _meta: { claudeCode: { options: { extraArgs: { name: 'imp-1' } } } } });
+  } else expect((await logged(hosted, '_x.ai/session/rename')).map(({ params }) => params)).toEqual([{ sessionId: sessions[1]!.sessionId, title: 'imp-1' }]);
+  expect(worktrees(clone)).toEqual([`worktree ${clone}`, `worktree ${worktree}`]);
+  expect(git(clone, 'branch', '--list')).toBe(branches);
+  expect(git(worktree, 'status', '--porcelain')).toBe('M app.txt');
+  expect(listReads(hosted)).toBe(reads);
+});
+
 it("removes no worktree and no branch where a Run's Session is deleted or its process has ended, and refuses to move the workspace while its repositories folder holds anything", async () => {
   const { hosted, notes } = await staged([{}, {}]);
   const app = await origin();

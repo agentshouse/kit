@@ -847,6 +847,10 @@ class Applying {
   }
 }
 
+function launchDirectory({ session, room }: Placed): string | null {
+  return session === undefined || room !== undefined || within(session, sessionsFolder()) ? null : session;
+}
+
 export class LocalCopies {
   readonly owner: Caller;
   private readonly house: House;
@@ -1454,7 +1458,7 @@ export class LocalCopies {
     }
     const reached = opening.room_ref === null ? null : await this.roomReached(opening.room_ref, opening.run !== undefined);
     if (reached !== null) await this.entered(reached.room_ref).catch(logged);
-    const directory = reached === null ? await this.ownFolder(opening.name) : await this.arrived(reached, killed);
+    const directory = reached === null ? (launchDirectory(held) ?? (await this.ownFolder(opening.name))) : await this.arrived(reached, killed);
     const repository = opening.run?.repository ?? null;
     const code =
       held.run?.code ??
@@ -1474,6 +1478,21 @@ export class LocalCopies {
       }),
     );
     return { directory, name: opening.run?.name ?? opening.name, code: code ?? null };
+  }
+
+  async resumes(agentSession: string, agentId: string): Promise<void> {
+    if (this.placeless(agentSession) && (await exists(agentFolder(agentId)))) await this.worksIn(agentSession, agentFolder(agentId));
+  }
+
+  async worksIn(agentSession: string, directory: string): Promise<void> {
+    await this.exclusive(PLACES, async () => {
+      if (this.placeless(agentSession)) await this.savePlace(agentSession, { ...this.places.get(agentSession), session: directory });
+    });
+  }
+
+  private placeless(agentSession: string): boolean {
+    const held = this.places.get(agentSession);
+    return held?.session === undefined && held?.room === undefined;
   }
 
   private async ownFolder(name: string): Promise<string> {

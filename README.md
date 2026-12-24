@@ -21,7 +21,7 @@ Kit runs each AI through the link your login shell finds and installs a missing 
 installer. When it starts, Kit runs each AI's own update command, such as `claude update`, beside your chats.
 A running chat keeps its version and the next one runs the new release. Kit ends a chat's AI once it
 has been idle, with no turn and no background work, for the time your Building sets after its last turn; the next
-message resumes its session. Whenever an AI changes where your login
+message resumes its session. When you change a chat's Engine in House, Kit ends the chat's AI at once, with its background work, and the next message starts the new Engine's AI in the same folder; the earlier AI's own files stay where it keeps them. Whenever an AI changes where your login
 shell finds it, by that update, its own updater or a reinstall, Kit tells House its new version and models. An AI older
 than the oldest release Kit is built for still runs, though its chats may fail: Kit tells House its version,
 that oldest release and its update command. Kit also gives every Agent on the Environment the skills its `skills` setting

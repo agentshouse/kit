@@ -37,6 +37,11 @@ interface Wait {
   heard(line: string): void;
 }
 
+interface Asking {
+  session: string | null;
+  refs: string[];
+}
+
 interface Closed {
   runs: Record<string, string>;
   at: number;
@@ -118,6 +123,7 @@ export async function endedWaits(): Promise<EndedWaits> {
 
 export class RunWaits {
   private readonly waits = new Map<string, Wait>();
+  private readonly asking = new Set<Asking>();
   private readonly closed = new Map<string, Closed[]>();
   private readonly returning = new Map<string, RecordedWait[]>();
   private frozen = false;
@@ -142,9 +148,12 @@ export class RunWaits {
 
   async serve(agentSession: string | null, request: IncomingMessage, response: ServerResponse): Promise<void> {
     let wait: Wait | null = null;
+    const asking: Asking = { session: agentSession, refs: [] };
+    this.asking.add(asking);
     let gone = false;
     response.on('close', () => {
       gone = true;
+      this.asking.delete(asking);
       if (wait !== null) void this.end(wait);
     });
     let refs: string[];
@@ -154,6 +163,7 @@ export class RunWaits {
       response.writeHead(400).end('house agent run sent no Runs to wait on');
       return;
     }
+    asking.refs = refs;
     const found = await this.held.find(refs, agentSession, () => !gone);
     const documents = new Map(found.filter(isFound).map((one) => [one.run, one.document] as const));
     const answered: Found = {
@@ -192,6 +202,7 @@ export class RunWaits {
       this.unclose(agentSession, documents);
       for (const run of this.returned(agentSession, new Set(documents.values()))) if (documents.has(run)) wait.work.set(run, false);
     }
+    this.asking.delete(asking);
     this.waits.set(id, wait);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });
     response.write(`${JSON.stringify(answered)}\n`);
@@ -236,6 +247,22 @@ export class RunWaits {
     if (this.stopping) return;
     const runs = this.left(agentSession);
     if (handOver && runs.length > 0) await this.held.keep(agentSession, runs);
+  }
+
+  async leaveEvery(agentSession: string): Promise<void> {
+    const waits = [...this.waits.values()].filter((wait) => wait.session === agentSession);
+    const returning = (this.returning.get(agentSession) ?? []).flatMap(({ record }) => worked(record));
+    const refs = new Set([...returning, ...[...this.asking].flatMap((asking) => (asking.session === agentSession ? asking.refs : []))]);
+    const runs = new Set([...waits.flatMap((wait) => [...wait.documents.keys()]), ...this.left(agentSession)]);
+    const keep = async (left: string[]) => {
+      if (left.length > 0) await this.held.keep(agentSession, left);
+    };
+    const found = async () => {
+      if (refs.size > 0) await keep((await this.held.find([...refs], agentSession, () => true)).filter(isFound).map(({ run }) => run));
+    };
+    const kept = Promise.all([keep([...runs]), found()]);
+    for (const wait of waits) wait.records = Promise.allSettled([wait.records, kept]).then(() => undefined);
+    await kept;
   }
 
   async leaveAll(runningOn: ReadonlySet<string>): Promise<void> {

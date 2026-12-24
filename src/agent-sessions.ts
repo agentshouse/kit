@@ -25,7 +25,7 @@ import type {
 } from '@agentshouse/kit-wire';
 import type { Operation, Part, PartOf, SessionState, Subagent, Subagents as SubagentsContent, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
 import { createHash, randomUUID } from 'node:crypto';
-import { setImmediate as settled } from 'node:timers/promises';
+import { setTimeout as delay, setImmediate as settled } from 'node:timers/promises';
 import { unlessAborted } from './abort.ts';
 import { connected, heldProcess, signedOut, startAdapter, type Adapter } from './acp.ts';
 import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
@@ -114,6 +114,8 @@ interface Errored extends Failed {
 
 const KILLED = 'the chat was killed';
 
+const ENGINE_LEFT = 'the chat goes on with another Engine';
+
 const INTERRUPTED = 'the chat was interrupted';
 
 const REFUSED = 'the harness refused the prompt';
@@ -194,6 +196,15 @@ const STARTING_SHOWN_AFTER_MS = 1_000;
 // Ten seconds of reading idle confirm a process idle before its end, since Claude Code lists its last background task ended before it says the turn that answers it runs, and that turn shows far sooner on a loaded computer.
 export const IDLE_SETTLED_MS = 10_000;
 
+// A second lets the Kit read a turn's end its harness had already said when the change of its Engine came, and a harness that hangs keeps its process no longer.
+const HEARD_OUT_MS = 1_000;
+
+async function heardOut({ work }: Running): Promise<void> {
+  await settled();
+  await Promise.race([work.caughtUp(), delay(HEARD_OUT_MS, undefined, { ref: false })]);
+  await settled();
+}
+
 function turnOf(agentSession: AgentSession, turn: Turn): { session: string; turn: string } {
   return { session: agentSession.id, turn: turn.id };
 }
@@ -272,10 +283,6 @@ function failedWith(failure: HarnessFailure): Errored {
   return { failure: failure.limit ? 'limit' : 'error', cause: failure.title, notice: failure.title, again: failure.again };
 }
 
-function exitedWith(running: Running, cause: string): Failed {
-  return running.killed ? { failure: 'killed', cause: KILLED } : { failure: 'exited', cause };
-}
-
 function answerMessage(request: unknown, response: unknown): string {
   return `The User answered a question you asked earlier.\nQuestion: ${JSON.stringify(request)}\nAnswer: ${JSON.stringify(response)}`;
 }
@@ -300,10 +307,16 @@ function faulted(error: Error): Error {
 }
 
 function refusal(agentSession: AgentSession, error: unknown): string {
-  if (agentSession.kills > 0) return KILLED;
+  if (agentSession.kills > 0) return agentSession.engineLeft ? ENGINE_LEFT : KILLED;
   const cause = error instanceof Error && error.cause !== undefined ? `${error.message}: ${causeOf(error.cause)}` : causeOf(error);
   logged(new Error(`Session ${agentSession.id} did not start: ${cause}`));
   return causeOf(error);
+}
+
+function unstarted(agentSession: AgentSession, { message_id }: Pick<Said, 'message_id'>, error: unknown): KitCallResult {
+  if (!agentSession.engineLeft || message_id === null) return { refused: refusal(agentSession, error) };
+  agentSession.untaken.add(message_id);
+  return { untaken: true };
 }
 
 function marker(bridge: Bridge): string {
@@ -427,6 +440,10 @@ class AgentSession {
   prompted: string | null = null;
   kills = 0;
   killed = new AbortController();
+  engineLeft = false;
+  cutByChange = false;
+  readonly untaken = new Set<string>();
+  readonly returning = new Set<Promise<void>>();
   interrupts = 0;
   interrupted = new AbortController();
   readonly turns = new Set<Turn>();
@@ -490,10 +507,9 @@ export class AgentSessions {
     if (this.leaving) return;
     const agentSession = this.agentSession(call.session_id);
     const returned = this.kit.calls.carry(call.input_id, () => {
+      if (call.kind === 'change_engine') return this.leaveEngine(agentSession, [...agentSession.returning]).then(() => ({ result: {} }));
       if (call.kind === 'kill') {
-        agentSession.kills++;
-        agentSession.killed.abort(new Error(KILLED));
-        for (const waiting of agentSession.waiting.splice(0)) waiting.settle({ refused: KILLED });
+        this.cease(agentSession, new Error(KILLED));
         this.halt(agentSession);
       }
       if (call.kind === 'interrupt') {
@@ -509,6 +525,8 @@ export class AgentSessions {
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));
     }, agentSession.adopted);
+    agentSession.returning.add(returned);
+    void returned.finally(() => agentSession.returning.delete(returned));
     if (call.kind !== 'message' || this.returns.has(call.input_id)) return;
     this.returns.set(call.input_id, returned);
     void returned.finally(() => this.returns.delete(call.input_id));
@@ -698,6 +716,7 @@ export class AgentSessions {
     if (turns.join() !== handed.turns.join() || repeating.unconfirmed.length > 0) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
     running.bridge = await openBridgeAgain(this.kit.copies, this.kit.waits, agentSession.id, { socket: handed.bridge, port: handed.git_port, secret: handed.git_secret });
     void adapter.exited.then(() => running.bridge.close());
+    await this.kit.copies.worksIn(agentSession.id, handed.directory);
     agentSession.repeating = null;
     agentSession.adopted = agentSession.reports;
     agentSession.restedAt = agentSession.idleSince = Date.now();
@@ -825,6 +844,7 @@ export class AgentSessions {
   }
 
   private async carry(agentSession: AgentSession, call: AgentSessionCall): Promise<{ result: Promise<KitCallResult> }> {
+    if (call.harness_session_id !== null) await this.kit.copies.resumes(agentSession.id, call.agent_id).catch(logged);
     if (call.kind === 'open') return this.open(agentSession, call);
     if (call.kind === 'message') return this.message(agentSession, call);
     if (call.kind === 'take_out') return { result: Promise.resolve(this.takeOut(agentSession, call.message_id)) };
@@ -855,9 +875,32 @@ export class AgentSessions {
     return { result: Promise.resolve({}) };
   }
 
+  private cease(agentSession: AgentSession, reason: Error): void {
+    agentSession.kills++;
+    agentSession.killed.abort(reason);
+    for (const { call, settle } of agentSession.waiting.splice(0)) settle(unstarted(agentSession, call, reason));
+  }
+
+  private async leaveEngine(agentSession: AgentSession, returning: readonly Promise<void>[]): Promise<void> {
+    agentSession.engineLeft = true;
+    agentSession.cutByChange = agentSession.kills === 0;
+    this.cease(agentSession, new Error(ENGINE_LEFT));
+    if (agentSession.running !== null) await heardOut(agentSession.running);
+    if (this.leaving) return never();
+    const waitsLeft = this.kit.waits.leaveEvery(agentSession.id).catch(logged);
+    this.halt(agentSession);
+    await this.launched(agentSession);
+    await this.kill(agentSession);
+    if (this.leaving) return never();
+    for (const turn of agentSession.turns) this.cut(agentSession, turn);
+    await Promise.all([waitsLeft, ...returning]);
+    for (let reports: unknown = null; reports !== agentSession.reports; ) await (reports = agentSession.reports);
+    this.agentSessions.delete(agentSession.id);
+  }
+
   private takeOut(agentSession: AgentSession, messageId: string): KitCallResult {
     const index = agentSession.waiting.findIndex((waiting) => waiting.call.message_id === messageId);
-    if (index === -1) return { started: true };
+    if (index === -1) return agentSession.untaken.has(messageId) ? {} : { started: true };
     const [waiting] = agentSession.waiting.splice(index, 1);
     waiting!.settle({ refused: TAKEN_OUT });
     return {};
@@ -932,7 +975,7 @@ export class AgentSessions {
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
       this.prepares(agentSession, null);
-      return { result: Promise.resolve({ refused: refusal(agentSession, error) }) };
+      return { result: Promise.resolve(unstarted(agentSession, call, error)) };
     }
     agentSession.preparing = null;
     const { promise, resolve: settle } = Promise.withResolvers<KitCallResult>();
@@ -1009,7 +1052,7 @@ export class AgentSessions {
       void Promise.all(turns.map((turn) => turn.reported)).then(() => steered.settle(result));
     } else {
       const cause = outcome instanceof Error ? outcome : new Error(`the harness answered ${JSON.stringify(outcome)}`);
-      steered.settle({ refused: refusal(agentSession, new NotStarted(UNSTEERED, { cause })) });
+      steered.settle(unstarted(agentSession, call, new NotStarted(UNSTEERED, { cause })));
     }
   }
 
@@ -1072,9 +1115,8 @@ export class AgentSessions {
         agentSession.session = null;
         await this.kill(agentSession);
       }
-      const refused = refusal(agentSession, error);
       const resumeRefused = call.kind === 'message' && agentSession.kills === 0 && error instanceof ResumeRefused;
-      waiting.settle(resumeRefused ? { refused, resume_refused: true } : { refused });
+      waiting.settle(resumeRefused ? { refused: refusal(agentSession, error), resume_refused: true } : unstarted(agentSession, call, error));
       return;
     }
     this.starts(agentSession, null);
@@ -1111,7 +1153,7 @@ export class AgentSessions {
   }
 
   private retell(agentSession: AgentSession): void {
-    agentSession.untold = !this.kit.send({ type: 'starting', session_id: agentSession.id, step: agentSession.told });
+    agentSession.untold = !this.tells(agentSession, { type: 'starting', session_id: agentSession.id, step: agentSession.told });
   }
 
   private async transcribed(agentSession: AgentSession, messageId: string, text: string): Promise<ContentBlock[]> {
@@ -1282,7 +1324,7 @@ export class AgentSessions {
       bridged(bridge);
       await HARNESSES[route.harness]!.allowHouse(bridge.env.PATH!);
       const streamed = await step(NO_CONNECTION, work.open(harness));
-      if (this.stopping) throw new Error(KILLED);
+      if (this.stopping || agentSession.kills > 0) throw new Error(KILLED);
       adapter = await step(
         NO_START,
         startAdapter(
@@ -1319,6 +1361,7 @@ export class AgentSessions {
       if (opened.sessionId !== agentSession.session) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
+      await this.kit.copies.worksIn(agentSession.id, place.directory);
       agentSession.running = running;
       agentSession.session = running.sessionId;
       agentSession.options = options;
@@ -1377,7 +1420,7 @@ export class AgentSessions {
     this.kit.waits.leave(agentSession.id, !running.killed).catch(logged);
     this.detach(agentSession, running);
     if (agentSession.turn !== null) {
-      this.end(agentSession, agentSession.turn, exitedWith(running, cause));
+      this.endExited(agentSession, agentSession.turn, running, cause);
     }
     this.next(agentSession);
     this.changed(agentSession);
@@ -1419,11 +1462,15 @@ export class AgentSessions {
     }
     const activity = JSON.stringify(agentSession.activity);
     if (!again && activity === agentSession.reported) return;
-    agentSession.reported = this.kit.send({ type: 'activity', session_id: agentSession.id, ...agentSession.activity }) ? activity : null;
+    agentSession.reported = this.tells(agentSession, { type: 'activity', session_id: agentSession.id, ...agentSession.activity }) ? activity : null;
+  }
+
+  private tells(agentSession: AgentSession, oneWayCall: KitOneWayCall): boolean {
+    return agentSession.engineLeft || this.kit.send(oneWayCall);
   }
 
   private process(agentSession: AgentSession, running: boolean): void {
-    agentSession.exitUntold = !this.kit.send({ type: 'process', session_id: agentSession.id, running }) && !running;
+    agentSession.exitUntold = !this.tells(agentSession, { type: 'process', session_id: agentSession.id, running }) && !running;
   }
 
   private facts(agentSession: AgentSession): void {
@@ -1440,19 +1487,19 @@ export class AgentSessions {
   private stateChanged(agentSession: AgentSession, again: boolean): void {
     const state = JSON.stringify(agentSession.state);
     if (!again && state === agentSession.sentState) return;
-    agentSession.sentState = this.kit.send({ type: 'state', session_id: agentSession.id, state: agentSession.state }) ? state : null;
+    agentSession.sentState = this.tells(agentSession, { type: 'state', session_id: agentSession.id, state: agentSession.state }) ? state : null;
   }
 
   private commands(agentSession: AgentSession, commands: AvailableCommand[]): void {
     agentSession.commands = commands;
     if (agentSession.running === null) return;
-    this.kit.send({ type: 'commands', session_id: agentSession.id, commands });
+    this.tells(agentSession, { type: 'commands', session_id: agentSession.id, commands });
   }
 
   private options(agentSession: AgentSession, options: SessionConfigOption[]): void {
     if (agentSession.running === null) return;
     agentSession.options = options;
-    this.kit.send({ type: 'options', session_id: agentSession.id, options: options.filter((option) => option.category !== 'mode') });
+    this.tells(agentSession, { type: 'options', session_id: agentSession.id, options: options.filter((option) => option.category !== 'mode') });
     const chosen = (category: string) => {
       const value = options.find((option) => option.category === category)?.currentValue;
       return value === undefined ? null : String(value);
@@ -1497,7 +1544,7 @@ export class AgentSessions {
 
   private write(agentSession: AgentSession, turn: Turn, operation: Operation): void {
     if (turn.ended || !this.watched) return;
-    this.kit.send({ type: 'turn', session_id: agentSession.id, turn_id: turn.id, operation });
+    this.tells(agentSession, { type: 'turn', session_id: agentSession.id, turn_id: turn.id, operation });
   }
 
   private replay(agentSession: AgentSession, turn: Turn): void {
@@ -1542,7 +1589,17 @@ export class AgentSessions {
     return turn;
   }
 
-  private end(agentSession: AgentSession, turn: Turn, failed: Failed | null, notice: string | null = null): void {
+  private endExited(agentSession: AgentSession, turn: Turn, { killed }: Running, cause: string): void {
+    if (killed) this.cut(agentSession, turn);
+    else this.end(agentSession, turn, { failure: 'exited', cause });
+  }
+
+  private cut(agentSession: AgentSession, turn: Turn): void {
+    if (agentSession.cutByChange) this.end(agentSession, turn, null, null, !turn.stopped);
+    else this.end(agentSession, turn, { failure: 'killed', cause: KILLED });
+  }
+
+  private end(agentSession: AgentSession, turn: Turn, failed: Failed | null, notice: string | null = null, engineChanged = false): void {
     if (turn.ended || this.stopping) return;
     if (failed !== null && agentSession.repeating === null) logged(new Error(`Session ${agentSession.id} turn ${turn.id} failed: ${failed.cause}`));
     if (agentSession.turn === turn) agentSession.reader?.closeTurn();
@@ -1561,6 +1618,7 @@ export class AgentSessions {
         ...turnOf(agentSession, turn),
         content: { parts: turn.content.parts, tokens, state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
         ...(failed === null ? {} : { failed: failed.failure }),
+        ...(engineChanged ? { engine_changed: true as const } : {}),
       }));
     void this.deliver(agentSession, 'turns/end', turn.id, body).catch(logged);
     this.next(agentSession);
@@ -1610,7 +1668,7 @@ export class AgentSessions {
       async (error: unknown) => {
         if (running.adapter.connection.signal.aborted) {
           const cause = await running.adapter.exited;
-          if (!this.leaving) this.end(agentSession, turn, exitedWith(running, cause));
+          if (!this.leaving) this.endExited(agentSession, turn, running, cause);
           return;
         }
         this.took(turn);
@@ -1626,10 +1684,10 @@ export class AgentSessions {
 
   private errored(agentSession: AgentSession, turn: Turn, errored: Errored, retired: Running | null): void {
     const killed = agentSession.kills > 0;
-    const again = errored.again && !turn.stopped && turn.tries < TRIES && !killed && !this.stopping;
-    if (!again) {
+    const again = errored.again && !turn.stopped && turn.tries < TRIES && !this.stopping;
+    if (!again || killed) {
       if (retired !== null) this.process(agentSession, false);
-      if (killed) return this.end(agentSession, turn, { failure: 'killed', cause: KILLED });
+      if (killed && (again || !agentSession.cutByChange)) return this.cut(agentSession, turn);
       this.end(agentSession, turn, turn.stopped ? null : errored, turn.stopped ? null : errored.notice);
       return;
     }
@@ -1642,7 +1700,7 @@ export class AgentSessions {
     const restarted = retired === null || (await this.launch(agentSession, Promise.resolve(ranWith(retired, agentSession.state)), retired.sessionId, false, null).session.then(() => true, () => false));
     turn.asking = false;
     if (!restarted) this.process(agentSession, false);
-    if (agentSession.kills > 0) return this.end(agentSession, turn, { failure: 'killed', cause: KILLED });
+    if (agentSession.kills > 0) return this.cut(agentSession, turn);
     if (agentSession.running === null) return this.end(agentSession, turn, errored, errored.notice);
     if (turn.stopped) return this.end(agentSession, turn, null);
     agentSession.turn ??= turn;

@@ -647,6 +647,127 @@ it('leaves nothing with House for a killed process', async () => {
   expect(hosted.keeps).toEqual([]);
 });
 
+const RESULT = '/kit/kit-calls/results/return';
+const KEEP = '/kit/waits/keep';
+
+async function waitingInForeground(hosted: Hosted): Promise<void> {
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@runs\n@gate never', first: true });
+  await named(hosted, [run(9)]);
+}
+
+async function changed(hosted: Hosted): Promise<void> {
+  hosted.call({ kind: 'change_engine' });
+  const change = lastCall();
+  expect(await hosted.result(change)).toEqual({});
+  const { requests } = hosted.house;
+  const answered = requests.findIndex(({ path, body }) => path === RESULT && (body as { call: string }).call === change);
+  expect(requests.findLastIndex(({ path }) => path === KEEP)).toBeLessThan(answered);
+}
+
+it.each([
+  ['in the background', 'a Run it started itself', true, waitingInBackground],
+  ['in the background', 'a Run it did not start', false, waitingInBackground],
+  ['in the background', 'a Run House has said nothing of yet', null, waitingInBackground],
+  ['in the foreground', 'a Run it started itself', true, waitingInForeground],
+  ['in the foreground', 'a Run it did not start', false, waitingInForeground],
+])('leaves with House once, before it answers a change of the Engine of its Session, a wait held %s on %s', async (_held, _on, work, waiting) => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waiting(hosted);
+  if (work !== null) told(hosted, run(9), 'working', { name: 'rev-9', work });
+  await settle();
+
+  await changed(hosted);
+
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+  await until(async () => (await records(hosted)).length === 0);
+  await noneHeld(hosted.home);
+  await settle();
+  expect(hosted.keeps).toHaveLength(1);
+});
+
+it("leaves with House at a change of its Session's Engine a Run that ended while its command still waits on another, since the command has told its harness of neither", async () => {
+  const hosted = await hostKit();
+  const [over, going] = [1, 2].map((at) => `rooms/${ROOM}/house/agent-runs/review/2026-12-03-10000${at}.md`);
+  holding(hosted, { [over!]: run(1), [going!]: run(2) });
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: `@waits ${over} ${going}\n@gate never`, first: true });
+  await named(hosted, [run(1), run(2)]);
+  told(hosted, run(1), 'idle', { name: 'rev-1' });
+  told(hosted, run(2), 'working', { name: 'rev-2' });
+  await settle();
+
+  await changed(hosted);
+
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(1), run(2)] }]);
+});
+
+it("leaves with House at a change of its Session's Engine the Runs of a command whose wait House has not found yet", async () => {
+  const hosted = await hostKit();
+  holding(hosted);
+  const asked = Promise.withResolvers<void>();
+  let finds = 0;
+  hosted.house.route('POST', '/kit/runs/find', async () => {
+    if (++finds === 1) await asked.promise;
+    return { body: { runs: [{ run: run(9), document: WAITED_RUN }] } };
+  });
+  onTestFinished(() => asked.resolve());
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@runs\n@gate never', first: true });
+  await until(() => finds === 1);
+
+  await changed(hosted);
+
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+});
+
+it.each([
+  ['work', true],
+  ['no work', false],
+])("leaves with House at a change of its Session's Engine a wait that counts as %s of a Claude Code Session it took over, whose command has not come back to it", async (_counts, work) => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work });
+  await settle();
+  const command = (await hosted.adapterLog()).find(({ waiting }) => waiting !== undefined)!.waiting as number;
+  await next(hosted, () => process.kill(command, 'SIGSTOP'));
+
+  await changed(hosted);
+
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+  await noneHeld(hosted.home);
+  await until(() => !alive(command));
+});
+
+it.each([
+  ['crashed', 'SIGKILL' as const, {}],
+  ['stopped', 'SIGTERM' as const, { planned: true }],
+])("names to House at the next start the waits a Kit that %s could not leave at a change of its Session's Engine, one that counts as work too", async (_ended, signal, planned) => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9' });
+  await settle();
+  let dropped = false;
+  hosted.house.route('POST', KEEP, () => {
+    dropped = true;
+    return { drop: true };
+  });
+  hosted.call({ kind: 'change_engine' });
+  await until(() => dropped);
+  await settle();
+
+  await restarted(hosted, signal);
+
+  expect(hosted.results.filter(({ body }) => (body as { call: string }).call === lastCall())).toEqual([]);
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).toEqual({
+    ...planned,
+    waits: [{ session_id: 'agent-session-1', runs: [WAITED_RUN] }],
+  });
+});
+
 it("is refused by the House double in the earlier wire's shape, a run call naming no wait and no work and a waiting call naming no Session", async () => {
   const hosted = await hostKit();
   const connection = hosted.house.connections.at(-1)!;
