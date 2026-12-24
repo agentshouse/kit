@@ -102,6 +102,7 @@ it('hands a running Claude Code turn over the stop of its supervisor to the next
       release: KIT_RELEASE,
       bridge: expect.stringMatching(/\.sock$/),
       git_port: expect.any(Number),
+      git_secret: expect.stringMatching(/^[0-9a-f]{64}$/),
       turns: [turn],
       acted: expect.any(Number),
       unconfirmed: [],

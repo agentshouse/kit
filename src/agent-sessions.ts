@@ -615,6 +615,7 @@ export class AgentSessions {
           release: held.holder.release,
           bridge: running.bridge.place.socket,
           git_port: running.bridge.place.port,
+          git_secret: running.bridge.place.secret,
           turns: [...turns].map((turn) => turn.id),
           acted: held.acted,
           unconfirmed: [...new Set(unconfirmed)],
@@ -695,7 +696,7 @@ export class AgentSessions {
     await taken.repeated;
     const turns = [...agentSession.turns].map((turn) => turn.id);
     if (turns.join() !== handed.turns.join() || repeating.unconfirmed.length > 0) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
-    running.bridge = await openBridgeAgain(this.kit.copies, this.kit.waits, agentSession.id, { socket: handed.bridge, port: handed.git_port });
+    running.bridge = await openBridgeAgain(this.kit.copies, this.kit.waits, agentSession.id, { socket: handed.bridge, port: handed.git_port, secret: handed.git_secret });
     void adapter.exited.then(() => running.bridge.close());
     agentSession.repeating = null;
     agentSession.adopted = agentSession.reports;

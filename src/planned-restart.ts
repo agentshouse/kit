@@ -22,6 +22,7 @@ export interface HandedOver {
   release: string;
   bridge: string;
   git_port: number;
+  git_secret: string;
   turns: string[];
   acted: number;
   unconfirmed: string[];
