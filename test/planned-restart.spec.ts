@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { expect, it, onTestFinished } from 'vitest';
 import { KIT_RELEASE } from '../src/harnesses.ts';
+import { processNaming } from '../src/kill.ts';
 import type { HandedOver } from '../src/planned-restart.ts';
 import { idOf, settle, until, type Received } from './double.ts';
 import {
@@ -27,9 +28,9 @@ import {
 } from './environment.ts';
 import { CLAUDE, claude, CODEX, ended, gate, GROK, held, hostedOn, holdersOf, killed, next, noneHeld, record, started, stopped, streamsOf } from './holders.ts';
 import { accountOf, alive, runKit, temporaryDirectory } from './kit.ts';
-import { callUpdate, released, serveRelease } from './release.ts';
+import { callUpdate, deployed, PLACED, released, servedAgain, serveRelease } from './release.ts';
 
-const PLACED = '0.2.1-c000000000002';
+const FAST_PLACEMENTS = ['--import', fileURLToPath(new URL('./fast-placements.ts', import.meta.url))];
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
 const COUNTED = { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
@@ -502,31 +503,237 @@ it('keeps an idle Claude Code process through the restart into a placed release,
   await noneHeld(hosted.home);
 });
 
-it('hands a running turn over from a Kit whose wire House refuses, at its restart into the release it placed, telling House in the next Kit what the refused one could not', async () => {
-  const hosted = await claude();
-  await serveRelease(hosted, await released(PLACED));
-  const turn = await running(hosted, '@say one\n@gate two\n@say two');
+it.each<[string, Record<string, string>]>([
+  ['Kit', {}],
+  ["Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }],
+])('lets go of a running turn as House first refuses the wire of a %s, its record written and its bridge and Git proxy closed before its placement starts, and the next one sends House whole what the harness wrote meanwhile', async (_kit, environment) => {
+  const hosted = await claude({ environment });
+  const [holder] = holdersOf(hosted.home);
+  const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
   await saying(hosted, 'one');
-  const refused = () => ({ status: 426, body: { error: { code: 'kit_update_required', retryable: false, release: PLACED, commands: {} } } });
-  hosted.house.route('UPGRADE', '/kit/stream', refused);
-  hosted.house.route('POST', '/kit/turns/end', refused);
 
-  hosted.connection.close(1012, 'deploy');
+  const { left, place } = await deployed(hosted);
   await gate(hosted, 'two');
+  await saying(hosted, 'two');
+  place();
+  await servedAgain(hosted);
 
-  expect(await hosted.kit.exited).toBe(1);
-  expect(record(hosted.home)).toMatchObject([{ session: 'agent-session-1' }]);
-  hosted.house.route('UPGRADE', '/kit/stream', () => ({}));
-  hosted.house.route('POST', '/kit/turns/end', (request) => {
-    hosted.turns.push(request);
-    return { body: {} };
-  });
-  await started(hosted);
+  expect(left).toEqual({ handed: [expect.objectContaining({ session: 'agent-session-1', socket: holder!.socket, turns: [turn] })], connected: false, bridges: [false], remotes: [false] });
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'three');
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'onetwothree' });
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(starts(hosted)).toHaveLength(1);
+  expect(await prompts(hosted)).toHaveLength(1);
+  expect(holdersOf(hosted.home).map(({ pid }) => pid)).toEqual([holder!.pid]);
+  await killed(hosted);
+});
+
+it('closes its Kit connection too as it lets go where House first refuses an act for its wire, before its placement starts, and the next Kit tells House the act', async () => {
+  const hosted = await claude();
+  const turn = await running(hosted, '@say one\n@gate two\n@say two');
+
+  const { left, place } = await deployed(hosted, () => gate(hosted, 'two'));
+  place();
+  await servedAgain(hosted);
+
+  expect(left).toMatchObject({ handed: [{ session: 'agent-session-1', turns: [], unconfirmed: [`turns/end ${turn}`] }], connected: false, bridges: [false] });
   takenOver(hosted, 'agent-session-1');
   const end = await until(() => ended(hosted)[0]);
   expect(outcome(end.body)).toEqual({ text: 'onetwo' });
   expect(idOf(end, 'turn')).toBe(turn);
   await killed(hosted);
+});
+
+it('starts its placement only once it has let go, where House leaves the close of its Kit connection unanswered too', async () => {
+  const hosted = await claude();
+  await running(hosted, '@gate ends\n@say done');
+  hosted.connection.transport.pause();
+  let refusing = Infinity;
+
+  const { left, place } = await deployed(hosted, () => {
+    refusing = Date.now();
+    return gate(hosted, 'ends');
+  });
+  const waited = Date.now() - refusing;
+  place();
+  await servedAgain(hosted);
+
+  expect(left).toMatchObject({ handed: [{ session: 'agent-session-1' }], bridges: [false] });
+  // The Kit waits two seconds for House to answer its close.
+  expect(waited).toBeGreaterThanOrEqual(2_000);
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'done' });
+  await killed(hosted);
+});
+
+it('asks House in the next Kit the permission prompt a harness raised while a refused Kit placed its release, and the answer reaches the same turn', async () => {
+  const hosted = await claude();
+  const turn = await running(hosted, '@gate asks\n@ask');
+
+  const { place } = await deployed(hosted);
+  await gate(hosted, 'asks');
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('session/request_permission')));
+  place();
+  await servedAgain(hosted);
+
+  const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
+  hosted.call({ kind: 'answer', interaction_id, response: ALLOW });
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: JSON.stringify(ALLOW) });
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(hosted.interactions).toHaveLength(1);
+  await killed(hosted);
+});
+
+it("holds a Session's house call made while a refused Kit placed its release, and answers it through the next Kit", async () => {
+  const hosted = await claude();
+  const query = '{"query":"meanwhile"}';
+  await running(hosted, `@gate calls\n@house search ${query}\n@say after`);
+
+  const { place } = await deployed(hosted);
+  await gate(hosted, 'calls');
+  await until(() => processNaming(query) !== null);
+  await settle();
+  expect(processNaming(query)).not.toBeNull();
+  expect(hosted.mcp.filter(({ body }) => JSON.stringify(body).includes('meanwhile'))).toEqual([]);
+  place();
+  await servedAgain(hosted);
+
+  expect((await runs(hosted, 1))[0]).toMatchObject({ status: 0, stdout: 'search answered\n', stderr: '' });
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  await killed(hosted);
+});
+
+it('leaves its Session processes running and stays offline while its placement fails, writing its record no second time, and hands over once it places the release', async () => {
+  const hosted = await claude({ node: FAST_PLACEMENTS });
+  const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
+  await saying(hosted, 'one');
+  const openings = () => hosted.house.requests.filter(({ method }) => method === 'UPGRADE').length;
+  const offline = () => hosted.kit.stderr().split(' stays offline and tries again').length - 1;
+
+  const { building, left, place } = await deployed(hosted, undefined, false);
+  const refused = openings();
+  place();
+  await until(() => offline() > 0);
+  await gate(hosted, 'two');
+  await saying(hosted, 'two');
+  const tried = offline();
+  await until(() => offline() > tried);
+  expect(record(hosted.home)).toEqual(left.handed);
+  expect(openings()).toBe(refused);
+  expect(holdersOf(hosted.home)).toHaveLength(1);
+  building.answers = true;
+  await servedAgain(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'three');
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'onetwothree' });
+  expect(idOf(end, 'turn')).toBe(turn);
+  await killed(hosted);
+});
+
+it('prompts no harness again where House refused the wire of its Kit while the process of a failed prompt was starting anew, and hands that turn to no next Kit', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await gate(hosted, 'hold-resume');
+  await running(hosted, '@say partial');
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+
+  const { left, place } = await deployed(hosted);
+  await rm(join(hosted.home, 'hold-resume'));
+  await settle();
+  place();
+  await servedAgain(hosted);
+
+  expect(left.handed).toEqual([]);
+  expect(await prompts(hosted)).toEqual(['@say partial']);
+  takenOver(hosted);
+  expect(ended(hosted)).toEqual([]);
+  await noneHeld(hosted.home);
+});
+
+it('hands a running turn on where its supervisor stops an offline Kit and starts the same release again, which House refuses too', async () => {
+  const hosted = await claude();
+  const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
+  await saying(hosted, 'one');
+  const { building, left, place } = await deployed(hosted, undefined, false);
+  place();
+  await until(() => hosted.kit.stderr().includes(' stays offline and tries again'));
+  await stopped(hosted);
+  expect(record(hosted.home)).toEqual(left.handed);
+  await gate(hosted, 'two');
+  await saying(hosted, 'two');
+  building.answers = true;
+
+  hosted.kit = runKit(['resident'], hosted.environment, hosted.node);
+  await servedAgain(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'three');
+  const end = await until(() => ended(hosted)[0]);
+  expect(outcome(end.body)).toEqual({ text: 'onetwothree' });
+  expect(idOf(end, 'turn')).toBe(turn);
+  expect(starts(hosted)).toHaveLength(1);
+  await killed(hosted);
+});
+
+async function moveWorkspace(hosted: Hosted): Promise<{ status: number | null; refusal: string }> {
+  const moving = runKit(['settings', 'workspace', join(await temporaryDirectory(), 'workspace')], { HOME: accountOf(hosted.home) });
+  const status = await moving.exited;
+  return { status, refusal: moving.stderr() };
+}
+
+it('ends the idle Session process a refused Kit let go where its credential is gone, handing none over', async () => {
+  const hosted = await claude();
+  await until(() => hosted.idles.length > 1);
+  const { left, place } = await deployed(hosted, undefined, false);
+  expect(left.handed).toHaveLength(1);
+  place();
+  await until(() => hosted.kit.stderr().includes(' stays offline and tries again'));
+  expect(holdersOf(hosted.home)).toHaveLength(1);
+
+  await rm(join(hosted.home, 'credential.json'));
+
+  expect(await hosted.kit.exited).toBe(1);
+  await noneHeld(hosted.home);
+  expect(await readFile(join(hosted.home, 'planned-restart'), 'utf8')).toBe('');
+});
+
+it('refuses to move the workspace while an idle Session process a refused Kit let go is out, since its harness may start a turn no Kit reads, and hands it over', async () => {
+  const hosted = await claude({ node: FAST_PLACEMENTS });
+  await until(() => hosted.idles.length > 1);
+  const { building, left, place } = await deployed(hosted, undefined, false);
+  place();
+  await until(() => hosted.kit.stderr().includes(' stays offline and tries again'));
+
+  const moving = await moveWorkspace(hosted);
+
+  expect(moving).toEqual({ status: 1, refusal: expect.stringContaining('an Agent is working; change the workspace once its turn ends') });
+  expect(record(hosted.home)).toEqual(left.handed);
+  expect(holdersOf(hosted.home)).toHaveLength(1);
+  building.answers = true;
+  await servedAgain(hosted);
+  takenOver(hosted, 'agent-session-1');
+  await killed(hosted);
+});
+
+it('moves the workspace of an offline refused Kit that let no Session process go, though a turn was open as House refused it', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await gate(hosted, 'hold-resume');
+  await running(hosted, '@say partial');
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+  const { left, place } = await deployed(hosted, undefined, false);
+  expect(left.handed).toEqual([]);
+  place();
+  await until(() => hosted.kit.stderr().includes(' stays offline and tries again'));
+
+  expect(await moveWorkspace(hosted)).toEqual({ status: 0, refusal: '' });
+
+  expect(await hosted.kit.exited).toBe(1);
+  await noneHeld(hosted.home);
 });
 
 it.each([
@@ -542,8 +749,7 @@ it.each([
     'a workspace move',
     async (hosted: Hosted) => {
       await until(() => hosted.idles.length > 1);
-      const workspace = join(await temporaryDirectory(), 'workspace');
-      await runKit(['settings', 'workspace', workspace], { HOME: accountOf(hosted.home) }).exited;
+      await moveWorkspace(hosted);
     },
   ],
 ])('ends every Session process at %s, handing none over', async (_end, end) => {

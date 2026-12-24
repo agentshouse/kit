@@ -1,15 +1,21 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { connect, type NetConnectOpts } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expect } from 'vitest';
 import { HARNESSES, adapterArchive } from '../src/harnesses.ts';
+import type { HandedOver } from '../src/planned-restart.ts';
 import { placeAdapter } from './adapters.ts';
 import type { Hosted } from './environment.ts';
+import { record, started } from './holders.ts';
 import { temporaryHome } from './kit.ts';
 
 const LINUX = fileURLToPath(new URL('../bin/connect-linux.sh', import.meta.url));
 const KIT = fileURLToPath(new URL('..', import.meta.url));
+
+export const PLACED = '0.2.1-c000000000002';
 
 export const ADAPTED = Object.keys(HARNESSES).filter((kind) => HARNESSES[kind]!.adapter !== null);
 
@@ -114,6 +120,7 @@ export function served(...releases: Released[]): Record<string, Buffer> {
 
 export interface ServedBuilding {
   answers: boolean;
+  asked: () => Promise<void>;
 }
 
 export async function serveRelease(hosted: Hosted, release: Released, installer?: string): Promise<ServedBuilding> {
@@ -124,8 +131,9 @@ export async function serveRelease(hosted: Hosted, release: Released, installer?
     hosts: { linux: 'connect-linux.sh', macos: 'connect-linux.sh', windows: 'connect-windows.ps1' },
     files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, { sha256: sha256(bytes) }])),
   };
-  const building = { answers: true };
-  hosted.house.route('GET', '/kit-installer/:name', ({ params }) => {
+  const building: ServedBuilding = { answers: true, asked: async () => undefined };
+  hosted.house.route('GET', '/kit-installer/:name', async ({ params }) => {
+    await building.asked();
     if (!building.answers) return { drop: true };
     if (params.name === 'bootstrap.json') return { body: manifest };
     const bytes = files[params.name!];
@@ -145,4 +153,58 @@ export function callUpdate(hosted: Hosted, id: string, release: string): void {
     harness_session_id: null,
     release,
   });
+}
+
+function listened(at: NetConnectOpts): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(at, () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on('error', () => resolve(false));
+  });
+}
+
+export interface LeftBehind {
+  handed: HandedOver[];
+  connected: boolean;
+  bridges: boolean[];
+  remotes: boolean[];
+}
+
+async function leftBehind({ home, house }: Hosted): Promise<LeftBehind> {
+  const handed = record(home);
+  const { transport } = house.connections.at(-1)!;
+  return {
+    handed,
+    connected: transport.readyState === transport.OPEN,
+    bridges: await Promise.all(handed.map(({ bridge }) => listened({ path: bridge }))),
+    remotes: await Promise.all(handed.map(({ git_port }) => listened({ port: git_port, host: '127.0.0.1' }))),
+  };
+}
+
+export interface Deployed {
+  building: ServedBuilding;
+  left: LeftBehind;
+  place(): void;
+}
+
+export async function deployed(hosted: Hosted, refusal: () => unknown = () => hosted.connection.close(1012, 'deploy'), answers = true): Promise<Deployed> {
+  const building = await serveRelease(hosted, await released(PLACED));
+  building.answers = answers;
+  const placement = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<LeftBehind>();
+  building.asked = () => {
+    leftBehind(hosted).then(asked.resolve, asked.reject);
+    return placement.promise;
+  };
+  hosted.house.refuseKit({ status: 426, body: { error: { code: 'kit_update_required', retryable: false, release: PLACED, commands: {} } } });
+  await refusal();
+  return { building, left: await asked.promise, place: placement.resolve };
+}
+
+export async function servedAgain(hosted: Hosted): Promise<void> {
+  expect(await hosted.kit.exited).toBe(1);
+  hosted.house.refuseKit(null);
+  await started(hosted);
 }

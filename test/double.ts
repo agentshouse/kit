@@ -68,6 +68,7 @@ export interface House {
   refused: string[];
   connections: KitConnection[];
   route(method: string, path: string, handler: Route): void;
+  refuseKit(answer: Answer | null): void;
   holdConnections(): () => void;
   leave(): Promise<() => Promise<void>>;
 }
@@ -252,6 +253,7 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
   const requests: Received[] = [];
   const refused: string[] = [];
   const connections: KitConnection[] = [];
+  let refusingKit: Answer | null = null;
   const serve = (request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -269,6 +271,7 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
       };
       requests.push(received);
       const answered: Answer =
+        (path.startsWith('/kit/') ? refusingKit : null) ??
         refusedArguments(received) ??
         (route === undefined ? { status: 404, body: { error: { code: 'not_found', retryable: false } } } : await route.handler(received));
       const unsent = refusedAnswer(received, answered);
@@ -316,7 +319,7 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
     };
     requests.push(received);
     const refusing = routes.find((candidate) => candidate.method === 'UPGRADE');
-    const refusal = refusing === undefined ? undefined : await refusing.handler(received);
+    const refusal = refusingKit ?? (refusing === undefined ? undefined : await refusing.handler(received));
     if (refusal?.status !== undefined) {
       const body = JSON.stringify(refusal.body ?? {});
       duplex.end(
@@ -372,6 +375,9 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
     connections,
     route: (method, pattern, handler) => {
       routes.unshift({ method, pattern, handler });
+    },
+    refuseKit: (answer) => {
+      refusingKit = answer;
     },
     holdConnections: () => {
       let release!: () => void;

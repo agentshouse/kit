@@ -12,6 +12,7 @@ import { settle, startHouse, until, type KitConnection, type Received } from './
 import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
 import { holdersOf, killed, next, noneHeld, started } from './holders.ts';
 import { accountOf, alive, runKit, stop, temporaryHome } from './kit.ts';
+import { deployed, servedAgain } from './release.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
 const ROOM = 'garden-club';
@@ -831,14 +832,24 @@ it.each([
   expect(cut.stdout()).toBe(`${second}\n`);
 });
 
-it.each(['claude-agent-acp', 'codex-acp'])("waits on in a %s Session through a planned restart, printing nothing of it, and reports its Run once it is idle, House told of no ended wait and the Session's process kept from its idle end meanwhile", async (harness) => {
+async function redeployed(hosted: Hosted): Promise<void> {
+  const { place } = await deployed(hosted);
+  place();
+  await servedAgain(hosted);
+}
+
+it.each<[string, string, (hosted: Hosted) => Promise<void>]>([
+  ['claude-agent-acp', 'a planned restart', next],
+  ['codex-acp', 'a planned restart', next],
+  ['claude-agent-acp', 'the placement of a Kit whose wire House refuses', redeployed],
+])("waits on in a %s Session through %s, printing nothing of it, and reports its Run once it is idle, House told of no ended wait and the Session's process kept from its idle end meanwhile", async (harness, _way, through) => {
   const hosted = await hostKit([{ harness }]);
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted, 'runs.out');
   told(hosted, run(9), 'working', { name: 'rev-9' });
   await settle();
 
-  await next(hosted);
+  await through(hosted);
 
   expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).toEqual({ planned: true, taken_over: ['agent-session-1'] });
   await named(hosted, [run(9)]);
