@@ -10,7 +10,7 @@ import { stringify } from 'yaml';
 import { WebSocket } from 'ws';
 import { settle, startHouse, until, type KitConnection, type Received } from './double.ts';
 import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
-import { killed, next } from './holders.ts';
+import { holdersOf, killed, next, noneHeld } from './holders.ts';
 import { accountOf, alive, runKit, stop, temporaryHome } from './kit.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -465,6 +465,24 @@ it.each([
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
   const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(reports);
   expect(report!.body).toEqual({ planned: true });
+});
+
+it.each<[string, (hosted: Hosted) => Promise<number>]>([
+  ['whose process holder went with the Kit', async (hosted) => holdersOf(hosted.home)[0]!.pid],
+  ['whose harness ended while no Kit ran', async (hosted) => (await hosted.adapterLog()).find(({ method }) => method === 'session/prompt')!.pid as number],
+])('leaves with House at its next start the no-work waits of a Claude Code Session process %s, and tells House none of them ended', async (_ended, ending) => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  await settle();
+
+  await next(hosted, async () => process.kill(await ending(hosted), 'SIGKILL'));
+
+  await until(() => hosted.keeps[0]);
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+  expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).not.toHaveProperty('waits');
+  await noneHeld(hosted.home);
 });
 
 it('leaves nothing with House for a killed process', async () => {

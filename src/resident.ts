@@ -264,10 +264,10 @@ export async function resident(): Promise<void> {
   watch(kitHome(), unenrolled);
   unenrolled();
 
+  for (const { session } of handedOver) waits.returns(session, restartEnded.held.get(session) ?? []);
   takingOver = takeOver(agentSessions, handedOver);
   const takenOver = await takingOver;
-  for (const agentSession of takenOver) waits.returns(agentSession, restartEnded.held.get(agentSession) ?? 0);
-  const ended = restartEnded.waits(takenOver);
+  const ended = restartEnded.waits(takenOver, handedOver.map(({ session }) => session));
   await house
     .deliver('kits/report-restart', {
       ...(planned ? { planned } : {}),

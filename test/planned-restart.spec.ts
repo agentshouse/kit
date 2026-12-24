@@ -129,7 +129,7 @@ it('hands a running Claude Code turn over the stop of its supervisor to the next
   expect(hosted.house.connections.at(-1)!.oneWayCalls).toContainEqual({ type: 'process', session_id: 'agent-session-1', running: true });
   expect(holdersOf(hosted.home).map(({ pid }) => pid)).toEqual([holder!.pid]);
   await killed(hosted);
-  expect(alive(process)).toBe(false);
+  await until(() => !alive(process));
 });
 
 it('keeps the time each text of a turn first arrived through the takeover', async () => {

@@ -613,7 +613,7 @@ export class AgentSessions {
           git_port: running.bridge.place.port,
           turns: [...turns].map((turn) => turn.id),
           acted: held.acted,
-          unconfirmed: [...unconfirmed],
+          unconfirmed: [...new Set(unconfirmed)],
           harness_session: running.sessionId,
           directory: running.directory,
           route: running.route,
@@ -643,6 +643,7 @@ export class AgentSessions {
       agentSession.running?.adapter.retire();
       agentSession.running?.work.close();
       await endHolder(holder);
+      this.kit.waits.leave(handed.session, true).catch(logged);
       return false;
     }
   }
@@ -1562,6 +1563,11 @@ export class AgentSessions {
 
   private sendSubagents(agentSession: AgentSession, turn: Turn): void {
     if (!turn.ended || turn.subagentsQueued || this.stopping) return;
+    const subject = `${turn.id} sub-agents`;
+    if (agentSession.repeating?.unconfirmed.includes(`turns/end ${subject}`) === false) {
+      turn.subagents.taken();
+      return;
+    }
     turn.subagentsQueued = true;
     const reports = agentSession.reports;
     const body = () =>
@@ -1569,7 +1575,7 @@ export class AgentSessions {
         turn.subagentsQueued = false;
         return { ...turnOf(agentSession, turn), content: { subagents: turn.subagents.taken() } satisfies SubagentsContent };
       });
-    void this.deliver(agentSession, 'turns/end', `${turn.id} sub-agents`, body).catch(logged);
+    void this.deliver(agentSession, 'turns/end', subject, body).catch(logged);
   }
 
   private prompt(agentSession: AgentSession, prompt: ContentBlock[], messageId: string | null, taken: () => void): Turn {
