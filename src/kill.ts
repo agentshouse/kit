@@ -1,5 +1,5 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 
 const LISTING_BYTES = 1 << 28;
 const GONE = new Set(['ENOENT', 'ESRCH']);
@@ -36,7 +36,7 @@ function parents(): Map<number, number> {
   return found;
 }
 
-const holders = new Set<number>();
+const holders = new Map<number, string[]>();
 const letGo = new Set<number>();
 
 function descendants(roots: number[]): number[] {
@@ -94,8 +94,8 @@ export function killMarked(marker: string): void {
   killAll([...pids, ...descendants(pids)]);
 }
 
-export function holds(pid: number): void {
-  holders.add(pid);
+export function holds(pid: number, files: string[]): void {
+  holders.set(pid, files);
 }
 
 export function holdsNoMore(pid: number, runsOn: boolean): void {
@@ -104,7 +104,9 @@ export function holdsNoMore(pid: number, runsOn: boolean): void {
 }
 
 export function killDescendants(): void {
-  killAll([...holders, ...descendants([process.pid, ...holders])]);
+  const held = [...holders.keys()];
+  killAll([...held, ...descendants([process.pid, ...held])]);
+  for (const file of [...holders.values()].flat()) rmSync(file, { force: true });
 }
 
 export function processNaming(argument: string): number | null {

@@ -91,7 +91,7 @@ export class HeldProcess {
     const { promise, resolve } = Promise.withResolvers<string>();
     this.ended = promise;
     this.end = resolve;
-    holds(pid);
+    holds(pid, [logOf(holder), holder.socket]);
     socket.on('error', () => undefined);
     socket.on('close', () => {
       if (this.runsOn) return;

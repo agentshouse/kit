@@ -475,6 +475,7 @@ export class AgentSessions {
   private readonly agentSessions = new Map<string, AgentSession>();
   private readonly questions = new Map<string, Question>();
   private readonly returns = new Map<string, Promise<void>>();
+  private readonly allTakenOver = Promise.withResolvers<void>();
   private watched = false;
   private stopping = false;
   private idleWindowMs: number | null = null;
@@ -620,7 +621,14 @@ export class AgentSessions {
     });
   }
 
-  async takeOver(handed: HandedOver): Promise<boolean> {
+  async takeOver(handedOver: readonly HandedOver[]): Promise<string[]> {
+    const taken: string[] = [];
+    for (const handed of handedOver) if (await this.takesOver(handed)) taken.push(handed.session);
+    this.allTakenOver.resolve();
+    return taken;
+  }
+
+  private async takesOver(handed: HandedOver): Promise<boolean> {
     const holder = { socket: handed.socket, release: handed.release };
     const agentSession = new AgentSession(handed.session);
     this.agentSessions.set(handed.session, agentSession);
@@ -670,7 +678,7 @@ export class AgentSessions {
     });
     agentSession.held = held;
     const repeat = this.repeat(agentSession, repeating);
-    const taken = takenOver(held, own, lines, handed.acted, repeat);
+    const taken = takenOver(held, own, lines, handed.acted, repeat, this.allTakenOver.promise);
     const process = connected({ ...heldProcess(held), stream: taken.stream }, this.client(agentSession, route), (message) => {
       work.read(message);
       return this.read(agentSession, reader, work, message);
@@ -748,15 +756,18 @@ export class AgentSessions {
     repeating.steering.push(answered);
     const running = agentSession.running!;
     running.adapter.connection.signal.addEventListener('abort', () => answered.reject(new Error(INTERRUPTED)), { once: true });
-    const steered: Steered = {
-      call,
-      settle: (result) => {
-        const waiting = agentSession.waiting.findIndex((held) => held.call.input_id === call.input_id);
-        if (waiting !== -1) agentSession.waiting.splice(waiting, 1)[0]!.settle(result);
-        else if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
-      },
+    let sentAgain: Waiting | undefined;
+    const asked = async () => {
+      const outcome = await answered.promise;
+      const at = agentSession.waiting.findIndex((waiting) => waiting.call.input_id === call.input_id);
+      if (outcome !== 'promptRequired' && at !== -1) sentAgain = agentSession.waiting.splice(at, 1)[0];
+      return outcome;
     };
-    this.sends(agentSession, this.steered(agentSession, running, steered, () => answered.promise, () => undefined));
+    const settle = (result: KitCallResult) => {
+      if (sentAgain !== undefined) sentAgain.settle(result);
+      else if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
+    };
+    this.sends(agentSession, this.steered(agentSession, running, { call, settle }, asked, () => undefined));
   }
 
   private note(agentSession: AgentSession, note: Fields): void {
@@ -1516,10 +1527,11 @@ export class AgentSessions {
     const tokens = agentSession.tokens;
     agentSession.tokens = [];
     if (tokens.length > 0) this.stated(agentSession, { tokens: addedTokens(agentSession.state.tokens, tokens) });
+    const { state } = agentSession;
     const body = () =>
       Promise.allSettled([...turn.uploads, ...turn.returns]).then(() => ({
         ...turnOf(agentSession, turn),
-        content: { parts: turn.content.parts, tokens, state: agentSession.state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
+        content: { parts: turn.content.parts, tokens, state, ...(subagents.length === 0 ? {} : { subagents }) } satisfies TurnContent,
         ...(failed === null ? {} : { failed: failed.failure }),
       }));
     void this.deliver(agentSession, 'turns/end', turn.id, body).catch(logged);

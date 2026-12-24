@@ -90,7 +90,7 @@ interface Asked {
   made?: unknown;
 }
 
-export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, position: number, repeat: Repeat): TakenOver {
+export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, position: number, repeat: Repeat, live: Promise<unknown>): TakenOver {
   const prefix = `kit-${position}-`;
   const closed = new Set(own.flatMap((one) => ('message' in one && one.message.method === undefined ? [one.message.id] : [])));
   const open = new Map<unknown, Asked>();
@@ -141,6 +141,7 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
     held.read(
       async ({ kind, time, text }, at) => {
         if (at > logged) {
+          await live;
           const message = kind === '<' ? messageIn(text) : null;
           if (message !== null) await act(message, passing);
           return;

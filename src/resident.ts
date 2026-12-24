@@ -121,9 +121,7 @@ async function takeOver(agentSessions: AgentSessions, handedOver: readonly Hande
   // A Kit that dies from here on leaves no process holder named, since what it then did in one is in no record.
   recordPlannedRestart([]);
   await endHolders(handedOver);
-  const takenOver: string[] = [];
-  for (const handed of handedOver) if (await agentSessions.takeOver(handed)) takenOver.push(handed.session);
-  return takenOver;
+  return agentSessions.takeOver(handedOver);
 }
 
 async function started(): Promise<void> {
