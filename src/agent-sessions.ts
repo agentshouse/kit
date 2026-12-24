@@ -777,7 +777,7 @@ export class AgentSessions {
     Object.assign(turn, { tries: note.tries, images: note.images, stopped: note.stopped, prompted: true, quietUntil: note.run ? Date.now() + ACTIVITY_REPORT_MS : Infinity });
     repeating.turns.set(turn.id, turn);
     agentSession.turns.add(turn);
-    agentSession.turn = agentSession.latest = turn;
+    this.runs(agentSession, turn);
     agentSession.tokens = note.tokens;
   }
 
@@ -1587,11 +1587,16 @@ export class AgentSessions {
       this.note(agentSession, { run: turn.id });
     });
     turn.reported = started.catch(logged);
-    agentSession.turn = agentSession.latest = turn;
     this.stated(agentSession, { suggestion: null });
-    for (const event of [...agentSession.early.splice(0), ...(agentSession.reader?.began() ?? [])]) this.event(agentSession, event);
+    this.runs(agentSession, turn);
+    for (const event of agentSession.reader?.began() ?? []) this.event(agentSession, event);
     this.changed(agentSession);
     return turn;
+  }
+
+  private runs(agentSession: AgentSession, turn: Turn): void {
+    agentSession.turn = agentSession.latest = turn;
+    for (const event of agentSession.early.splice(0)) this.event(agentSession, event);
   }
 
   private endExited(agentSession: AgentSession, turn: Turn, { killed }: Running, cause: string): void {
@@ -1708,13 +1713,13 @@ export class AgentSessions {
     if (agentSession.kills > 0) return this.cut(agentSession, turn);
     if (agentSession.running === null) return this.end(agentSession, turn, errored, errored.notice);
     if (turn.stopped) return this.end(agentSession, turn, null);
-    agentSession.turn ??= turn;
     turn.prompted = true;
     turn.content.add({ type: 'notice', kind: 'retry', text: `${errored.notice} (try ${turn.tries} of ${TRIES})` });
     if (retired !== null) {
       const { id, content, background, tries, images, stopped, quietUntil } = turn;
       this.note(agentSession, { continues: id, parts: content.parts, ...filled(background.all()), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
     }
+    this.runs(agentSession, agentSession.turn ?? turn);
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
     this.next(agentSession);
   }

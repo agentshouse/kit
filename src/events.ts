@@ -116,6 +116,9 @@ interface HeldJob {
 
 const AUTONOMOUS_ORIGINS = new Set(['task-notification', 'peer', 'coordinator', 'observer', 'observer-activity']);
 
+const SCHEDULE_FIRED = 'A scheduled task fired.';
+const REPEATS_FOR = 7 * 24 * 60 * 60 * 1000;
+
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 export const RUNNING_JOB = new Set(['running', 'paused']);
 const STATES: Record<Status, Job['state']> = { running: 'running', done: 'ended', failed: 'failed', stopped: 'stopped' };
@@ -278,7 +281,7 @@ abstract class Reader {
   protected readonly calls = new Map<string, Call>();
   private readonly subagents = new Map<string, { readonly parent: string | null; readonly named: Named }>();
   private readonly jobs = new Map<string, HeldJob>();
-  protected readonly once = new Set<string>();
+  protected readonly lastFrom = new Map<string, number>();
   private readonly work = new Map<string, Running>();
   private readonly seenOptions = new Map<string, unknown>();
   private readonly requestedOptions = new Map<string, unknown>();
@@ -310,12 +313,14 @@ abstract class Reader {
 
   began(): Event[] {
     this.edits.clear();
-    return [...this.editedFiles(), ...[...this.jobs].flatMap(([key, job]) => this.due(key, job))];
+    return [...this.editedFiles(), ...this.due(false)];
   }
 
-  private due(key: string, { told, status }: HeldJob): Event[] {
-    if (status !== 'running' || told.kind !== 'schedule' || told.next === null || Date.parse(told.next) > now()) return [];
-    return this.once.has(key) ? this.over(key, 'done') : this.tells(key, { ...told, next: null });
+  protected due(fired: boolean): Event[] {
+    return [...this.jobs].flatMap(([key, { told, status }]) => {
+      if (status !== 'running' || told.kind !== 'schedule' || (told.next === null ? !fired : Date.parse(told.next) > now())) return [];
+      return (this.lastFrom.get(key) ?? Infinity) <= now() ? this.over(key, 'done') : this.tells(key, { ...told, next: null });
+    });
   }
 
   closeTurn(): void {
@@ -600,6 +605,7 @@ class ClaudeReader extends Reader {
   }
 
   protected override update(update: Fields, parent: string | null): Event[] {
+    if (update.sessionUpdate === 'async_task_progress' && update.description === SCHEDULE_FIRED) return this.due(true);
     if (update.sessionUpdate !== 'usage_update' || update.cost === undefined) return super.update(update, parent);
     return [...super.update(update, parent), ...this.cycleEnded()];
   }
@@ -768,7 +774,7 @@ class ClaudeReader extends Reader {
     const asks = String(held.rawInput?.prompt ?? '');
     if (tool === 'CronCreate' && typeof result.id === 'string' && !this.crons.has(result.id)) {
       this.crons.set(result.id, held.id);
-      if (result.recurring === false) this.once.add(held.id);
+      this.lastFrom.set(held.id, result.recurring === false ? 0 : now() + REPEATS_FOR);
       return this.starts(held.id, held.parent, { kind: 'schedule', next: typeof result.nextFireAt === 'number' ? instant(result.nextFireAt) : null, asks });
     }
     if (tool === 'CronDelete' && typeof held.rawInput?.id === 'string' && this.crons.has(held.rawInput.id)) {
@@ -778,7 +784,7 @@ class ClaudeReader extends Reader {
     const replaced = [...this.wakeups].flatMap((id) => this.over(id, 'stopped'));
     if (held.rawInput?.stop === true || !(result.scheduledFor > 0)) return replaced;
     this.wakeups.add(held.id);
-    this.once.add(held.id);
+    this.lastFrom.set(held.id, 0);
     return [...replaced, ...this.starts(held.id, held.parent, { kind: 'schedule', next: instant(result.scheduledFor), asks, ...given({ label: held.rawInput?.reason }) })];
   }
 }

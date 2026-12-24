@@ -15,9 +15,10 @@ import {
 } from '@agentshouse/session-content';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Answer, type Received } from './double.ts';
-import { emit, hostKit, lastCall, textPart, type Hosted } from './environment.ts';
+import { clocked, emit, hostKit, lastCall, textPart, type Hosted, type Hosting } from './environment.ts';
 import { gate, held, killed, next } from './holders.ts';
 
 const CLAUDE = 'claude-agent-acp';
@@ -29,8 +30,8 @@ const CHILD = '$SESSION-child';
 const HELPER = 'call-helper';
 const TASK = 'task-helper';
 
-async function opened(kind: string): Promise<Hosted> {
-  const hosted = await hostKit([{ harness: kind }]);
+async function opened(kind: string, hosting: Hosting = {}): Promise<Hosted> {
+  const hosted = await hostKit([{ harness: kind }], hosting);
   hosted.call({ kind: 'open', mode: null });
   await hosted.result(lastCall());
   return hosted;
@@ -492,6 +493,18 @@ it('ends the sub-agents and jobs of the process an error ended inside a turn tha
   expect(contentOf(end!).jobs).toEqual([job('job-1', 'shell', 'ended', ALONE)]);
 });
 
+it('keeps a job its harness tells of after a turn that went on past an error with that turn', async () => {
+  const hosted = await opened(CODEX);
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail Overloaded' }));
+  await writeFile(join(hosted.home, 'unscripted'), `@say went on\n@unprompted 100 ${spawned('job-late')}`);
+  hosted.call({ kind: 'message', text: '@say launched', first: false });
+
+  const [end] = await ends(hosted, 1);
+  expect(contentOf(end!)).not.toHaveProperty('jobs');
+  await until(() => hosted.background[0]);
+  expect(hosted.background.map((sent) => [idOf(sent, 'turn'), jobsAfter(sent)])).toEqual([[idOf(end!, 'turn'), [job('job-late', 'shell', 'running', ALONE)]]]);
+});
+
 it("writes a running turn's sub-agents, what they said so far and its jobs once the owner becomes watched", async () => {
   const hosted = await opened(CODEX);
   const told = update({ sessionUpdate: 'usage_update', used: 7, size: 9 });
@@ -626,6 +639,21 @@ it.each([
   expect(hosted.background).toEqual([]);
 });
 
+it('sends a schedule Grok Build tells of as it opens again for a turn that goes on past an error with that turn, and with no later one', async () => {
+  const hosted = await opened(GROK);
+  const deleted = emit('_x.ai/scheduled_task_deleted', { update: { sessionUpdate: 'scheduled_task_deleted', task_id: 'task-kept', reason: 'deleted' } });
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail Overloaded' }));
+  await writeFile(join(hosted.home, 'resume-tells'), KEPT);
+  await writeFile(join(hosted.home, 'unscripted'), `${deleted}\n@say went on`);
+  hosted.call({ kind: 'message', text: '@say launched\n@completed {}', first: false });
+
+  const [end] = await ends(hosted, 1);
+  expect(contentOf(end!).jobs).toEqual([{ ...GOES_ON[0], state: 'stopped', ended: AT }]);
+  expect(contentOf(end!).state.running).toEqual([]);
+  expect(await jobsIn(hosted, ['@say next'])).toBeUndefined();
+  expect(hosted.background).toEqual([]);
+});
+
 function byKey(jobs: readonly Job[]): Record<string, Job> {
   return Object.fromEntries(jobs.map((one) => [one.key, one]));
 }
@@ -728,6 +756,40 @@ it('ends a schedule that runs once with the turn that starts when it was due, an
     job('call-once', 'schedule', 'ended', { next, asks: 'Check once' }),
     job('call-hourly', 'schedule', 'running', { next: null, asks: 'Check hourly' }),
   ]);
+});
+
+const FIRES = fileURLToPath(new URL('./fixtures/events/claude-schedule-fires.jsonl', import.meta.url));
+const MADE = `@play ${FIRES} 0 23`;
+const FIRST_FIRING = `@play ${FIRES} 23 35`;
+const SECOND_FIRING = `@play ${FIRES} 35 47`;
+const DAY = 24 * 60 * 60 * 1000;
+
+it('ends a schedule that repeats as it fires for the last time, the first time seven days or more after Claude Code made it, and at no turn before', async () => {
+  const { shift, hosting } = await clocked();
+  const hosted = await opened(CLAUDE, hosting);
+  const minutely = (state: Job['state'], one: string | null, two: string | null) => [
+    job('toolu_1_0', 'schedule', state, { next: one, asks: 'say one' }),
+    job('toolu_1_1', 'schedule', state, { next: two, asks: 'say two' }),
+  ];
+  const later = job('call-later', 'schedule', 'running', { next: '2200-01-01T00:00:00.000Z', asks: 'Check later' });
+
+  const made = [MADE, ...scheduled('later', { recurring: true, nextFireAt: 7_258_118_400_000 }), `@unprompted 0 @gate day;${FIRST_FIRING};@gate week;${SECOND_FIRING}`];
+  expect(await jobsIn(hosted, made)).toEqual([...minutely('running', '2026-12-24T17:35:10.182Z', '2026-12-24T17:35:07.378Z'), later]);
+  await shift(DAY);
+  await gate(hosted, 'day');
+  await ends(hosted, 2);
+  await until(() => hosted.background[0]);
+  await shift(7 * DAY);
+  await jobsIn(hosted, ['@say on']);
+  await settle();
+  expect(byKey(hosted.background.flatMap(jobsAfter))).toEqual(byKey(minutely('running', null, null)));
+
+  await gate(hosted, 'week');
+  const turns = await ends(hosted, 4);
+  await until(() => byKey(hosted.background.flatMap(jobsAfter)).toolu_1_1?.state === 'ended');
+  expect(byKey(hosted.background.flatMap(jobsAfter))).toEqual(byKey(minutely('ended', null, null)));
+  expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(turns[0]!, 'turn')]));
+  await until(() => hosted.connection.oneWayCalls.some(({ state }) => (state as Turn['state'] | undefined)?.running.some(({ kind, count }) => kind === 'schedule' && count === 1)));
 });
 
 function wakes(id: string, input: Record<string, unknown>, answer: Record<string, unknown>): string[] {
