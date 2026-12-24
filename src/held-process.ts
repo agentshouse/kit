@@ -11,6 +11,7 @@ import { KIT_RELEASE } from './harnesses.ts';
 import { entryOf, type Entry, type HarnessEnd } from './holder-interface.ts';
 import { kitHome, socketDirectory } from './home.ts';
 import { holds, holdsNoMore, killMarked, killTree, processNaming } from './kill.ts';
+import { STARTED_BY } from './left-running.ts';
 import { lines } from './lines.ts';
 
 const HOLDERS = 'process-holders';
@@ -121,7 +122,7 @@ export class HeldProcess {
     const main = fileURLToPath(new URL(`./process-holder${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
     const child = spawn(process.execPath, [main, stream === null ? '' : streamOf(holder), holder.socket, logOf(holder), command, ...args], {
       cwd,
-      env: { ...env, [HOLDER]: holder.socket, ...(stream === null ? {} : { [stream]: streamOf(holder) }) },
+      env: { ...env, [STARTED_BY]: undefined, [HOLDER]: holder.socket, ...(stream === null ? {} : { [stream]: streamOf(holder) }) },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       detached: true,
     });

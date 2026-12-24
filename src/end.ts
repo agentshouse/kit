@@ -1,13 +1,13 @@
 import { forgetRejected } from './home.ts';
 import { installCommand } from './placement.ts';
-import { killDescendants } from './kill.ts';
+import { leaveNoneRunning } from './left-running.ts';
 import { recordPlannedRestart } from './planned-restart.ts';
 
 export const REPLACED = 'another Kit process started for this Environment';
 
 function exit(reason: string, status: number): never {
   process.stderr.write(`kit: ${reason}\n`);
-  killDescendants();
+  leaveNoneRunning();
   process.exit(status);
 }
 
