@@ -1298,7 +1298,8 @@ export class AgentSessions {
       agentSession.restedAt = agentSession.idleSince = Date.now();
       this.facts(agentSession);
       this.note(agentSession, { state: agentSession.state });
-      this.changed(agentSession);
+      this.tellActivity(agentSession, true);
+      this.kit.changed();
       this.timeIdleEnd(agentSession);
       void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
       return running.sessionId;
