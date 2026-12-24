@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { connected } from './bridge-wait.ts';
 import type { Message } from './events.ts';
 import { KIT_RELEASE } from './harnesses.ts';
-import { entryOf, HOLDER_INTERFACE, type Entry, type HarnessEnd } from './holder-interface.ts';
+import { entryOf, type Entry, type HarnessEnd } from './holder-interface.ts';
 import { kitHome, socketDirectory } from './home.ts';
-import { holds, holdsNoMore, killTree, processNaming } from './kill.ts';
+import { holds, holdsNoMore, killMarked, killTree, processNaming } from './kill.ts';
 import { lines } from './lines.ts';
 
 const HOLDERS = 'process-holders';
+const HOLDER = 'HOUSE_PROCESS_HOLDER';
 
 export interface Holder {
   socket: string;
@@ -45,7 +46,8 @@ async function forget(holder: Holder): Promise<void> {
 
 export async function endHolder(holder: Holder): Promise<void> {
   const pid = processNaming(holder.socket);
-  if (pid !== null) killTree({ pid });
+  if (pid === null) killMarked(`${HOLDER}=${holder.socket}`);
+  else killTree({ pid });
   await forget(holder);
 }
 
@@ -66,11 +68,12 @@ export async function ownEntries(holder: Holder): Promise<{ own: OwnEntry[]; log
   const own: OwnEntry[] = [];
   let logged = 0;
   for await (const line of log.readLines()) {
-    if (logged++ === 0 || !(line.startsWith('>') || line.startsWith('n'))) continue;
+    logged++;
+    if (!line.startsWith('>') && !line.startsWith('n')) continue;
     const { kind, acted, text } = entryOf(line);
     own.push({ acted, ...(kind === 'n' ? { note: JSON.parse(text) as Record<string, any> } : { message: JSON.parse(text) as Message }) });
   }
-  return { own, logged: logged - 1 };
+  return { own, logged };
 }
 
 export class HeldProcess {
@@ -82,6 +85,7 @@ export class HeldProcess {
   private readonly end: (cause: string) => void;
   private acting: Promise<void> = Promise.resolve();
   private runsOn = false;
+  private ending = false;
   private said = '';
 
   private constructor(holder: Holder, pid: number, socket: Socket) {
@@ -97,7 +101,7 @@ export class HeldProcess {
       if (this.runsOn) return;
       holdsNoMore(pid, false);
       resolve('the process that held the harness ended');
-      void forget(holder);
+      void (this.ending ? forget(holder) : endHolder(holder));
     });
   }
 
@@ -105,7 +109,7 @@ export class HeldProcess {
     const holder = { socket: join(socketDirectory(), `${randomUUID()}.sock`), release: KIT_RELEASE };
     await mkdir(join(kitHome(), HOLDERS, holder.release), { recursive: true, mode: 0o700 });
     const main = fileURLToPath(new URL(`./process-holder${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
-    const child = spawn(process.execPath, [main, holder.socket, logOf(holder), command, ...args], { cwd, env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: true });
+    const child = spawn(process.execPath, [main, holder.socket, logOf(holder), command, ...args], { cwd, env: { ...env, [HOLDER]: holder.socket }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: true });
     const early = await new Promise<string | null>((resolve) => {
       child.once('message', () => resolve(null));
       child.once('exit', (code, signal) => resolve(`its process holder ended with ${code ?? signal}`));
@@ -132,18 +136,11 @@ export class HeldProcess {
   }
 
   read(act: (entry: Entry, at: number) => void | Promise<void>, failed: (error: Error) => void): void {
-    let spoken = false;
     const pending: string[] = [];
     const split = lines((line) => pending.push(line.slice(0, -1)));
     const take = async () => {
       for (const line of pending.splice(0)) {
         if (this.runsOn) return;
-        if (!spoken) {
-          const { interface: version } = JSON.parse(line) as { interface: unknown };
-          if (version !== HOLDER_INTERFACE) throw new Error(`its process holder speaks interface ${String(version)}, and this Kit ${HOLDER_INTERFACE}`);
-          spoken = true;
-          continue;
-        }
         const entry = entryOf(line);
         this.acted++;
         if (entry.kind === '!') this.said = entry.text.trim() || this.said;
@@ -176,10 +173,12 @@ export class HeldProcess {
   }
 
   kill(): void {
+    this.ending = true;
     killTree({ pid: this.pid });
   }
 
   private exited(how: HarnessEnd): void {
+    this.ending = true;
     this.end(endedWith(how, this.said));
     this.send('x');
   }

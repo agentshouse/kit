@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { chmodSync, openSync, readSync, rmSync, writeSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
-import { HOLDER_INTERFACE, type HarnessEnd } from './holder-interface.ts';
+import type { HarnessEnd } from './holder-interface.ts';
 import { lines } from './lines.ts';
 
 const CHUNK_BYTES = 1 << 16;
@@ -31,8 +31,6 @@ function end(how: HarnessEnd): void {
   append(`x${Date.now()} ${JSON.stringify(how)}`);
   ended = true;
 }
-
-append(JSON.stringify({ interface: HOLDER_INTERFACE }));
 
 const server = createServer((kit) => serve(kit));
 server.listen(socketPath, () => {

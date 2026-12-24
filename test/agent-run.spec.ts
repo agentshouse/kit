@@ -449,8 +449,11 @@ it("in the background of a Session waits on a held Run and a Run another Session
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
 });
 
-it('leaves with House the no-work waits of a Session process the stopping Kit ends, as at its Sandbox\'s stop, and reports none of them at its next start', async () => {
-  const hosted = await hostKit();
+it.each([
+  ['the stopping Kit ends', 'codex-acp', {}],
+  ["its Sandbox's stop ends, whose Kit hands it to no next one", 'claude-agent-acp', { HOUSE_KIT_SANDBOX: '1' }],
+])('leaves with House the no-work waits of a Session process %s, and reports none of them at its next start', async (_ends, harness, environment) => {
+  const hosted = await hostKit([{ harness }], { environment });
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
   told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });

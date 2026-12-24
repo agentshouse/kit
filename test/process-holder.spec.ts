@@ -1,30 +1,14 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { KIT_RELEASE } from '../src/harnesses.ts';
 import { entryOf } from '../src/holder-interface.ts';
-import { settle, until, type Received } from './double.ts';
-import { hostKit, lastCall, opened, outcome, type Hosted } from './environment.ts';
-import { held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
+import { settle, until } from './double.ts';
+import { hostKit, lastCall, outcome } from './environment.ts';
+import { CLAUDE, claude, ended, gate, held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
 import { alive, filesUnder } from './kit.ts';
-
-const CLAUDE = [{ harness: 'claude-agent-acp' }];
-
-function ended(hosted: Hosted): Received[] {
-  return hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
-}
-
-async function gate(hosted: Hosted, name: string): Promise<void> {
-  await writeFile(join(hosted.home, name), '');
-}
-
-async function claude(): Promise<Hosted> {
-  const hosted = await hostKit(CLAUDE);
-  await opened(hosted);
-  return hosted;
-}
 
 it('logs both directions of a Claude Code process in the order they came, in a log and at a socket its account alone reaches, and goes with the process, its log and its socket', async () => {
   const hosted = await claude();
@@ -33,9 +17,7 @@ it('logs both directions of a Claude Code process in the order they came, in a l
 
   await until(() => ended(hosted)[0]);
   const { pid, socket, log, entries } = await held(hosted);
-  expect(entries[0]).toBe('{"interface":1}');
   const messages = entries
-    .slice(1)
     .map(entryOf)
     .filter(({ kind }) => kind === '<' || kind === '>')
     .map(({ kind, text }) => ({ kind, message: JSON.parse(text) as Record<string, any> }));
@@ -63,7 +45,6 @@ it('keeps the value of a secret question answered before the restart out of its 
   hosted.call({ kind: 'message', text: `@secret ${createHash('sha256').update(secret).digest('hex')}\n@gate go`, first: false });
   const answers = async () =>
     (await held(hosted)).entries
-      .slice(1)
       .map(entryOf)
       .filter(({ kind, text }) => kind === '>' && (JSON.parse(text) as Record<string, unknown>).method === undefined);
   const answered = await until(async () => (await answers())[0]);
@@ -103,7 +84,7 @@ it('answers after the restart a secret question raised before it, its value in n
 });
 
 it('leaves none of a Session killed at any moment of its start', async () => {
-  const hosted = await hostKit(CLAUDE);
+  const hosted = await hostKit([{ harness: CLAUDE }]);
   const killed: string[] = [];
   // Each Session is killed fifteen milliseconds later into its start than the one before it, so the kills land before, during and after its process holder's start.
   for (let at = 0; at < 12; at++) {
@@ -116,6 +97,22 @@ it('leaves none of a Session killed at any moment of its start', async () => {
   for (const kill of killed) await hosted.result(kill);
   await settle();
   await noneHeld(hosted.home);
+});
+
+it('ends the harness of a process holder that dies, with its turn, and starts another for the next message', async () => {
+  const hosted = await claude();
+  hosted.call({ kind: 'message', text: '@say before\n@gate never', first: false });
+  const harness = (await until(async () => (await hosted.adapterLog()).find(({ method }) => method === 'session/prompt'))).pid as number;
+  const [holder] = holdersOf(hosted.home);
+
+  process.kill(holder!.pid, 'SIGKILL');
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ failed: expect.any(String) });
+  await until(() => !alive(harness));
+  await noneHeld(hosted.home);
+  hosted.call({ kind: 'message', text: '@say again', first: false });
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'again' });
+  await killed(hosted);
 });
 
 it.each([

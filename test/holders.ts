@@ -1,12 +1,28 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { HandedOver } from '../src/planned-restart.ts';
-import { until } from './double.ts';
-import type { Hosted } from './environment.ts';
+import { until, type Received } from './double.ts';
+import { hostKit, opened, type Hosted, type Hosting } from './environment.ts';
 import { runKit, stop } from './kit.ts';
 
 const HOLDERS = 'process-holders';
+
+export const CLAUDE = 'claude-agent-acp';
+
+export async function claude(hosting: Hosting = {}): Promise<Hosted> {
+  const hosted = await hostKit([{ harness: CLAUDE }], hosting);
+  await opened(hosted);
+  return hosted;
+}
+
+export function ended(hosted: Hosted): Received[] {
+  return hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
+}
+
+export async function gate(hosted: Hosted, name: string): Promise<void> {
+  await writeFile(join(hosted.home, name), '');
+}
 
 interface Named {
   pid: number;

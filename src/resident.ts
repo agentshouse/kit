@@ -118,7 +118,6 @@ async function endHolders(but: readonly HandedOver[]): Promise<void> {
 }
 
 async function takeOver(agentSessions: AgentSessions, handedOver: readonly HandedOver[]): Promise<string[]> {
-  // A Kit that dies from here on leaves no process holder named, since what it then did in one is in no record.
   recordPlannedRestart([]);
   await endHolders(handedOver);
   return agentSessions.takeOver(handedOver);
@@ -256,7 +255,7 @@ export async function resident(): Promise<void> {
       void stop(() => {
         removeInputs();
         process.kill(process.pid, signal);
-      });
+      }, process.env.HOUSE_KIT_SANDBOX !== '1');
     });
   }
   const unenrolled = () => {

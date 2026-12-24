@@ -28,7 +28,6 @@ function channel(held: HeldProcess, events: Events, request: (message: Message) 
   const pass = (message: Message) => {
     if (message.method === 'elicitation/create' && asksSecret(message.params as CreateElicitationRequest)) secrets.add(message.id);
     open?.enqueue(message as AnyMessage);
-    // What waits on an answer or a request takes it before the harness's next message is read, so a later read of the log follows the same order.
     return message.id === undefined ? undefined : settled();
   };
   return {
@@ -98,7 +97,15 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
   const repeated = Promise.withResolvers<void>();
   const goingOn = Promise.withResolvers<void>();
   const caughtUp = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<never>();
   let repeating = true;
+  let gone = false;
+
+  failed.promise.catch(() => undefined);
+  void held.ended.then((cause) => {
+    gone = true;
+    failed.reject(new Error(cause));
+  });
 
   const send = (message: Message) => held.write(message.id === undefined ? message : { ...message, id: `${prefix}${String(message.id)}` });
 
@@ -146,24 +153,28 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
           if (message !== null) await act(message, passing);
           return;
         }
+        if (gone) return;
         readAt(time);
-        if (repeating) await repeatOwn(at - 1);
-        const message = kind === '<' ? messageIn(text) : null;
-        if (message !== null) await act(message, passing);
-        if (at === position) {
-          await repeatOwn(at);
+        try {
+          if (repeating) await repeatOwn(at - 1);
+          const message = kind === '<' ? messageIn(text) : null;
+          if (message !== null) await act(message, passing);
+          if (at === position) {
+            await repeatOwn(at);
+            readAt(null);
+            repeated.resolve();
+            await goingOn.promise;
+            repeating = false;
+            for (const message of made.splice(0)) send(message);
+          }
+        } finally {
           readAt(null);
-          repeated.resolve();
-          await goingOn.promise;
-          repeating = false;
-          for (const message of made.splice(0)) send(message);
         }
-        readAt(null);
         if (at === logged) caughtUp.resolve();
       },
       (error) => {
         process.stderr.write(`kit: ${error.message}\n`);
-        repeated.reject(error);
+        failed.reject(error);
         held.kill();
       },
     );
@@ -172,10 +183,10 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
 
   return {
     stream,
-    repeated: repeated.promise,
+    repeated: Promise.race([repeated.promise, failed.promise]),
     goOn: () => {
       goingOn.resolve();
-      return Promise.race([caughtUp.promise, held.ended.then(() => undefined)]);
+      return Promise.race([caughtUp.promise, failed.promise]);
     },
   };
 }

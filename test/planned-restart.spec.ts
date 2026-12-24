@@ -1,4 +1,6 @@
 import type { Operation, Turn } from '@agentshouse/session-content';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -21,24 +23,17 @@ import {
   runs,
   textPart,
   type Hosted,
-  type Hosting,
 } from './environment.ts';
-import { held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
+import { CLAUDE, claude, ended, gate, held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
 import { accountOf, alive, runKit, temporaryDirectory } from './kit.ts';
 import { callUpdate, released, serveRelease } from './release.ts';
 
 const PLACED = '0.2.1-c000000000002';
-const CLAUDE = 'claude-agent-acp';
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
 const COUNTED = { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
+const CUT = '@gate more\n@say more\n@wait';
 const ALLOW = { outcome: { outcome: 'selected', optionId: 'allow' } };
-
-async function claude(hosting: Hosting = {}): Promise<Hosted> {
-  const hosted = await hostKit([{ harness: CLAUDE }], hosting);
-  await opened(hosted);
-  return hosted;
-}
 
 async function pair(): Promise<Hosted> {
   const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }]);
@@ -51,16 +46,8 @@ function starts(hosted: Hosted): Received[] {
   return hosted.turns.filter((turn) => turn.path === '/kit/turns/start');
 }
 
-function ended(hosted: Hosted): Received[] {
-  return hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
-}
-
 function parts(turn: Received): Turn['parts'] {
   return (turn.body as { content: Turn }).content.parts;
-}
-
-async function gate(hosted: Hosted, name: string): Promise<void> {
-  await writeFile(join(hosted.home, name), '');
 }
 
 async function running(hosted: Hosted, text: string, agentSession = 'agent-session-1', agent = 'agent-1'): Promise<string> {
@@ -288,6 +275,27 @@ it('writes a steer the harness had not answered at the restart no second time, a
   await gate(hosted, 'go');
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'steeredfirst' });
   expect(await steers(hosted)).toEqual(['@say steered']);
+  await killed(hosted);
+});
+
+it.each(['other-model', 'other-effort'])("asks the harness for the model and the effort of one call of House once, with %s unanswered at the restart, and returns the call's result once House sends it again", async (unanswered) => {
+  const hosted = await claude();
+  const settings = async () =>
+    (await hosted.adapterLog()).filter(({ method }) => method === 'session/set_config_option').flatMap(({ params }) => [(params as { value: string }).value].filter((value) => value.startsWith('other-')));
+  const chosen = { kind: 'option', model: 'other-model', effort: 'other-effort' } as const;
+  await writeFile(join(hosted.home, 'hold-option'), unanswered);
+  hosted.call(chosen);
+  const call = lastCall();
+  await until(async () => (await settings()).includes(unanswered));
+
+  await next(hosted);
+  hosted.call({ ...chosen, input_id: call });
+  await settle();
+  expect(hosted.results.map((result) => idOf(result, 'call'))).not.toContain(call);
+  await rm(join(hosted.home, 'hold-option'));
+
+  expect(await hosted.result(call)).toEqual({});
+  expect(await settings()).toEqual(['other-model', 'other-effort']);
   await killed(hosted);
 });
 
@@ -565,15 +573,17 @@ it.each<[string, (hosted: Hosted, handed: HandedOver) => Promise<void>, string]>
   ['a process holder that is gone', async (hosted, { socket }) => process.kill(holdersOf(hosted.home).find((holder) => holder.socket === socket)!.pid, 'SIGKILL') && undefined, 'was not taken over'],
   ['a process holder of another interface version', (hosted) => rewritten(hosted, () => ({ interface: 2 })), 'its process holder speaks interface 2, and this Kit 1'],
   ['a log the Kit cannot open', (hosted, handed) => chmod(logOf(hosted, handed), 0o000), 'EACCES'],
-  ['a log with a line that is no entry', (hosted, handed) => brokenLine(logOf(hosted, handed)), 'its process holder’s log holds a line that is no entry'],
+  ['a process holder that ends as its log is read', dying, 'the process that held the harness ended'],
+  ['a log with a line that is no entry', (hosted, handed) => brokenLine(logOf(hosted, handed), (text) => text.indexOf('\n<')), 'its process holder’s log holds a line that is no entry'],
+  ['a log with a line that is no entry past what the earlier Kit read of it', saidMore, 'its process holder’s log holds a line that is no entry'],
   ['a log that ends before what the earlier Kit read of it', (hosted) => rewritten(hosted, ({ acted }) => ({ acted: acted + 10_000 })), 'its process holder’s log ends before what the earlier Kit read of it'],
   ['a bridge path something else holds', (_hosted, { bridge }) => mkdir(bridge), 'EISDIR'],
   ['a Git port another process listens at', (_hosted, { git_port }) => listening(git_port), 'EADDRINUSE'],
 ])('ends the process and its holder at %s, that Session alone, and takes the other over', async (_failure, failing, cause) => {
   const hosted = await pair();
-  await running(hosted, '@wait');
+  await running(hosted, CUT);
   const turn = await running(hosted, '@say one\n@gate go\n@say two', 'agent-session-2', 'agent-2');
-  const harness = (await until(async () => (await hosted.adapterLog()).find(({ text }) => text === '@wait'))).pid as number;
+  const harness = (await until(async () => (await hosted.adapterLog()).find(({ text }) => text === CUT))).pid as number;
 
   await next(hosted, () => failing(hosted, record(hosted.home).find(({ session }) => session === 'agent-session-1')!));
 
@@ -591,11 +601,45 @@ it.each<[string, (hosted: Hosted, handed: HandedOver) => Promise<void>, string]>
   await killed(hosted, 'agent-session-1', 'agent-session-2');
 });
 
-async function brokenLine(log: string): Promise<void> {
+async function brokenLine(log: string, found: (text: string) => number): Promise<void> {
   const text = await readFile(log, 'utf8');
-  const at = text.indexOf('\n<') + 1;
+  const at = found(text) + 1;
   await writeFile(log, `${text.slice(0, at)}?${text.slice(at + 1)}`);
 }
+
+async function saidMore(hosted: Hosted, handed: HandedOver): Promise<void> {
+  const log = logOf(hosted, handed);
+  await gate(hosted, 'more');
+  await until(async () => (await readFile(log, 'utf8')).includes('"text":"more"'));
+  await brokenLine(log, (text) => text.lastIndexOf('\n<'));
+}
+
+async function dying(hosted: Hosted, handed: HandedOver): Promise<void> {
+  const { pid, log } = holdersOf(hosted.home).find(({ socket }) => socket === handed.socket)!;
+  process.kill(pid, 'SIGKILL');
+  await until(() => !alive(pid));
+  const holder = spawn(process.execPath, [fileURLToPath(new URL('./dying-holder.ts', import.meta.url)), handed.socket, log], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await once(holder.stdout, 'data');
+}
+
+it('times what a Session says after its takeover failed half way by the clock, not by the log it was reading', async () => {
+  const hosted = await claude();
+  await running(hosted, '@say one\n@wait');
+  await saying(hosted, 'one');
+
+  await next(hosted, async () => {
+    const { log } = await held(hosted);
+    await writeFile(log, (await readFile(log, 'utf8')).replace('{"turn":', '{"TURN":'));
+  });
+  const back = Date.now();
+  directed(hosted, '@say resumed');
+
+  const [resumed] = parts(await until(() => ended(hosted)[0]));
+  expect(hosted.kit.stderr()).toContain('kit: Session agent-session-1 was not taken over: ');
+  expect(resumed).toEqual(textPart('resumed'));
+  expect(Date.parse((resumed as { at: string }).at)).toBeGreaterThanOrEqual(back);
+  await killed(hosted);
+});
 
 it('takes over Claude Code alone, the turn of another harness ending at the restart as it did', async () => {
   const hosted = await hostKit([{ harness: CLAUDE }, { harness: 'codex-acp' }]);

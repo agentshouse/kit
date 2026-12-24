@@ -68,8 +68,6 @@ type AgentSessionCall = Extract<KitCall, { session_id: string }>;
 
 type Said = Omit<KitCallOf<'message'>, 'kind' | 'message_id'> & { kind: 'message' | 'answer'; message_id: string | null };
 
-type Chosen = Pick<KitCallOf<'option'>, 'model' | 'effort'>;
-
 type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'mode' | 'afk'>;
 
 const EFFORT = 'thought_level';
@@ -374,6 +372,8 @@ interface Repeating {
   turns: Map<string, Turn>;
   images: Map<string, PendingImage>;
   steering: PromiseWithResolvers<unknown>[];
+  sets: string | null;
+  setting: Map<Fields, () => void>;
 }
 
 type Steered = Pick<Waiting, 'settle'> & { call: Pick<Said, 'input_id' | 'message_id' | 'first' | 'harness_session_id'> };
@@ -448,6 +448,7 @@ class AgentSession {
   readonly reportedRestart = Promise.withResolvers<void>();
   adopted: Promise<unknown> = Promise.resolve();
   readonly released = new AbortController();
+  readonly setBefore = new Map<string, Promise<void>>();
 
   constructor(id: string) {
     this.id = id;
@@ -659,7 +660,7 @@ export class AgentSessions {
     const holder = { socket: handed.socket, release: handed.release };
     const { own, logged: lines } = await ownEntries(holder);
     if (handed.acted > lines) throw new Error('its process holder’s log ends before what the earlier Kit read of it');
-    const repeating: Repeating = { own, reached: [], unconfirmed: [...handed.unconfirmed], turns: new Map(), images: new Map(), steering: [] };
+    const repeating: Repeating = { own, reached: [], unconfirmed: [...handed.unconfirmed], turns: new Map(), images: new Map(), steering: [], sets: null, setting: new Map() };
     agentSession.repeating = repeating;
     agentSession.reports = agentSession.reportedRestart.promise;
     agentSession.session = handed.harness_session;
@@ -691,12 +692,12 @@ export class AgentSessions {
     if (turns.join() !== handed.turns.join() || repeating.unconfirmed.length > 0) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
     running.bridge = await openBridgeAgain(this.kit.copies, this.kit.waits, agentSession.id, { socket: handed.bridge, port: handed.git_port });
     void adapter.exited.then(() => running.bridge.close());
-    void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
     agentSession.repeating = null;
     agentSession.adopted = agentSession.reports;
     agentSession.restedAt = agentSession.idleSince = Date.now();
     for (const { upload } of repeating.images.values()) upload();
     await taken.goOn();
+    void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
   }
 
   private repeat(agentSession: AgentSession, repeating: Repeating): Repeat {
@@ -717,11 +718,12 @@ export class AgentSessions {
         else if ('asked' in note) {
           const untold = repeating.unconfirmed.indexOf(askAct(note.asked));
           if (untold !== -1) repeating.unconfirmed.splice(untold, 1);
-        } else reached.push(note);
+        } else if ('sets' in note) repeating.sets = note.sets;
+        else reached.push(note);
       },
       request: (method, params) => {
         if (method === 'session/resume') running().reader.session = params.sessionId;
-        if (method === 'session/set_config_option') running().reader.requested(params.configId, params.value);
+        if (method === 'session/set_config_option') this.setsBefore(agentSession, repeating, params);
         if (method === '_session/steering') this.steeredBefore(agentSession, repeating);
         if (method !== 'session/prompt') return;
         const begun = reached.find((note) => 'turn' in note);
@@ -732,6 +734,7 @@ export class AgentSessions {
         if (method === 'initialize') running().adapter.initialized = result as InitializeResponse;
         if (method === 'session/new') running().reader.session = result!.sessionId;
         if (method === 'session/set_config_option' && error !== undefined) running().reader.refused(params.configId);
+        repeating.setting.get(params)?.();
         if (method === '_session/steering') repeating.steering.shift()!.resolve(error ?? result?.outcome);
         if (result?.configOptions !== undefined) this.options(agentSession, result.configOptions);
       },
@@ -768,6 +771,17 @@ export class AgentSessions {
       else if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
     };
     this.sends(agentSession, this.steered(agentSession, running, { call, settle }, asked, () => undefined));
+  }
+
+  private setsBefore(agentSession: AgentSession, repeating: Repeating, params: Fields): void {
+    const { reader, adapter } = agentSession.running!;
+    reader.requested(params.configId, params.value);
+    if (repeating.sets === null) return;
+    const answered = Promise.withResolvers<void>();
+    agentSession.setBefore.set(repeating.sets, answered.promise);
+    repeating.setting.set(params, answered.resolve);
+    adapter.connection.signal.addEventListener('abort', () => answered.resolve(), { once: true });
+    repeating.sets = null;
   }
 
   private note(agentSession: AgentSession, note: Fields): void {
@@ -1146,14 +1160,20 @@ export class AgentSessions {
     await running?.adapter.exited;
   }
 
-  private async option(agentSession: AgentSession, chosen: Chosen): Promise<void> {
+  private async option(agentSession: AgentSession, chosen: KitCallOf<'option'>): Promise<void> {
     while (agentSession.running === null && agentSession.sending !== null) await agentSession.sending;
     const running = agentSession.running;
     if (running === null) return;
     for (const [category, value] of [['model', chosen.model], [EFFORT, chosen.effort]] as const) {
       if (value === undefined) continue;
+      const sets = `${chosen.input_id} ${category}`;
+      const before = agentSession.setBefore.get(sets);
+      if (before !== undefined) {
+        await before;
+        continue;
+      }
       try {
-        const options = await this.setOption(running, agentSession.options ?? [], category, value);
+        const options = await this.setOption(running, agentSession.options ?? [], category, value, () => this.note(agentSession, { sets }));
         if (options === null) continue;
         this.options(agentSession, options);
       } catch (error) {
@@ -1162,11 +1182,12 @@ export class AgentSessions {
     }
   }
 
-  private async setOption(running: Running, options: SessionConfigOption[], category: string, value: string): Promise<SessionConfigOption[] | null> {
+  private async setOption(running: Running, options: SessionConfigOption[], category: string, value: string, writes: () => void = () => undefined): Promise<SessionConfigOption[] | null> {
     const option = options.find((candidate) => candidate.category === category);
     if (option === undefined && category === EFFORT) return null;
     const configId = option?.id ?? category;
     running.reader.requested(configId, value);
+    writes();
     try {
       const answered = await running.adapter.connection.agent.request('session/set_config_option', { sessionId: running.sessionId, configId, value });
       return answered.configOptions;
@@ -1453,7 +1474,6 @@ export class AgentSessions {
       try {
         return await this.kit.house.deliver(act, await asked, current);
       } catch (error) {
-        // House refused this Kit's wire, so the act stays the next Kit's to tell.
         if (unserved()) return never<KitActAnswer<Act>>();
         throw error;
       }
