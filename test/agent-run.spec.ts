@@ -1,6 +1,6 @@
 import { SESSION_META_KEY, type KitRunState } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { stringify } from 'yaml';
 import { WebSocket } from 'ws';
 import { settle, startHouse, until, type KitConnection, type Received } from './double.ts';
 import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
-import { holdersOf, killed, next, noneHeld } from './holders.ts';
+import { holdersOf, killed, next, noneHeld, started } from './holders.ts';
 import { accountOf, alive, runKit, stop, temporaryHome } from './kit.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -482,6 +482,57 @@ it.each<[string, (hosted: Hosted) => Promise<number>]>([
   await until(() => hosted.keeps[0]);
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
   expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').at(-1)!.body).not.toHaveProperty('waits');
+  await noneHeld(hosted.home);
+});
+
+function processesOf(account: string): number[] {
+  return readdirSync('/proc').flatMap((entry) => {
+    try {
+      return /^\d+$/u.test(entry) && readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0').includes(`HOME=${account}`) ? [Number(entry)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+it.each([
+  ['no work', false],
+  ['work', true],
+])('loses no wait that counts as %s of a Claude Code Session whose processes the supervisor ends with the Kit, and tells House of no turn that they failed, while the stopping Kit still leaves another Session\'s wait with House', async (_counts, work) => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }, { harness: 'codex-acp' }, { harness: 'claude-agent-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  hosted.call({ kind: 'message', session_id: 'agent-session-2', agent_id: 'agent-2', text: '@job job-1 house agent run -\n@runs\n@say waiting', first: true });
+  const connection = hosted.house.connections.at(-1)!;
+  const waits = () => new Map(waitings(connection).map(({ session, wait }) => [session, wait]));
+  await until(() => waits().size === 2 && hosted.turns.filter((turn) => turn.path === '/kit/turns/end').length === 2);
+  for (const [session, wait] of waits()) connection.send({ type: 'run', run: run(9), wait, state: 'working', work: session === 'agent-session-1' && work, name: 'rev-9' });
+  await settle();
+  const keeps: unknown[] = [];
+  hosted.house.route('POST', '/kit/waits/keep', async ({ body }) => {
+    keeps.push(body);
+    // Half a second lets the ended commands close their waits while the Kit still waits for this answer.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return { body: {} };
+  });
+  const kept = { session: 'agent-session-1', runs: [run(9)] };
+  for (const at of [3, 4]) {
+    await opened(hosted, `agent-session-${at}`, `agent-${at}`);
+    hosted.call({ kind: 'message', session_id: `agent-session-${at}`, agent_id: `agent-${at}`, text: '@gate never', first: true });
+  }
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 4);
+
+  for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  await hosted.kit.exited;
+  await started(hosted);
+
+  const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(-1);
+  expect(report!.body).toEqual({ planned: true, ...(work ? { waits: [{ session_id: 'agent-session-1', runs: [WAITED_RUN] }] } : {}) });
+  await until(() => keeps.length >= (work ? 1 : 2));
+  await settle();
+  expect(keeps.filter((body) => (body as typeof kept).session === kept.session)).toEqual(work ? [] : [kept]);
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toHaveLength(2);
   await noneHeld(hosted.home);
 });
 

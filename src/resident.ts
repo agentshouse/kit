@@ -207,6 +207,8 @@ export async function resident(): Promise<void> {
   const stop = async (then: () => void, handsOver = true): Promise<void> => {
     if (stopping) return;
     stopping = true;
+    waits.freeze();
+    agentSessions.leaves();
     recordPlannedRestart();
     await takingOver;
     if (handsOver) {
@@ -267,6 +269,7 @@ export async function resident(): Promise<void> {
   for (const { session } of handedOver) waits.returns(session, restartEnded.held.get(session) ?? []);
   takingOver = takeOver(agentSessions, handedOver);
   const takenOver = await takingOver;
+  for (const session of takenOver) waits.runsOn(session);
   const ended = restartEnded.waits(takenOver, handedOver.map(({ session }) => session));
   await house
     .deliver('kits/report-restart', {

@@ -478,6 +478,7 @@ export class AgentSessions {
   private readonly returns = new Map<string, Promise<void>>();
   private readonly allTakenOver = Promise.withResolvers<void>();
   private watched = false;
+  private leaving = false;
   private stopping = false;
   private idleWindowMs: number | null = null;
 
@@ -582,6 +583,10 @@ export class AgentSessions {
     if (!this.endable(agentSession)) return;
     await this.stop(agentSession);
     await this.deliver(agentSession, 'processes/end', null, () => ({ session: agentSession.id }));
+  }
+
+  leaves(): void {
+    this.leaving = true;
   }
 
   stopped(): void {
@@ -1368,6 +1373,7 @@ export class AgentSessions {
   }
 
   private exited(agentSession: AgentSession, running: Running, cause: string): void {
+    if (this.leaving) return;
     this.kit.waits.leave(agentSession.id, !running.killed).catch(logged);
     this.detach(agentSession, running);
     if (agentSession.turn !== null) {
@@ -1603,7 +1609,8 @@ export class AgentSessions {
       },
       async (error: unknown) => {
         if (running.adapter.connection.signal.aborted) {
-          this.end(agentSession, turn, exitedWith(running, await running.adapter.exited));
+          const cause = await running.adapter.exited;
+          if (!this.leaving) this.end(agentSession, turn, exitedWith(running, cause));
           return;
         }
         this.took(turn);
