@@ -12,6 +12,7 @@ export type Repository = NonNullable<KitRun['repository']>;
 export const REPOSITORIES = 'settings/repositories.md';
 
 const SCHEMED = /^[a-z][a-z0-9+.-]*:\/\//iu;
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 const SCP = /^(?:[^@/]+@)?([^:/]+):(.*)$/u;
 
 function located(url: string): { host: string; path: string } {
@@ -71,13 +72,27 @@ async function worktreeOf(clone: string, path: string, branch: string): Promise<
   throw new PlaceRefused(`${path} is not a worktree of ${clone} on ${branch}`);
 }
 
+function unnamed(url: string): PlaceRefused {
+  return new PlaceRefused(`the Room's ${REPOSITORIES} lists ${url} with a ref that is no branch name and no full commit`);
+}
+
 export function listedRef(document: string | null, url: string): string | null {
   const front = document === null ? null : frontmatter(document);
   const fields = (front === null ? null : parse(front, { schema: 'failsafe' })) as { repositories?: unknown } | null;
   const entries = Array.isArray(fields?.repositories) ? (fields.repositories as unknown[]) : [];
   const entry = entries.find((one): one is { url: string; ref?: unknown } => typeof one === 'object' && one !== null && (one as { url?: unknown }).url === url);
   if (entry === undefined) throw new PlaceRefused(`the Room's ${REPOSITORIES} lists no repository ${url}`);
-  return typeof entry.ref === 'string' && entry.ref !== '' ? entry.ref : null;
+  const ref = entry.ref ?? '';
+  if (typeof ref !== 'string') throw unnamed(url);
+  return ref === '' ? null : ref;
+}
+
+async function fetched(clone: string, url: string, ref: string | null): Promise<string> {
+  if (ref === null) return 'HEAD';
+  if (COMMIT.test(ref)) return ref;
+  const branch = `refs/heads/${ref}`;
+  if ((await run(clone, ['check-ref-format', branch])).status === 0) return branch;
+  throw unnamed(url);
 }
 
 export async function codeFolder(
@@ -93,11 +108,11 @@ export async function codeFolder(
     await worktreeOf(clone, code.path, code.branch);
     return code.path;
   }
-  const ref = await listed();
+  const ref = await fetched(clone, url, await listed());
   const branch = code.branch ?? name;
   const folder = join(`${clone}.worktrees`, branch);
   return serial(`repository:${clone}`, async () => {
-    await git(clone, ['fetch', 'origin', ref ?? 'HEAD']);
+    await git(clone, ['fetch', 'origin', ref]);
     await git(clone, ['worktree', 'add', '-b', branch, folder, 'FETCH_HEAD']);
     return folder;
   });

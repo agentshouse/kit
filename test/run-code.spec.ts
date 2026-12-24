@@ -60,7 +60,7 @@ function cloned(hosted: Hosted, url: string): string {
   return clone;
 }
 
-function listing(entries: Record<string, string>[]): string {
+function listing(entries: Record<string, unknown>[]): string {
   const lines = entries.flatMap((entry) => Object.entries(entry).map(([field, value], index) => `${index === 0 ? '  - ' : '    '}${field}: ${JSON.stringify(value)}`));
   return ['---', 'repositories:', ...lines, '---', '', 'The code this Room works on.', ''].join('\n');
 }
@@ -232,7 +232,7 @@ it("leaves a Run not started, naming the cause, where its clone is missing or it
     refused: "this Environment does not reach the Run's Room, so Kit has no folder to start it in",
   });
   listed(hosted, listing([{ url: app.url, ref: 'nowhere' }]));
-  expect(await opened(hosted, 5, notes, 'imp-5', { url: app.url, code: worktree() })).toEqual({ refused: expect.stringContaining("couldn't find remote ref nowhere") });
+  expect(await opened(hosted, 5, notes, 'imp-5', { url: app.url, code: worktree() })).toEqual({ refused: expect.stringContaining("couldn't find remote ref refs/heads/nowhere") });
   listed(hosted, listing([{ url: app.url }]));
   expect(await opened(hosted, 6, notes, 'imp-6', { url: app.url, code: worktree('taken') })).toEqual({
     refused: expect.stringMatching(/\nfatal: a branch named 'taken' already exists$/u),
@@ -246,6 +246,31 @@ it("leaves a Run not started, naming the cause, where its clone is missing or it
 
   expect(await logged(hosted, 'session/new')).toHaveLength(0);
   expect(worktrees(clone)).toHaveLength(2);
+});
+
+it("takes a listed ref as a branch of origin or a full commit, and leaves a Run whose list names anything else not started, in one line naming the entry where it is no branch name, with the clone as it was", async () => {
+  const named = ['release:refs/heads/mine', '+release:refs/tags/kept', ['release'], { name: 'release' }];
+  const unfound = ['--depth=1', 'refs/heads/release', 'v1'];
+  const { hosted, notes } = await staged([...named, ...unfound].map(() => ({})));
+  const app = await origin();
+  git(app.url, 'tag', 'v1', 'release');
+  const clone = join(repositories(hosted), 'app');
+  git(tmpdir(), 'clone', '--quiet', '--no-tags', `file://${app.url}`, clone);
+  const kept = () => [git(clone, 'for-each-ref'), git(clone, 'config', '--local', '--list'), git(clone, 'rev-parse', '--is-shallow-repository'), worktrees(clone)];
+  const before = kept();
+
+  const answers: unknown[] = [];
+  for (const [index, ref] of [...named, ...unfound].entries()) {
+    listed(hosted, listing([{ url: app.url, ref }]));
+    answers.push(await opened(hosted, index + 1, notes, `imp-${index + 1}`, { url: app.url, code: { kind: 'new_worktree' } }));
+  }
+
+  expect(answers).toEqual([
+    ...named.map(() => ({ refused: `the Room's settings/repositories.md lists ${app.url} with a ref that is no branch name and no full commit` })),
+    ...unfound.map((ref) => ({ refused: expect.stringContaining(`couldn't find remote ref refs/heads/${ref}`) })),
+  ]);
+  expect(kept()).toEqual(before);
+  expect(await logged(hosted, 'session/new')).toHaveLength(0);
 });
 
 it("takes a clone whose origin names the Run's repository by one host and path in its https, ssh or scp form, with or without a user, a port or a trailing .git, and no clone of the same path on another host", async () => {
