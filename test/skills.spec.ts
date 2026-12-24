@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSkills } from '@agentshouse/skills';
 import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished } from 'vitest';
@@ -22,8 +22,10 @@ const PACKAGE_ROOT = fileURLToPath(new URL(`../node_modules/${PACKAGE}/`, import
 const SKILL_SET = join(PACKAGE_ROOT, 'set');
 const UPSTREAM = listSkills().map((skill) => skill.name);
 const [FIRST, SECOND] = UPSTREAM;
-const SKILL_PAGE = 'house-errand';
-const NAMES = [...UPSTREAM, SKILL_PAGE].sort();
+const HOUSE_SET = join(PACKAGE_ROOT, 'house');
+const PACKAGED = (await readdir(HOUSE_SET)).sort();
+const ERRAND = 'house-errand';
+const NAMES = [...UPSTREAM, ...PACKAGED, ERRAND].sort();
 const RECORD = 'skill-set.json';
 const PRIVATE_ROOM = 'r_private';
 
@@ -36,14 +38,9 @@ interface Recorded {
 
 let own: OwnSkills = {};
 
-function skillPage(origin: string): string {
-  return `---\nname: ${SKILL_PAGE}\ndescription: Runs a House errand.\n---\n# House errand\n\nRuns a House errand.\n\nStart at ${origin}/app/new.git and send the User ${origin}/sign-up.\n`;
+function errand(origin: string): string {
+  return `---\nname: ${ERRAND}\ndescription: Runs a House errand.\n---\n# House errand\n\nRuns a House errand.\n\nStart at ${origin}/app/new.git and send the User ${origin}/sign-up.\n`;
 }
-
-const PAGES: Record<string, string> = {
-  'skills/errand.md': skillPage('<origin>'),
-  'agent-functions/weekly.md': '---\ndescription: Sums up the week.\ninput: ""\n---\n# Weekly\n\nSums up the week.\n',
-};
 
 let plantedRoot: string;
 let planted: Record<string, string>;
@@ -52,11 +49,8 @@ beforeAll(async () => {
   plantedRoot = await mkdtemp(join(tmpdir(), 'kit-skills-'));
   const copy = join(plantedRoot, 'skills');
   await cp(PACKAGE_ROOT, copy, { recursive: true });
-  await rm(join(copy, 'guide', 'skills'), { recursive: true, force: true });
-  for (const [path, text] of Object.entries(PAGES)) {
-    await mkdir(dirname(join(copy, 'guide', path)), { recursive: true });
-    await writeFile(join(copy, 'guide', path), text);
-  }
+  await mkdir(join(copy, 'house', ERRAND));
+  await writeFile(join(copy, 'house', ERRAND, 'SKILL.md'), errand('<origin>'));
   planted = { KIT_SKILLS_PACKAGE: copy, NODE_OPTIONS: `--import=${fileURLToPath(new URL('./planted-skills.ts', import.meta.url))}` };
 });
 
@@ -188,25 +182,29 @@ it("installs every Skill of the package at the version the Kit pins, file for fi
   expect(await recorded(hosted.home)).toEqual(record(hosted.house.origin, NAMES));
 });
 
-it("installs every Guide page the package labels a Skill as that Skill under its name, its SKILL.md the page with the Building's control origin filled in, and no other page", async () => {
+it("installs for all each of House's own Skills the package exports, under its name, its SKILL.md the package's with the Building's control origin filled in", async () => {
+  expect(PACKAGED.length).toBeGreaterThan(0);
+
   const hosted = await host();
   await placed(hosted.home);
 
-  expect(await tree(skills(hosted.home, SKILL_PAGE))).toEqual(['SKILL.md']);
-  expect(await readFile(join(skills(hosted.home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe(skillPage(hosted.house.origin));
-  expect(await realpath(claude(hosted.home, SKILL_PAGE))).toBe(await realpath(skills(hosted.home, SKILL_PAGE)));
-  await absent(skills(hosted.home, 'errand'));
-  await absent(skills(hosted.home, 'weekly'));
-  expect((await recorded(hosted.home))!.names).toContain(SKILL_PAGE);
+  for (const name of PACKAGED) {
+    const packaged = await readFile(join(HOUSE_SET, name, 'SKILL.md'), 'utf8');
+    expect(await tree(skills(hosted.home, name)), name).toEqual(['SKILL.md']);
+    expect(await readFile(join(skills(hosted.home, name), 'SKILL.md'), 'utf8'), name).toBe(packaged.replaceAll('<origin>', hosted.house.origin));
+  }
+  expect(await tree(skills(hosted.home, ERRAND))).toEqual(['SKILL.md']);
+  expect(await readFile(join(skills(hosted.home, ERRAND), 'SKILL.md'), 'utf8')).toBe(errand(hosted.house.origin));
 });
 
 it("installs for all exactly the names House's catalogue answers, page by page: a User's own by name, one ask each, one of a built-in's name in that built-in's place, and no Skill of the package the catalogue leaves out", async () => {
   own = { [OWN]: OWN_FILES, [FIRST]: { 'SKILL.md': 'my own first\n' } };
 
-  const hosted = await host({}, NAMES.filter((name) => name !== SECOND));
+  const listed = NAMES.filter((name) => name !== SECOND && name !== PACKAGED[0]);
+  const hosted = await host({}, listed);
   await placed(hosted.home);
 
-  const names = [...NAMES.filter((name) => name !== SECOND), OWN].sort();
+  const names = [...listed, OWN].sort();
   expect((await readdir(skills(hosted.home))).sort()).toEqual(names);
   expect((await readdir(claude(hosted.home))).sort()).toEqual(names);
   expect(await tree(skills(hosted.home, OWN))).toEqual(['SKILL.md', join('steps', 'first.md')]);
@@ -214,6 +212,7 @@ it("installs for all exactly the names House's catalogue answers, page by page: 
   expect(await tree(skills(hosted.home, FIRST))).toEqual(['SKILL.md']);
   expect(await readFile(join(skills(hosted.home, FIRST), 'SKILL.md'), 'utf8')).toBe('my own first\n');
   await absent(skills(hosted.home, SECOND));
+  await absent(skills(hosted.home, PACKAGED[0]!));
   expect(await recorded(hosted.home)).toEqual(record(hosted.house.origin, names));
   const pages = Array.from({ length: Math.ceil(names.length / 4) }, (_, page) => ({ op: 'skill', ...(page === 0 ? {} : { cursor: String(page * 4) }), long: true }));
   expect(pages.length).toBeGreaterThan(1);
@@ -280,14 +279,14 @@ it("installs a User's own skill's attachment House answers by its download link 
 it("installs for a list only its names, House's from the package and a User's own by name, and none the catalogue does not hold", async () => {
   own = { [OWN]: OWN_FILES };
 
-  const hosted = await host({ skills: [SECOND, OWN, 'nowhere', SKILL_PAGE] });
+  const hosted = await host({ skills: [SECOND, OWN, 'nowhere', ERRAND] });
   await placed(hosted.home);
 
-  const names = [SECOND, OWN, SKILL_PAGE].sort();
+  const names = [SECOND, OWN, ERRAND].sort();
   expect((await readdir(skills(hosted.home))).sort()).toEqual(names);
   expect(await tree(skills(hosted.home, SECOND))).toEqual(await tree(join(SKILL_SET, SECOND)));
   expect(await readFile(join(skills(hosted.home, OWN), 'SKILL.md'), 'utf8')).toBe(OWN_FILES['SKILL.md']);
-  expect(await readFile(join(skills(hosted.home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe(skillPage(hosted.house.origin));
+  expect(await readFile(join(skills(hosted.home, ERRAND), 'SKILL.md'), 'utf8')).toBe(errand(hosted.house.origin));
   expect(await recorded(hosted.home)).toEqual(record(hosted.house.origin, names));
 });
 
@@ -322,7 +321,7 @@ it('makes no per-skill link when the Claude skill directory already resolves to 
   expect(await recorded(home)).toEqual(record(hosted.house.origin, NAMES));
 });
 
-it("leaves a skill directory or link the record does not name untouched and installs nothing under its name, a Skill page's and a User's own skill's names among them", async () => {
+it("leaves a skill directory or link the record does not name untouched and installs nothing under its name, one of House's own Skills' and a User's own skill's names among them", async () => {
   own = { [OWN]: OWN_FILES };
   const home = await temporaryHome();
   await mkdir(skills(home, FIRST), { recursive: true });
@@ -330,8 +329,8 @@ it("leaves a skill directory or link the record does not name untouched and inst
   await mkdir(claude(home), { recursive: true });
   await mkdir(join(home, 'elsewhere'));
   await symlink(join(home, 'elsewhere'), claude(home, SECOND));
-  await mkdir(skills(home, SKILL_PAGE), { recursive: true });
-  await writeFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), "the owner's errand\n");
+  await mkdir(skills(home, ERRAND), { recursive: true });
+  await writeFile(join(skills(home, ERRAND), 'SKILL.md'), "the owner's errand\n");
   await mkdir(skills(home, OWN), { recursive: true });
   await writeFile(join(skills(home, OWN), 'SKILL.md'), "the owner's review\n");
 
@@ -342,12 +341,12 @@ it("leaves a skill directory or link the record does not name untouched and inst
   await absent(claude(home, FIRST));
   expect(await readlink(claude(home, SECOND))).toBe(join(home, 'elsewhere'));
   await absent(skills(home, SECOND));
-  expect(await readFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe("the owner's errand\n");
-  await absent(claude(home, SKILL_PAGE));
+  expect(await readFile(join(skills(home, ERRAND), 'SKILL.md'), 'utf8')).toBe("the owner's errand\n");
+  await absent(claude(home, ERRAND));
   expect(await tree(skills(home, OWN))).toEqual(['SKILL.md']);
   expect(await readFile(join(skills(home, OWN), 'SKILL.md'), 'utf8')).toBe("the owner's review\n");
   await absent(claude(home, OWN));
-  expect(await recorded(home)).toEqual(record(hosted.house.origin, NAMES.filter((name) => name !== FIRST && name !== SECOND && name !== SKILL_PAGE)));
+  expect(await recorded(home)).toEqual(record(hosted.house.origin, NAMES.filter((name) => name !== FIRST && name !== SECOND && name !== ERRAND)));
 });
 
 it("replaces what it installed when the setting changes, by house settings and by House's settings call, never touching the owner's folder of a listed name", async () => {
@@ -435,16 +434,16 @@ it('keeps an installed skill as the owner edited it while the Kit release and th
   serveLogin(house, 'environment-one', 'ahk_first');
   await logIn(house, home, planted);
   await writeFile(join(skills(home, FIRST), 'SKILL.md'), "the owner's own skill\n");
-  await writeFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), "the owner's own errand\n");
+  await writeFile(join(skills(home, ERRAND), 'SKILL.md'), "the owner's own errand\n");
   serveLogin(house, 'environment-one', 'ahk_second');
 
   await logIn(house, home, planted);
 
   expect(await readFile(join(skills(home, FIRST), 'SKILL.md'), 'utf8')).toBe("the owner's own skill\n");
-  expect(await readFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe("the owner's own errand\n");
+  expect(await readFile(join(skills(home, ERRAND), 'SKILL.md'), 'utf8')).toBe("the owner's own errand\n");
 });
 
-it("fills the Skill pages in again with the other Building's control origin when the Kit logs in to another Building on the same Kit release", async () => {
+it("fills House's own Skills in again with the other Building's control origin when the Kit logs in to another Building on the same Kit release", async () => {
   const first = await startHouse();
   const second = await startHouse();
   served(first);
@@ -458,7 +457,7 @@ it("fills the Skill pages in again with the other Building's control origin when
   const { exit } = await logIn(second, home, planted);
 
   expect(exit).toBe(0);
-  expect(await readFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe(skillPage(second.origin));
+  expect(await readFile(join(skills(home, ERRAND), 'SKILL.md'), 'utf8')).toBe(errand(second.origin));
   expect((await readdir(skills(home))).sort()).toEqual(NAMES);
   expect(await recorded(home)).toEqual(record(second.origin, NAMES));
 });
@@ -470,7 +469,7 @@ it('replaces only the names an earlier Kit release recorded when a new version s
   await placed(home);
   await writeFile(join(skills(home, FIRST), 'SKILL.md'), "the owner's own skill\n");
   await writeFile(join(skills(home, FIRST), 'notes.md'), 'an added file\n');
-  await writeFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), "the owner's own errand\n");
+  await writeFile(join(skills(home, ERRAND), 'SKILL.md'), "the owner's own errand\n");
   await writeFile(join(skills(home, OWN), 'SKILL.md'), 'edited\n');
   await rm(claude(home, SECOND));
   await mkdir(skills(home, 'retired'));
@@ -484,7 +483,7 @@ it('replaces only the names an earlier Kit release recorded when a new version s
 
   expect(await readFile(join(skills(home, FIRST), 'SKILL.md'), 'utf8')).toBe(await readFile(join(SKILL_SET, FIRST, 'SKILL.md'), 'utf8'));
   await absent(join(skills(home, FIRST), 'notes.md'));
-  expect(await readFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe(skillPage(restarted.house.origin));
+  expect(await readFile(join(skills(home, ERRAND), 'SKILL.md'), 'utf8')).toBe(errand(restarted.house.origin));
   expect(await readFile(join(skills(home, OWN), 'SKILL.md'), 'utf8')).toBe(OWN_FILES['SKILL.md']);
   expect(await readlink(claude(home, SECOND))).toBe(join('..', '..', '.agents', 'skills', SECOND));
   await absent(skills(home, 'retired'));
@@ -514,19 +513,19 @@ it("replaces what an earlier Kit release installed even when House's catalogue a
   expect(await recorded(home)).toEqual(first);
 });
 
-it("brings the package's set with a new Kit release: a Skill the package dropped leaves both directories and one it added arrives, a Skill page among them", async () => {
+it("brings the package's set with a new Kit release: a Skill the package dropped leaves both directories and one it added arrives, one of House's own among them", async () => {
   const hosted = await host();
   const home = hosted.home;
   await placed(home);
   const added = UPSTREAM.at(-1)!;
   await rm(skills(home, added), { recursive: true });
   await rm(claude(home, added));
-  await rm(skills(home, SKILL_PAGE), { recursive: true });
-  await rm(claude(home, SKILL_PAGE));
+  await rm(skills(home, ERRAND), { recursive: true });
+  await rm(claude(home, ERRAND));
   await mkdir(skills(home, 'dropped-upstream'));
   await writeFile(join(skills(home, 'dropped-upstream'), 'SKILL.md'), 'an earlier upstream skill\n');
   await symlink(join('..', '..', '.agents', 'skills', 'dropped-upstream'), claude(home, 'dropped-upstream'));
-  const earlier = [...NAMES.filter((name) => name !== added && name !== SKILL_PAGE), 'dropped-upstream'].sort();
+  const earlier = [...NAMES.filter((name) => name !== added && name !== ERRAND), 'dropped-upstream'].sort();
   await writeFile(join(home, RECORD), JSON.stringify({ version: '0.2.1-c000000000000', names: earlier }));
 
   const restarted = await restart(hosted);
@@ -536,8 +535,8 @@ it("brings the package's set with a new Kit release: a Skill the package dropped
   await absent(claude(home, 'dropped-upstream'));
   expect(await tree(skills(home, added))).toEqual(await tree(join(SKILL_SET, added)));
   expect(await realpath(claude(home, added))).toBe(await realpath(skills(home, added)));
-  expect(await readFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe(skillPage(restarted.house.origin));
-  expect(await realpath(claude(home, SKILL_PAGE))).toBe(await realpath(skills(home, SKILL_PAGE)));
+  expect(await readFile(join(skills(home, ERRAND), 'SKILL.md'), 'utf8')).toBe(errand(restarted.house.origin));
+  expect(await realpath(claude(home, ERRAND))).toBe(await realpath(skills(home, ERRAND)));
   expect((await readdir(skills(home))).sort()).toEqual(NAMES);
   expect(await recorded(home)).toEqual(record(restarted.house.origin, NAMES));
 });
@@ -571,7 +570,7 @@ it('places every skill all selects at house login in the home of whoever runs it
   for (const name of NAMES) {
     expect(await realpath(claude(home, name))).toBe(await realpath(skills(home, name)));
   }
-  expect(await readFile(join(skills(home, SKILL_PAGE), 'SKILL.md'), 'utf8')).toBe(skillPage(house.origin));
+  expect(await readFile(join(skills(home, ERRAND), 'SKILL.md'), 'utf8')).toBe(errand(house.origin));
   expect(await recorded(home)).toEqual(record(house.origin, NAMES));
 });
 

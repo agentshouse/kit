@@ -3,11 +3,9 @@ import { cp, lstat, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/prom
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import type { KitSkills } from '@agentshouse/kit-wire';
-import { GUIDE, listSkills, readSkill } from '@agentshouse/skills';
-import { parse } from 'yaml';
+import { HOUSE_SKILLS, listSkills, readSkill } from '@agentshouse/skills';
 import { KIT_RELEASE } from './harnesses.ts';
 import { fetched } from './files.ts';
-import { frontmatter } from './frontmatter.ts';
 import { kitHome, readConfiguration, readEnrolment, readHome, SKILLS_RECORD, writeHome } from './home.ts';
 import { answerDocument, environmentTool } from './mcp.ts';
 import { dropped, emptyDropped, put } from './read-only.ts';
@@ -120,29 +118,14 @@ async function present(path: string): Promise<boolean> {
   }
 }
 
-function skillName(text: string): string | undefined {
-  const front = frontmatter(text);
-  const fields = (front === null ? null : parse(front)) as { name?: unknown; description?: unknown } | null;
-  return typeof fields?.name === 'string' && typeof fields.description === 'string' ? fields.name : undefined;
-}
-
 function houseSkills(origin: string): Map<string, Skill> {
   const upstream = listSkills().map(({ name, directory }) => ({
     name,
     files: Object.fromEntries(readSkill(name).map(({ path, content }) => [path, content])),
     place: (destination: string) => cp(directory, destination, { recursive: true }),
   }));
-  const pages = GUIDE.flatMap(({ text }) => {
-    const name = skillName(text);
-    if (name === undefined) return [];
-    const entry = text.replaceAll(ORIGIN, origin);
-    const place = async (destination: string) => {
-      await mkdir(destination);
-      await writeFile(join(destination, ENTRY), entry);
-    };
-    return [{ name, files: { [ENTRY]: entry }, place }];
-  });
-  return new Map([...upstream, ...pages].map((skill) => [skill.name, skill]));
+  const own = HOUSE_SKILLS.map(({ name, text }) => ownSkill(name, { [ENTRY]: text.replaceAll(ORIGIN, origin) }));
+  return new Map([...upstream, ...own].map((skill) => [skill.name, skill]));
 }
 
 function ownSkill(name: string, files: Readonly<Record<string, SkillFile>>): Skill {
