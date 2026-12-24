@@ -35,7 +35,7 @@ export interface Harness {
   login: { args: string[]; code: 'show' } | { args: string[]; code: 'collect'; rejected: string };
   key: KeySettings;
   air: string[];
-  outlivesRestart: boolean;
+  stream: string | null;
 }
 
 const HOUSE_EXECUTABLES = /^host_executable\(name = "house", paths = (\[.*\])\)$/m;
@@ -157,7 +157,7 @@ export const HARNESSES: Record<string, Harness> = {
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: CODEX_KEY,
     air: ['asyncTasks', 'nativeSubagentSessions', 'sessionFailure'],
-    outlivesRestart: false,
+    stream: 'HOUSE_KIT_CODEX_STREAM',
   },
   'claude-agent-acp': {
     name: 'Claude Code',
@@ -198,7 +198,7 @@ export const HARNESSES: Record<string, Harness> = {
     login: { args: ['auth', 'login', '--claudeai'], code: 'collect', rejected: 'Invalid code' },
     key: CLAUDE_KEY,
     air: ['asyncTasks', 'sessionFailure'],
-    outlivesRestart: true,
+    stream: null,
   },
   'grok-build': {
     name: 'Grok Build',
@@ -219,7 +219,7 @@ export const HARNESSES: Record<string, Harness> = {
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: GROK_KEY,
     air: ['asyncTasks'],
-    outlivesRestart: false,
+    stream: null,
   },
 };
 

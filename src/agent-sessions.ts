@@ -213,6 +213,8 @@ function unbridged(error: unknown): string {
   return (finalRefusal(error) ? ENDED[refusalOf(error.text)?.code ?? ''] : undefined) ?? NO_CONNECTION;
 }
 
+const ASKING = new Set(['session/request_permission', 'elicitation/create', '_x.ai/exit_plan_mode', '_x.ai/ask_user_question']);
+
 const GROK_PLAN = {
   parse(value: unknown): GrokPlan {
     return value as GrokPlan;
@@ -703,8 +705,8 @@ export class AgentSessions {
     });
     agentSession.held = held;
     const repeat = this.repeat(agentSession, repeating);
-    const taken = takenOver(held, own, lines, handed.acted, repeat, this.allTakenOver.promise);
-    const process = connected({ ...heldProcess(held), stream: taken.stream }, this.client(agentSession, route), (message) => {
+    const taken = takenOver(held, own, lines, handed.acted, repeat, work, this.allTakenOver.promise);
+    const process = connected({ ...heldProcess(held, work), stream: taken.stream }, this.client(agentSession, route), (message) => {
       work.read(message);
       return this.read(agentSession, reader, work, message);
     });
@@ -763,8 +765,8 @@ export class AgentSessions {
         if (method === '_session/steering') repeating.steering.shift()!.resolve(error ?? result?.outcome);
         if (result?.configOptions !== undefined) this.options(agentSession, result.configOptions);
       },
-      asked: () => {
-        if (!running().route.afk) this.started(agentSession);
+      asked: (method) => {
+        if (ASKING.has(method) && !running().route.afk) this.started(agentSession);
       },
     };
   }
@@ -1323,7 +1325,6 @@ export class AgentSessions {
     try {
       bridged(bridge);
       await HARNESSES[route.harness]!.allowHouse(bridge.env.PATH!);
-      const streamed = await step(NO_CONNECTION, work.open(harness));
       if (this.stopping || agentSession.kills > 0) throw new Error(KILLED);
       adapter = await step(
         NO_START,
@@ -1336,11 +1337,11 @@ export class AgentSessions {
             work.read(message);
             return this.read(agentSession, reader, work, message);
           },
-          { ...bridge.env, ...streamed },
+          { ...bridge.env, ...work.environment(harness) },
           undefined,
           route.mode === null,
           processStart,
-          HARNESSES[route.harness]!.outlivesRestart,
+          work,
         ),
       );
       agentSession.held = adapter.held;

@@ -231,10 +231,10 @@ it("asks House for a message's links after an interrupt whose cancel could not r
   hosted.call({ kind: 'message', text: '@deaf\n@gate exit\n@exit 0', first: false });
   const turn = idOf(await until(() => started(hosted)[0]), 'turn');
   await until(async () => (await hosted.adapterLog()).some((entry) => entry.deaf === true));
-  hosted.call({ kind: 'interrupt', turn_id: turn });
-  await hosted.result(lastCall());
-  hosted.call({ kind: 'interrupt', turn_id: turn });
-  await until(() => hosted.kit.stderr().includes('EPIPE'));
+  for (const _ of ['first', 'second']) {
+    hosted.call({ kind: 'interrupt', turn_id: turn });
+    await hosted.result(lastCall());
+  }
   const text = `listen ${link(NOTE)}`;
 
   hosted.call({ kind: 'message', text, first: false });

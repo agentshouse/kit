@@ -7,7 +7,7 @@ import { KIT_RELEASE } from '../src/harnesses.ts';
 import { entryOf } from '../src/holder-interface.ts';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, outcome } from './environment.ts';
-import { CLAUDE, claude, ended, gate, held, holdersOf, killed, next, noneHeld, record, started, stopped } from './holders.ts';
+import { CLAUDE, claude, CODEX, ended, gate, held, hostedOn, holdersOf, killed, next, noneHeld, record, started, stopped, streamsOf } from './holders.ts';
 import { alive, filesUnder } from './kit.ts';
 
 it('logs both directions of a Claude Code process in the order they came, in a log and at a socket its account alone reaches, and goes with the process, its log and its socket', async () => {
@@ -36,6 +36,32 @@ it('logs both directions of a Claude Code process in the order they came, in a l
 
   await noneHeld(hosted.home);
   expect([alive(pid), existsSync(log), existsSync(socket)]).toEqual([false, false, false]);
+});
+
+it("logs both directions of Codex's stream beside its adapter's, taken at a socket its account alone reaches, which goes with the process", async () => {
+  const hosted = await hostedOn(CODEX);
+
+  hosted.call({ kind: 'message', text: '@say logged', first: false });
+
+  await until(() => ended(hosted)[0]);
+  const { socket, entries } = await held(hosted);
+  const logged = entries.map(entryOf);
+  const at = (kind: string, text: string) => logged.findIndex((entry) => entry.kind === kind && entry.text.includes(text));
+  const asked = at(')', '"house-kit/sync"');
+  const { id } = JSON.parse(logged[asked]!.text) as { id: string };
+  const order = [at('o', ''), at('(', '"thread/settings/updated"'), at('<', '"stopReason"')];
+  expect(order).toEqual(order.toSorted((one, other) => one - other));
+  expect(order[0]).toBeGreaterThanOrEqual(0);
+  expect(asked).toBeGreaterThan(0);
+  expect(logged[asked]!.acted).toBeLessThanOrEqual(asked);
+  expect(at('(', `"id":"${id}"`)).toBeGreaterThan(asked);
+  expect(await streamsOf(hosted.home)).toHaveLength(1);
+  const [stream] = await streamsOf(hosted.home);
+  expect((await stat(join(dirname(socket), stream!))).mode & 0o777).toBe(0o600);
+
+  await killed(hosted);
+
+  expect(await streamsOf(hosted.home)).toEqual([]);
 });
 
 it('keeps the value of a secret question answered before the restart out of its log and the record, both naming only that the question was answered', async () => {

@@ -2,11 +2,12 @@ import { SESSION_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wi
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
+import { holdersOf, stopped } from './holders.ts';
 import { alive, runKit, temporaryDirectory } from './kit.ts';
 import {
   appRemote,
@@ -71,8 +72,8 @@ it("holds a house call of a process that outlived its Session's Kit until the ne
   await opened(hosted);
   await bridgeOf(hosted);
   const { env } = (await hosted.adapterLog()).find((entry) => (entry.env as Record<string, string> | undefined)?.HOUSE_BRIDGE !== undefined)!;
-  process.kill(hosted.kit.pid, 'SIGTERM');
-  await hosted.kit.exited;
+  await stopped(hosted);
+  await chmod(holdersOf(hosted.home)[0]!.log, 0o000);
 
   const late = runKit(['search', '{"query":"late"}'], env as Record<string, string>);
   await settle();

@@ -3,14 +3,18 @@ import { setImmediate as settled } from 'node:timers/promises';
 import { readAt } from './clock.ts';
 import type { Message } from './events.ts';
 import type { HeldProcess, OwnEntry } from './held-process.ts';
-import { connectionTakes, type Events, type MessageStream } from './messages.ts';
+import type { Entry } from './holder-interface.ts';
+import { connectionTakes, type Events, type HarnessStream, type MessageStream } from './messages.ts';
 import { asksSecret } from './secret-input.ts';
 
 type Fields = Record<string, any>;
 
+type Passing = (message: Message) => Promise<void> | void;
+
 interface Channel extends MessageStream {
-  pass(message: Message): Promise<void> | void;
-  act(message: Message, pass: (message: Message) => Promise<void> | void): Promise<void> | void;
+  pass: Passing;
+  act(entry: Entry, pass: Passing): Promise<void> | void;
+  gone(pass: Passing): Promise<void>;
 }
 
 function messageIn(line: string): Message | null {
@@ -22,13 +26,41 @@ function messageIn(line: string): Message | null {
   }
 }
 
-function channel(held: HeldProcess, events: Events, request: (message: Message) => void): Channel {
+function channel(held: HeldProcess, events: Events, harness: HarnessStream, request: (message: Message) => void): Channel {
   const secrets = new Set<unknown>();
+  const behind: Message[] = [];
+  let waits = false;
+  let released: (() => Promise<void> | void) | null = null;
   let open: ReadableStreamDefaultController<AnyMessage> | null = null;
-  const pass = (message: Message) => {
+  const pass: Passing = (message) => {
     if (message.method === 'elicitation/create' && asksSecret(message.params as CreateElicitationRequest)) secrets.add(message.id);
     open?.enqueue(message as AnyMessage);
     return message.id === undefined ? undefined : settled();
+  };
+  const said = (message: Message, passing: Passing): Promise<void> | void => {
+    if (waits) return void behind.push(message);
+    const applied = events(message);
+    const taken = () => (connectionTakes(message) ? passing(message) : undefined);
+    if (applied === null) return taken();
+    waits = true;
+    applied.then(
+      () => (released = taken),
+      (error: Error) => (released = () => Promise.reject(error)),
+    );
+  };
+  const caughtUp = async (passing: Passing) => {
+    await settled();
+    if (released === null) return;
+    const taken = released;
+    released = null;
+    waits = false;
+    await taken();
+    while (!waits && behind.length > 0) await said(behind.shift()!, passing);
+  };
+  const gone = async (passing: Passing) => {
+    if (!waits) return;
+    harness.streamLost();
+    await caughtUp(passing);
   };
   return {
     readable: new ReadableStream({
@@ -47,25 +79,31 @@ function channel(held: HeldProcess, events: Events, request: (message: Message) 
       },
     }),
     pass,
-    act: (message, passing) => {
-      const applied = events(message);
-      const taken = () => (connectionTakes(message) ? passing(message) : undefined);
-      return applied === null ? taken() : applied.then(taken);
+    act: ({ kind, text }, passing) => {
+      if (kind === '<') {
+        const message = messageIn(text);
+        return message === null ? undefined : said(message, passing);
+      }
+      if (kind === 'x') return gone(passing);
+      if (kind === 'o') harness.streamOpened();
+      if (kind === '(') harness.streamed(text);
+      if (kind === 'c') harness.streamLost();
+      return waits ? caughtUp(passing) : undefined;
     },
+    gone,
   };
 }
 
-export function heldStream(held: HeldProcess, events: Events): MessageStream {
-  const { pass, act, ...stream } = channel(held, events, (message) => held.write(message));
+export function heldStream(held: HeldProcess, events: Events, harness: HarnessStream): MessageStream {
+  const { pass, act, gone, ...stream } = channel(held, events, harness, (message) => held.write(message));
+  harness.asks((message) => held.ask(message));
   held.read(
-    ({ kind, text }) => {
-      const message = kind === '<' ? messageIn(text) : null;
-      return message === null ? undefined : act(message, pass);
-    },
+    (entry) => act(entry, pass),
     (error) => {
       process.stderr.write(`kit: ${error.message}\n`);
       held.kill();
     },
+    () => gone(pass),
   );
   return stream;
 }
@@ -74,7 +112,7 @@ export interface Repeat {
   note(note: Fields): void;
   request(method: string, params: Fields): void;
   answered(method: string, params: Fields, answer: Message & { error?: unknown }): void;
-  asked(): void;
+  asked(method: string): void;
 }
 
 interface TakenOver {
@@ -89,7 +127,7 @@ interface Asked {
   made?: unknown;
 }
 
-export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, position: number, repeat: Repeat, live: Promise<unknown>): TakenOver {
+export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, position: number, repeat: Repeat, harness: HarnessStream, live: Promise<unknown>): TakenOver {
   const prefix = `kit-${position}-`;
   const closed = new Set(own.flatMap((one) => ('message' in one && one.message.method === undefined ? [one.message.id] : [])));
   const open = new Map<unknown, Asked>();
@@ -136,30 +174,27 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
   };
 
   const stream = (events: Events): MessageStream => {
-    const { pass, act, ...ends } = channel(held, events, (message) => (repeating ? void made.push(message) : send(message)));
-    const passing = (message: Message) => {
+    const { pass, act, gone, ...ends } = channel(held, events, harness, (message) => (repeating ? void made.push(message) : send(message)));
+    const passing: Passing = (message) => {
       const { id, method } = message;
-      if (method !== undefined) return closed.has(id) ? repeat.asked() : pass(message);
+      if (method !== undefined) return closed.has(id) ? repeat.asked(method) : pass(message);
       if (typeof id === 'string' && id.startsWith(prefix)) return pass({ ...message, id: Number(id.slice(prefix.length)) });
       const asked = open.get(id);
       open.delete(id);
       if (asked === undefined) return;
-      return asked.made === undefined ? repeat.answered(asked.method, asked.params, message) : pass({ ...message, id: asked.made });
+      if (asked.made !== undefined) return pass({ ...message, id: asked.made });
+      repeat.answered(asked.method, asked.params, message);
+      return settled();
     };
     held.read(
-      async ({ kind, time, text }, at) => {
+      async (entry, at) => {
         if (at > logged) await live;
         if (abandoned) return;
-        if (at > logged) {
-          const message = kind === '<' ? messageIn(text) : null;
-          if (message !== null) await act(message, passing);
-          return;
-        }
-        readAt(time);
+        if (at > logged) return act(entry, passing);
+        readAt(entry.time);
         try {
           if (repeating) await repeatOwn(at - 1);
-          const message = kind === '<' ? messageIn(text) : null;
-          if (message !== null) await act(message, passing);
+          await act(entry, passing);
           if (at === position) {
             await repeatOwn(at);
             readAt(null);
@@ -167,6 +202,7 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
             await goingOn.promise;
             repeating = false;
             for (const message of made.splice(0)) send(message);
+            harness.asks((message) => held.ask(message));
           }
         } finally {
           readAt(null);
@@ -180,6 +216,7 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
         failed.reject(error);
         held.kill();
       },
+      async () => (read ? gone(passing) : undefined),
     );
     return ends;
   };

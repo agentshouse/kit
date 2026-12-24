@@ -4,11 +4,9 @@ import { expect, it, onTestFinished } from 'vitest';
 import { ATTACHMENTS, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
 import { headOf, hostKit, lastCall, lastMessage, signIn, textPart, type Hosted, type Hosting } from './environment.ts';
-import { CLAUDE, claude, ended, gate, holdersOf, next, noneHeld } from './holders.ts';
+import { CLAUDE, claude, CODEX, ended, gate, GROK, holdersOf, next, noneHeld } from './holders.ts';
 import { accountOf, alive } from './kit.ts';
 
-const CODEX = 'codex-acp';
-const GROK = 'grok-build';
 const KINDS = [CODEX, CLAUDE, GROK];
 const PAIRS = KINDS.flatMap((from) => KINDS.filter((to) => to !== from).map((to) => [from, to] as const));
 const SESSION = 'agent-session-1';
@@ -546,7 +544,7 @@ it('starts the next harness in the folder of a process it took over from a Kit t
   expect(holdersOf(hosted.home)).toHaveLength(1);
 
   await opensIn(hosted, hosted.agentFolder);
-  await noneHeld(hosted.home);
+  await endsAll(hosted);
 });
 
 it.each([

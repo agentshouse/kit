@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { idOf, until, without, type Answer } from './double.ts';
 import { hostKit, installHeld, lastCall, outcome, type Hosted } from './environment.ts';
+import { stopped } from './holders.ts';
 import { alive, filesUnder } from './kit.ts';
 
 const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
@@ -124,9 +125,9 @@ it('refuses an open and returns the result of the kill at once while the Kit sti
 });
 
 it.each(['SIGTERM', 'SIGINT'] as const)(
-  'kills every process still descending from a running Session and from one still opening, and leaves running what has left them, when %s stops it',
+  "kills every process still descending from a running Session and from one still opening, and leaves running what has left them, when %s stops a Sandbox's Kit",
   async (signal) => {
-    const hosted = await hostKit();
+    const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
     await opened(hosted);
     hosted.call({ kind: 'message', text: '@server\n@background\n@spawn\n@wait', first: true });
     const [descending, left] = await descendingAndLeft(hosted);
@@ -141,6 +142,21 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
     expect(left.map(alive)).toEqual([true, true]);
   },
 );
+
+it('kills every process of a Session still opening, and none of one it hands over, when SIGTERM stops it', async () => {
+  const hosted = await hostKit();
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@server\n@background\n@spawn\n@wait', first: true });
+  const [descending, left] = await descendingAndLeft(hosted);
+  await writeFile(join(hosted.home, 'hold-open'), '');
+  hosted.call({ kind: 'open', session_id: 'agent-session-2' });
+  const held = await until(async () => (await hosted.adapterLog()).find((entry) => entry.held));
+
+  await stopped(hosted);
+
+  await until(() => [held.pid as number, held.held as number].every((pid) => !alive(pid)));
+  expect([...descending, ...left].map(alive)).not.toContain(false);
+});
 
 it('leaves running what its crashed process left when SIGTERM stops the Kit', async () => {
   const hosted = await hostKit();

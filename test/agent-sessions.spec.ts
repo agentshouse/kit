@@ -692,18 +692,19 @@ it('writes the exit of a process a closed Kit connection did not take once the c
 });
 
 it.each([
-  ['SIGTERM stops it', null, (hosted: Hosted) => process.kill(hosted.kit.pid, 'SIGTERM')],
-  ['SIGINT stops it', null, (hosted: Hosted) => process.kill(hosted.kit.pid, 'SIGINT')],
+  ["SIGTERM stops a Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }, null, (hosted: Hosted) => process.kill(hosted.kit.pid, 'SIGTERM')],
+  ["SIGINT stops a Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }, null, (hosted: Hosted) => process.kill(hosted.kit.pid, 'SIGINT')],
   [
     'house logout disconnects its computer',
+    {},
     1,
     async (hosted: Hosted) => {
       hosted.house.route('POST', '/kit/kits/log-out', () => ({ body: {} }));
       await runKit(['logout'], { HOME: accountOf(hosted.home) }).exited;
     },
   ],
-])("tells House that the process of each Session it runs is not running when %s, before it exits as it did", async (_stop, status, stop) => {
-  const hosted = await hostKit();
+])("tells House that the process of each Session it runs is not running when %s, before it exits as it did", async (_stop, environment: Record<string, string>, status, stop) => {
+  const hosted = await hostKit([{}], { environment });
   for (const session_id of ['agent-session-1', 'agent-session-2']) {
     hosted.call({ kind: 'open', session_id });
     await hosted.result(lastCall());
@@ -738,8 +739,8 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
   },
 );
 
-it('starts no harness once it stops while House has not answered its close, neither for the message that waited behind the turn it killed, which stays with House for the next Kit process, nor for a Session whose start was under way', async () => {
-  const hosted = await hostKit();
+it("starts no harness once a Sandbox's Kit stops while House has not answered its close, neither for the message that waited behind the turn it killed, which stays with House for the next Kit process, nor for a Session whose start was under way", async () => {
+  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
   hosted.call({ kind: 'message', text: '@wait', first: true });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
   hosted.call({ kind: 'message', text: '/review\n@say waited', first: false });
