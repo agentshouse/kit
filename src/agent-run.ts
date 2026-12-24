@@ -91,6 +91,7 @@ interface Waited {
 
 interface RoomAgents {
   agent_functions?: { agent_function_id: string; name: string }[];
+  ports?: { kind: string; function_id: string; name: string }[];
 }
 
 type Given = { runs: Entry[] } | { refs: string[] };
@@ -186,8 +187,9 @@ function clashed(error: unknown): boolean {
 }
 
 async function namesIn(room: string, asking: Asking): Promise<Map<string, string>> {
-  const { agent_functions: listed = [] } = answerDocument<RoomAgents>(await asking.call('agent', { op: 'room_agents', room, long: true }));
-  return new Map(listed.map(({ agent_function_id: id, name }) => [id, name]));
+  const { agent_functions: listed = [], ports = [] } = answerDocument<RoomAgents>(await asking.call('agent', { op: 'room_agents', room, long: true }));
+  const ported = ports.filter(({ kind }) => kind === 'agent_function');
+  return new Map([...ported.map(({ function_id: id, name }) => [id, name] as const), ...listed.map(({ agent_function_id: id, name }) => [id, name] as const)]);
 }
 
 async function writtenRun(entry: Entry, folder: string, asking: Asking, tried: Map<string, number>): Promise<string> {
