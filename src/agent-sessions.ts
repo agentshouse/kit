@@ -487,8 +487,8 @@ export class AgentSessions {
   }
 
   call(call: AgentSessionCall): void {
+    if (this.leaving) return;
     const agentSession = this.agentSession(call.session_id);
-    if (agentSession.released.signal.aborted) return;
     const returned = this.kit.calls.carry(call.input_id, () => {
       if (call.kind === 'kill') {
         agentSession.kills++;
@@ -505,7 +505,7 @@ export class AgentSessions {
           this.note(agentSession, { stopped: turn.id });
         }
       }
-      const handled = agentSession.queue.then(() => (agentSession.released.signal.aborted ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call)));
+      const handled = agentSession.queue.then(() => (this.leaving ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call)));
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));
     }, agentSession.adopted);
@@ -569,8 +569,7 @@ export class AgentSessions {
 
   private endable(agentSession: AgentSession): boolean {
     return (
-      !this.stopping &&
-      !agentSession.released.signal.aborted &&
+      !this.leaving &&
       agentSession.running !== null &&
       agentSession.sending === null &&
       agentSession.waiting.length === 0 &&
@@ -961,7 +960,7 @@ export class AgentSessions {
 
   private async steer(agentSession: AgentSession, running: Running, waiting: Waiting): Promise<void> {
     const prompt = await this.composed(agentSession, waiting);
-    if (agentSession.released.signal.aborted) return;
+    if (this.leaving) return;
     const { input_id, message_id, first, harness_session_id } = waiting.call;
     this.note(agentSession, { steers: { input_id, message_id, first, harness_session_id } });
     const asked = () =>
@@ -1014,7 +1013,7 @@ export class AgentSessions {
   }
 
   private next(agentSession: AgentSession): void {
-    if (this.stopping || agentSession.released.signal.aborted || agentSession.sending !== null) return;
+    if (this.leaving || agentSession.sending !== null) return;
     if (agentSession.turns.size > 0) {
       this.steerNext(agentSession);
       return;
@@ -1078,7 +1077,7 @@ export class AgentSessions {
       return;
     }
     this.starts(agentSession, null);
-    if (agentSession.released.signal.aborted) return;
+    if (this.leaving) return;
     const turn = this.prompt(agentSession, prompt, call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );

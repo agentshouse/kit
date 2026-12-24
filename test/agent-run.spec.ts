@@ -536,6 +536,47 @@ it.each([
   await noneHeld(hosted.home);
 });
 
+it('takes no call for a Session whose process the supervisor ended with the Kit while the stopping Kit still leaves another its waits, a message and an answer among them', async () => {
+  const hosted = await hostKit([{ harness: 'codex-acp' }, { harness: 'codex-acp' }, { harness: 'codex-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  const idle = { session_id: 'agent-session-2', agent_id: 'agent-2' };
+  await opened(hosted, idle.session_id, idle.agent_id);
+  hosted.call({ kind: 'message', ...idle, text: '@say idle', first: true });
+  const turns = (path: string) => hosted.turns.filter((turn) => turn.path === path).length;
+  await until(() => turns('/kit/turns/end') === 2);
+  const asking = { session_id: 'agent-session-3', agent_id: 'agent-3' };
+  await opened(hosted, asking.session_id, asking.agent_id);
+  hosted.call({ kind: 'message', ...asking, text: '@ask', first: true });
+  const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
+  await settle();
+  const harness = (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt')!.pid as number;
+  const release = Promise.withResolvers<void>();
+  const keep = new Promise<void>((resolve) =>
+    hosted.house.route('POST', '/kit/waits/keep', async () => {
+      resolve();
+      await release.promise;
+      return { body: {} };
+    }),
+  );
+
+  for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  await keep;
+  await until(() => !alive(harness));
+  hosted.call({ kind: 'message', ...idle, text: '@say lost', first: false });
+  const lost = [lastCall()];
+  hosted.call({ kind: 'answer', ...asking, interaction_id, response: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  lost.push(lastCall());
+  await settle();
+  release.resolve();
+  await hosted.kit.exited;
+
+  expect(turns('/kit/turns/start')).toBe(3);
+  expect(hosted.results.filter(({ body }) => lost.includes((body as { call: string }).call))).toEqual([]);
+  await started(hosted);
+});
+
 it('leaves nothing with House for a killed process', async () => {
   const hosted = await hostKit();
   holding(hosted, { [WAITED_RUN]: run(9) });
