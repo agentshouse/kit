@@ -1,4 +1,5 @@
 import { SESSION_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
@@ -386,6 +387,42 @@ it('carries the Kit credential and names the Session on a Git call to a House Ap
   expect(credentials).toEqual([{ credential: 'ahk_held', agentSession: 'agent-session-1' }]);
 });
 
+it("answers at a bridge's Git port the Session the bridge was opened for, by the header its Git sends there: a call without that header, with another Session's, with an Origin or to another Host ends at 403, and House gets none of them", async () => {
+  const hosted = await hostKit([{}, {}]);
+  const presented = appRemote(hosted.house, 'a'.repeat(40));
+  await opened(hosted);
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  const [first, second] = (await hosted.adapterLog())
+    .map((entry) => (entry.env ?? {}) as Record<string, string>)
+    .filter((env) => env.HOUSE_BRIDGE !== undefined)
+    .map(gitPort);
+
+  expect(await refsAt(first!, {})).toBe(403);
+  expect(await refsAt(first!, { authorization: second!.authorization! })).toBe(403);
+  expect(await refsAt(first!, { authorization: first!.authorization!, origin: 'https://example.com' })).toBe(403);
+  expect(await refsAt(first!, { authorization: first!.authorization!, host: `localhost:${first!.port}` })).toBe(403);
+  expect(presented).toEqual([]);
+
+  expect(await refsAt(first!, { authorization: first!.authorization! })).toBe(200);
+  expect(await refsAt(second!, { authorization: second!.authorization! })).toBe(200);
+  expect(presented).toEqual(['agent-session-1', 'agent-session-2'].map((agentSession) => ({ credential: 'ahk_held', agentSession })));
+});
+
+it("runs a Session's Git in a repository found by its .git, and in a bare one only where the call names it", async () => {
+  const hosted = await hostKit();
+  await opened(hosted);
+  const folder = hosted.workingDirectory;
+  const plain = join(await temporaryDirectory(), 'plain');
+  for (const args of [['--bare', folder], [plain]]) expect(spawnSync('git', ['init', '--quiet', ...args]).status).toBe(0);
+
+  directed(hosted, `@git rev-parse --git-dir\n@git --git-dir=${folder} rev-parse --is-bare-repository\n@git -C ${plain} rev-parse --git-dir`);
+
+  const [found, named, ordinary] = await runs(hosted, 3);
+  expect(found).toMatchObject({ status: 128, stdout: '', stderr: expect.stringContaining('safe.bareRepository') });
+  expect(named).toMatchObject({ status: 0, stdout: 'true\n' });
+  expect(ordinary).toMatchObject({ status: 0, stdout: '.git\n' });
+});
+
 it('holds no other call after a refusal House writes to a Git call, though it names a Retry-After', async () => {
   const hosted = await hostKit();
   hosted.house.route('GET', '/app/:app/info/refs', () => ({
@@ -420,6 +457,28 @@ it("closes the process's socket and Git proxy when the process exits", async () 
   expect(await answers(env.HOUSE_BRIDGE!)).toBe(false);
   await expect(fetch(`${proxy}/app/a_app.git/info/refs`)).rejects.toThrow();
 });
+
+interface GitPort {
+  port: number;
+  authorization: string | undefined;
+}
+
+function gitPort(env: Record<string, string>): GitPort {
+  const settings = Object.fromEntries(Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, index) => [env[`GIT_CONFIG_KEY_${index}`], env[`GIT_CONFIG_VALUE_${index}`]]));
+  const proxy = Object.keys(settings).flatMap((name) => /^url\.(.+)\/app\/\.insteadOf$/.exec(name)?.[1] ?? [])[0]!;
+  return { port: Number(new URL(proxy).port), authorization: settings[`http.${proxy}/.extraHeader`]?.replace(/^Authorization: /, '') };
+}
+
+function refsAt({ port }: GitPort, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const sent = request({ host: '127.0.0.1', port, path: '/app/a_app.git/info/refs?service=git-upload-pack', headers }, (answer) => {
+      answer.resume();
+      resolve(answer.statusCode!);
+    });
+    sent.on('error', reject);
+    sent.end();
+  });
+}
 
 function answers(socketPath: string): Promise<boolean> {
   return new Promise((resolve) => {

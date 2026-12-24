@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -77,6 +77,15 @@ function relay(request: IncomingMessage, response: ServerResponse, house: URL, c
     response.destroy();
   });
   request.pipe(forwarded);
+}
+
+function basic(password: string): string {
+  return `Basic ${Buffer.from(`house:${password}`).toString('base64')}`;
+}
+
+function same(given: string | undefined, kept: string): boolean {
+  const [one, other] = [given ?? '', kept].map((text) => createHash('sha256').update(text).digest());
+  return timingSafeEqual(one!, other!);
 }
 
 function pendingSeconds(forwarded: Forwarded): number | null {
@@ -291,9 +300,14 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
   await once(calls, 'listening');
 
   const app = new URL('/app/', origin).href;
-  const authorization = `Basic ${Buffer.from(`house:${credential}`).toString('base64')}`;
-  const presented = { ...holder.git, authorization };
+  const presented = { ...holder.git, authorization: basic(credential) };
+  const secret = randomBytes(32).toString('hex');
   const git = createServer(async (request, response) => {
+    const { host, origin: page, authorization } = request.headers;
+    if (page !== undefined || host !== address || !same(authorization, basic(secret))) {
+      response.writeHead(403).end();
+      return;
+    }
     const target = new URL(request.url ?? '', app);
     if (!target.href.startsWith(app)) {
       response.writeHead(404).end();
@@ -303,16 +317,21 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder): 
   });
   git.listen(0, '127.0.0.1');
   await once(git, 'listening');
-  const proxy = `http://127.0.0.1:${(git.address() as AddressInfo).port}`;
+  const address = `127.0.0.1:${(git.address() as AddressInfo).port}`;
+  const proxy = `http://${address}`;
 
   const bridge: Bridge = {
     env: {
       HOUSE_BRIDGE: socketPath,
       ...(holder.agentSession === null ? {} : { [BRIDGE_RETURNS]: '1' }),
       ...(path === null ? {} : { PATH: path }),
-      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_COUNT: '3',
       GIT_CONFIG_KEY_0: `url.${proxy}/app/.insteadOf`,
       GIT_CONFIG_VALUE_0: app,
+      GIT_CONFIG_KEY_1: `http.${proxy}/.extraHeader`,
+      GIT_CONFIG_VALUE_1: `Authorization: ${basic(secret)}`,
+      GIT_CONFIG_KEY_2: 'safe.bareRepository',
+      GIT_CONFIG_VALUE_2: 'explicit',
     },
     caller,
     tool: async (name, args) => {
