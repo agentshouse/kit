@@ -44,6 +44,7 @@ interface Held {
   finds: Find[];
   runs: Map<string, string>;
   names: Map<string, string>;
+  ports?: Record<string, unknown>[];
   asked: Record<string, unknown>[];
   refusals: Map<string, string>;
   refusing: Map<number, string>;
@@ -59,7 +60,7 @@ function holding(hosted: Hosted, documents: Record<string, string> = {}): Held {
   hosted.tools.agent = (args): ToolResult => {
     held.asked.push(args);
     const listed = [...held.names].map(([id, name]) => ({ agent_function_id: id, name, description: `Does ${name}`, input: '', agent: run(0) }));
-    return { content: [{ type: 'text', text: stringify({ agent_functions: listed }) }] };
+    return { content: [{ type: 'text', text: stringify({ agent_functions: listed, ...(held.ports === undefined ? {} : { ports: held.ports }) }) }] };
   };
   hosted.tools.update = (args, request): ToolResult => {
     const [change] = (args as { changes: Write[] }).changes;
@@ -151,6 +152,10 @@ function told(hosted: Hosted, run: string, state: KitRunState, more: { name?: st
   for (const wait of naming(connection, run)) connection.send({ type: 'run', run, wait, state, work, ...said });
 }
 
+function port(kind: string, id: string, name: string): Record<string, unknown> {
+  return { kind, function_id: id, name, description: `Does ${name}`, input: '', owner: run(9), held: false };
+}
+
 function records(hosted: Hosted): Promise<Record<string, unknown>[]> {
   const folder = join(hosted.home, 'run-waits');
   return readdir(folder)
@@ -163,6 +168,22 @@ function records(hosted: Hosted): Promise<Record<string, unknown>[]> {
 function written(held: Held, count: number): Promise<string[]> {
   return until(() => (held.writes.length >= count ? held.writes.map(({ path }) => path) : undefined));
 }
+
+it("files a Run started through another member's open Port under the Agent Function's name, its User's own name winning for one id", async () => {
+  const hosted = await hostKit();
+  const held = holding(hosted);
+  startingNothing(hosted);
+  const bridge = await bridgeOf(hosted);
+  const [ported, unlisted] = [run(21), run(22)];
+  held.ports = [port('agent_function', ported, 'digest'), port('agent_function', REVIEW_ID, 'their-review'), port('house_function', unlisted, 'assign')];
+
+  agentRun(hosted, { runs: [ported, REVIEW_ID, unlisted].map((id) => ({ room: ROOM, agent_function_id: id, payload: 'the diff' })) }, bridge);
+
+  const [theirs, own, other] = await written(held, 3);
+  expect(theirs).toMatch(WRITTEN('digest'));
+  expect(own).toMatch(WRITTEN('review'));
+  expect(other).toMatch(WRITTEN(unlisted));
+});
 
 it("writes each Run's document through update, naming its Agent Function by its id in the folder of the name House answers for it, prints each document and then its Session's name, starts nothing through request_send, and ends once both are idle with exit 0", async () => {
   const hosted = await hostKit();
