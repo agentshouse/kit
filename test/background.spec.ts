@@ -861,7 +861,6 @@ it.each([
 
 it.each([
   ['a Kill', { kind: 'kill' }, 'stopped'],
-  ["a change of the chat's Engine", { kind: 'change_engine' }, 'ended'],
   ['its own exit', { kind: 'message', text: '@exit 1', first: false }, 'ended'],
 ])('reports the jobs and sub-agents that ran as %s ended their process, in the turn that ran and in one that closed before', async (_by, call, state) => {
   const hosted = await opened(CODEX);
@@ -880,6 +879,68 @@ it.each([
   expect(late).toHaveLength(hosted.background.length);
   expect(late.map(jobsAfter).reduce(withJobs, [])).toEqual([job('job-1', 'shell', state as Job['state'], ALONE)]);
   expect(late.map(after).reduce(withSubagents, [])).toEqual([over(await keyOf(hosted, CODEX), [], NAMED[CODEX], state)]);
+});
+
+it.each([CLAUDE, CODEX, GROK])("leaves the jobs and sub-agents that ran as a change of %s’s Engine cut them as running in the turn that ran, and says nothing of one in a turn that closed before", async (kind) => {
+  const hosted = await opened(kind);
+  await jobsIn(hosted, [spawned('job-1'), '@say launched']);
+  hosted.call({ kind: 'message', text: [...STARTS[kind]!, spawned('job-2'), '@wait'].join('\n'), first: false });
+  await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => (oneWayCall.state as Turn['state'] | undefined)?.running.some(({ kind, count }) => kind === 'shell' && count === 2)));
+  hosted.call({ kind: 'change_engine' });
+  const changed = lastCall();
+
+  const [, cut] = await ends(hosted, 2);
+  expect(await hosted.result(changed)).toEqual({});
+  await settle();
+
+  expect(cut!.body).toMatchObject({ engine_changed: true });
+  expect(contentOf(cut!).jobs).toEqual([job('job-2', 'shell', 'running', ALONE)]);
+  expect(contentOf(cut!).subagents?.map(({ state }) => state)).toEqual(['running']);
+  expect(hosted.background).toEqual([]);
+});
+
+function commanded(id: string, command: string): string[] {
+  return [
+    update({ sessionUpdate: 'tool_call', toolCallId: `call-${id}`, title: command, kind: 'execute', status: 'in_progress', rawInput: { command } }),
+    spawned(id, { toolCallId: `call-${id}` }),
+  ];
+}
+
+function backgrounded(id: string, command: string): string {
+  return emit('_x.ai/task_backgrounded', { update: { sessionUpdate: 'task_backgrounded', task_id: id, tool_call_id: `call-${id}`, command } });
+}
+
+it.each<[string, (id: string, command: string) => string[]]>([
+  [CLAUDE, commanded],
+  [CODEX, commanded],
+  [GROK, (id, command) => [backgrounded(id, command)]],
+])("reports the command that runs house agent run ended as a change of %s’s Engine cuts it, in the turn that ran and in one that closed before", async (kind, starts) => {
+  const hosted = await opened(kind);
+  const states = (jobs: readonly Job[] | undefined) => jobs?.map(({ key, state }) => [key, state]);
+  await jobsIn(hosted, [...starts('waited-before', 'house agent run -'), ...starts('other-before', 'sleep 600'), '@say launched']);
+  hosted.call({ kind: 'message', text: [...starts('waited', 'house agent run -'), ...starts('other', 'sleep 600'), '@say waiting', '@wait'].join('\n'), first: false });
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 2);
+  await settle();
+  hosted.call({ kind: 'change_engine' });
+
+  const [first, cut] = await ends(hosted, 2);
+  await until(() => hosted.background[0]);
+  await settle();
+
+  expect(states(contentOf(cut!).jobs)).toEqual([['waited', 'ended'], ['other', 'running']]);
+  expect(hosted.background.map((sent) => [idOf(sent, 'turn'), states(jobsAfter(sent))])).toEqual([[idOf(first!, 'turn'), [['waited-before', 'ended']]]]);
+});
+
+it('still reports the command that runs house agent run ended as a change of Engine cuts it after a planned restart', async () => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: [...commanded('waited', 'house agent run -'), ...commanded('other', 'sleep 600'), '@wait'].join('\n'), first: false });
+  await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => (oneWayCall.state as Turn['state'] | undefined)?.running.some(({ count }) => count === 2)));
+
+  await next(hosted);
+  hosted.call({ kind: 'change_engine' });
+  const [cut] = await ends(hosted, 1);
+
+  expect(contentOf(cut!).jobs?.map(({ key, state }) => [key, state])).toEqual([['waited', 'ended'], ['other', 'running']]);
 });
 
 it('tells House after a planned restart the end of a job of an ended turn and of the turn that runs, each once under its key', async () => {

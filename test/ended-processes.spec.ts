@@ -91,9 +91,12 @@ it('tells at once that a process ended whose turn had ended with its answer', as
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
 });
 
-it('ends a sub-agent of a turn whose process died under a change of the Engine before it tells that turn', async () => {
+it('ends the command waiting on Runs of a turn whose process died under a change of the Engine before it tells that turn, its sub-agent left running', async () => {
   const started = emit('session/update', { update: { sessionUpdate: 'subagent_spawned', subagentSessionId: '$SESSION-child', name: 'Find the failing specs', task: 'Find the failing specs', capabilities: {} } });
-  const { hosted } = await working(`${started}\n@say half\n@stall\n@gate never`, 'codex-acp');
+  const command = { command: 'house agent run -' };
+  const called = emit('session/update', { update: { sessionUpdate: 'tool_call', toolCallId: 'call-wait', title: command.command, kind: 'execute', status: 'in_progress', rawInput: command } });
+  const waiting = emit('session/update', { update: { sessionUpdate: 'async_task_spawned', asyncTaskId: 'wait', name: command.command, taskType: 'shell', toolCallId: 'call-wait' } });
+  const { hosted } = await working(`${called}\n${waiting}\n${started}\n@say half\n@stall\n@gate never`, 'codex-acp');
   const harness = await prompted(hosted);
   await settle();
   hosted.call({ kind: 'change_engine' });
@@ -103,8 +106,9 @@ it('ends a sub-agent of a turn whose process died under a change of the Engine b
   process.kill(harness, 'SIGKILL');
 
   expect(await hosted.result(change)).toEqual({});
-  const end = hosted.turns.find((turn) => turn.path === '/kit/turns/end')!.body as { content: { subagents: { state: string }[] } };
-  expect(end.content.subagents.map(({ state }) => state)).toEqual(['ended']);
+  const end = hosted.turns.find((turn) => turn.path === '/kit/turns/end')!.body as { content: { jobs: { state: string }[]; subagents: { state: string }[] } };
+  expect(end.content.jobs.map(({ state }) => state)).toEqual(['ended']);
+  expect(end.content.subagents.map(({ state }) => state)).toEqual(['running']);
 });
 
 it('tells at once that the process ended of a chat the next Kit took over with nothing to wait on', async () => {
