@@ -648,7 +648,7 @@ it('leaves well inside twenty seconds though a process holder reads nothing', as
 });
 
 it('connects to House though a process holder still reads nothing, that chat alone not taken over', async () => {
-  const hosted = await claude();
+  const hosted = await claude({ node: ['--import', fileURLToPath(new URL('./short-holder-bound.ts', import.meta.url))] });
   const [holder] = holdersOf(hosted.home);
   directed(hosted, '@say first');
   await until(() => ended(hosted)[0]);
@@ -661,6 +661,23 @@ it('connects to House though a process holder still reads nothing, that chat alo
   expect(hosted.kit.stderr()).toContain('kit: Session agent-session-1 was not taken over: its process holder did not answer');
   await noneHeld(hosted.home);
   await until(() => !alive(harness));
+  directed(hosted, '@say resumed');
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'resumed' });
+  await killed(hosted);
+});
+
+it('takes a chat over from a process holder that answers only after some seconds', async () => {
+  const hosted = await claude();
+  const [holder] = holdersOf(hosted.home);
+  directed(hosted, '@say first');
+  await until(() => ended(hosted)[0]);
+  process.kill(holder!.pid, 'SIGSTOP');
+
+  // Seven seconds stand for a process holder a loaded server keeps from running long after the next Kit reached it.
+  await next(hosted, () => void setTimeout(() => process.kill(holder!.pid, 'SIGCONT'), 7_000));
+
+  takenOver(hosted, 'agent-session-1');
+  expect(holdersOf(hosted.home).map(({ pid }) => pid)).toEqual([holder!.pid]);
   directed(hosted, '@say resumed');
   expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'resumed' });
   await killed(hosted);

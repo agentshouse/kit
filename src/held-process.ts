@@ -87,8 +87,11 @@ export async function ownEntries(holder: Holder): Promise<{ own: OwnEntry[]; log
   return { own, logged };
 }
 
-// A process holder reads and answers its Kit within moments; a stuck one must not keep a leaving Kit, with its ten seconds for waits and two for its close, past the thirty that launchd gives it, nor a starting Kit from House.
-const HOLDER_ANSWERS_MS = 5_000;
+// A process holder reads what its Kit wrote within moments; a stuck one must not keep a leaving Kit, with its ten seconds for waits and two for its close, past the twenty that launchd gives it.
+const HANDED_OVER_MS = 5_000;
+
+// A process holder a loaded server starves answers late and must keep its chat; a stuck one, which is rare, keeps a starting Kit from House this long.
+const ANSWERS_MS = 30_000;
 
 export class HeldProcess {
   readonly holder: Holder;
@@ -179,7 +182,7 @@ export class HeldProcess {
 
   async answering<T>(answer: Promise<T>): Promise<T> {
     const silent = Promise.withResolvers<never>();
-    this.socket.setTimeout(HOLDER_ANSWERS_MS, () => silent.reject(new Error('its process holder did not answer')));
+    this.socket.setTimeout(ANSWERS_MS, () => silent.reject(new Error('its process holder did not answer')));
     try {
       return await Promise.race([answer, silent.promise]);
     } finally {
@@ -204,7 +207,7 @@ export class HeldProcess {
     await this.acting;
     holdsNoMore(this.pid, true);
     this.socket.resume().end();
-    await finished(this.socket, { signal: AbortSignal.timeout(HOLDER_ANSWERS_MS) }).catch(() => undefined);
+    await finished(this.socket, { signal: AbortSignal.timeout(HANDED_OVER_MS) }).catch(() => undefined);
   }
 
   kill(): void {
