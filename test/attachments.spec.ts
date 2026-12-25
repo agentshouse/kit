@@ -301,3 +301,30 @@ it('counts an answer about an attachment that it cannot read toward the limits',
   expect(refused.status).toBe(1);
   expect(refused.stderr).toContain('rooms/notebook: Kit left it after 20 failures in a row');
 });
+
+it.each([
+  ['shows after two answers, and brings it', 2, 0, 3],
+  ['never shows, and names it after asking five times', Infinity, 1, 5],
+])('asks again for a newer attachment House %s', async (_, unseen, status, asked) => {
+  const { hosted, notes } = await staged();
+  expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0 });
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  const revision = notes.upload('photos/one.jpg', redrawn);
+  const info = hosted.tools.info!;
+  let asks = 0;
+  hosted.tools.info = (args, request) =>
+    String(args.path).endsWith(revision) && ++asks <= unseen
+      ? { isError: true, content: [{ type: 'text', text: 'not_found: nothing you can reach is there; check what you passed\n' }] }
+      : info(args, request);
+  const since = Date.now();
+
+  const answered = await house(hosted, '/', 'download');
+
+  expect(answered.status).toBe(status);
+  expect(asks).toBe(asked);
+  expect(await readFile(join(notes.repository, 'photos/one.jpg'))).toEqual(status === 0 ? redrawn : JPEG);
+  if (status !== 0) {
+    expect(answered.stderr).toContain('House holds no attachment at rooms/notebook/photos/one.jpg');
+    expect(Date.now() - since).toBeGreaterThan(10_000);
+  }
+});

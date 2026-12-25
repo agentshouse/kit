@@ -8,7 +8,7 @@ import { unlessAborted } from './abort.ts';
 import { HouseRefusal, retryDelay, type House } from './api.ts';
 import { eachAtOnce, isDocument, receivedBinary } from './binaries.ts';
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
-import { linkedFrom, revisionInfo, roomInstructions, versionPath, type FileInfo, type RoomInstructions } from './files.ts';
+import { linkedFrom, paused, revisionInfo, roomInstructions, versionPath, type FileInfo, type RoomInstructions } from './files.ts';
 import { doubled } from './hold.ts';
 import { everyRoomInstructions, houseLines, sessionInstructions } from './instructions.ts';
 import { agentFolder, kitHome, roomFolder, roomsFolder, sessionFolder, sessionsFolder, workspaceRoot } from './home.ts';
@@ -295,6 +295,22 @@ export interface Fetching {
 }
 
 class NotHeld extends Error {}
+
+// House answers `info` from a replica that may be ten seconds behind the list of changes, so a revision it has just listed may only be late.
+const LATE_MS = 3_000;
+const LATE_ASKS = 4;
+
+async function shown(caller: Caller, handle: string, revision: string, asks: number): Promise<FileInfo | null | 'unheld'> {
+  for (let left = asks; ; left--) {
+    try {
+      return await caller.revision(handle, revision);
+    } catch (error) {
+      if (refusalOf(error instanceof HouseRefusal ? error.text : causeOf(error))?.code !== 'not_found') throw error;
+      if (left === 0) return 'unheld';
+    }
+    await paused(LATE_MS);
+  }
+}
 
 interface Failures {
   lines: string[];
@@ -1192,8 +1208,8 @@ export class LocalCopies {
       const copy = this.copies.get(key) as Copy;
       const skipped = lacking === null ? [] : await this.attached(copy, lacking.most, lacking.under);
       const { files } = await readManifest(manifestOf(key));
-      const owed = Object.entries(files).flatMap(([path, { due }]) => (due === undefined ? [] : [{ path, revision: due.revision }]));
-      return { copy, wanted: [...owed, ...skipped.map(([path, { revision }]) => ({ path, revision }))] };
+      const owed = Object.entries(files).flatMap(([path, { due }]) => (due === undefined ? [] : [{ path, revision: due.revision, asks: LATE_ASKS }]));
+      return { copy, wanted: [...owed, ...skipped.map(([path, { revision }]) => ({ path, revision, asks: 0 }))] };
     });
     let count = 0;
     const revised: string[] = [];
@@ -1201,22 +1217,20 @@ export class LocalCopies {
       if (stopped(failed)) break;
       const work = await staging(copy.repository);
       const files: Fetched[] = [];
-      await eachAtOnce(group, async ({ path, revision }) => {
+      await eachAtOnce(group, async ({ path, revision, asks }) => {
         if (stopped(failed)) return;
         const name = `${rootOf(copy.room_handle)}/${path}`;
         try {
           const file = await receivedBinary(work, name, async () => {
-            const held = await caller.revision(copy.room_handle, revision).catch((error: unknown) => {
-              if (refusalOf(error instanceof HouseRefusal ? error.text : causeOf(error))?.code === 'not_found') throw new NotHeld(`House holds no attachment at ${name}`);
-              throw error;
-            });
+            const held = await shown(caller, copy.room_handle, revision, asks);
+            if (held === 'unheld') throw new NotHeld(`House holds no attachment at ${name}`);
             if (held === null) throw new Error(`House holds no attachment at ${name}`);
             return held;
           });
           files.push({ path, revision, file });
           failed.inARow = failed.across.inARow = 0;
         } catch (error) {
-          // Only the store's trouble counts toward a limit: what House no longer holds says nothing of the other files.
+          // Only the store's trouble counts toward a limit: what House does not hold says nothing of the other files.
           if (!(error instanceof NotHeld)) {
             failed.inARow++;
             failed.across.inARow++;
