@@ -37,7 +37,7 @@ import {
 import { answerDocument, environmentTool, RanOut, StillBusy, toolAnswer, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { asRoot, dropped, emptyDropped, folderMade, mark, put } from './read-only.ts';
 import { attachRooms, heldAt, heldRooms, keepsCopies, shownAt } from './read-only-mount.ts';
-import { PlaceRefused, refusalOf, type Refusal } from './refusals.ts';
+import { PlaceRefused, refusalOf, type Refusal, namedWait, retryable } from './refusals.ts';
 import { codeFolder, listedRef, REPOSITORIES } from './repositories.ts';
 import { setAside, setAsideTold } from './set-aside.ts';
 import {
@@ -971,6 +971,9 @@ export class LocalCopies {
   // Since when House has been too busy in the spell that still lasts, and when the Rooms the last pass left are read again.
   private busySince: number | null = null;
   private retryAt = 0;
+  private refusedWait: number | null = null;
+  private refusedSince: number | null = null;
+  private namedUntil = 0;
   // When House last gave no answer about each Room since answering it, which a pass reads after the others.
   private readonly unheard = new Map<string, number>();
   private readonly waiting = new Set<string>();
@@ -1202,6 +1205,7 @@ export class LocalCopies {
     this.connections++;
     // A House that takes a new connection is asked afresh.
     this.busySince = null;
+    this.refusedSince = null;
     try {
       await this.selected(null);
     } finally {
@@ -1384,6 +1388,7 @@ export class LocalCopies {
       return work();
     });
     const told = (refused: boolean) => {
+      this.retryRefused(notice === null);
       this.wakeForOwed(started);
       // A compare holds its Room while it waits for House, so it starts once the pass has written what it found.
       void this.compareDue();
@@ -1393,7 +1398,8 @@ export class LocalCopies {
     };
     this.answering = answered.then(
       ({ refused }) => told(refused),
-      () => {
+      (error: unknown) => {
+        this.noteRefusal(error);
         // A pass that threw may have reached no Room, so the timer comes back to what it owed.
         this.retryAt = this.retryLater();
         told(true);
@@ -1437,6 +1443,7 @@ export class LocalCopies {
         const named = held.unfollowed === undefined && held.room_handle === handle ? held : await this.followedAs(key, handle);
         current.push(await this.renamed(named, busy));
       } catch (error) {
+        this.noteRefusal(error);
         refused = true;
         said.push(`${rootOf(handle)}: ${causeOf(error)}`);
       }
@@ -1457,6 +1464,7 @@ export class LocalCopies {
             unready.push(...error.rooms);
             said.push(`${rootOf(handle)}: ${NOT_READY}`);
           } else {
+            this.noteRefusal(error);
             refused = true;
             unsettled.push(key.slice(ROOMS.length));
             said.push(`${rootOf(handle)}: ${causeOf(error)}`);
@@ -1468,7 +1476,13 @@ export class LocalCopies {
     if (reading.length > 0) {
       const reports = new Map<string, Report>(reading.map((copy) => [copy.key, blankReport()]));
       const unconverted = new Map<string, string>();
-      const failed = await this.refreshed(reading, unready, unconverted, caller, reports).then(() => null, houseCause);
+      const failed = await this.refreshed(reading, unready, unconverted, caller, reports).then(
+        () => null,
+        (error: unknown) => {
+          this.noteRefusal(error);
+          return houseCause(error);
+        },
+      );
       for (const copy of reading) {
         const cause = unconverted.get(copy.key);
         if (cause !== undefined) {
@@ -1917,6 +1931,24 @@ export class LocalCopies {
     return now + Math.min(RETRY_CAP_MS, Math.max(RETRY_FIRST_MS, now - this.busySince));
   }
 
+  private noteRefusal(error: unknown): void {
+    if (error instanceof Unsettled) this.namedUntil = Math.max(this.namedUntil, Date.now() + (error.after ?? 0));
+    else if (error instanceof HouseRefusal && retryable(error.text) === true) this.refusedWait = Math.max(this.refusedWait ?? 0, namedWait(error.text) ?? 0);
+  }
+
+  // A call House refused as worth another try is made again no sooner than it named, and less and less often while House goes on refusing, up to the cap.
+  private retryRefused(whole: boolean): void {
+    const [named, until] = [this.refusedWait, this.namedUntil];
+    this.refusedWait = null;
+    this.namedUntil = 0;
+    if (named !== null) {
+      const now = Date.now();
+      this.refusedSince ??= now;
+      this.retryAt = Math.max(this.retryAt, now + Math.max(named, Math.min(RETRY_CAP_MS, Math.max(RETRY_FIRST_MS, now - this.refusedSince))));
+    } else if (whole) this.refusedSince = null;
+    if (this.retryAt > 0) this.retryAt = Math.max(this.retryAt, until);
+  }
+
   // Wakes once for the earliest read owed since the time given: a Room read inside the lag, or the Rooms a busy House left.
   private wakeForOwed(since: number): void {
     const owed = [...this.instructedFrom.values()].flatMap(({ again }) => (again !== null && again > since ? [again] : []));
@@ -1963,6 +1995,7 @@ export class LocalCopies {
       return null;
     } catch (error) {
       if (unanswered(error)) throw new SkillsUnanswered(skillsKept(root, error), { cause: error });
+      this.noteRefusal(error);
       return skillsKept(root, error);
     }
   }
@@ -2236,6 +2269,7 @@ export class LocalCopies {
         });
         due.push({ ref, root: rootOf(handle), folder: target, key: null });
       } catch (error) {
+        this.noteRefusal(error);
         lines.push(`${rootOf(handle)}: ${causeOf(error)}`);
       }
     }
@@ -2272,6 +2306,7 @@ export class LocalCopies {
         // The Room's instructions were written, and its skills were not answered for.
         const skills = error instanceof SkillsUnanswered;
         const cause = houseCause(skills ? error.cause : error);
+        this.noteRefusal(skills ? error.cause : error);
         if (skills || unanswered(error)) {
           this.unheard.set(ref, Date.now());
           stopped = cause;

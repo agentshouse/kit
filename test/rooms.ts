@@ -649,6 +649,8 @@ export interface Rooms {
   refusesBatches: Answer[];
   refusesUploads: Answer[];
   refusesReads: Answer[];
+  refusesDiscoveries: Answer[];
+  refusesEnumerates: Answer[];
   reads: boolean[];
   pass: number;
   prepared: unknown[];
@@ -724,6 +726,8 @@ export function serveRooms(hosted: Hosted): Rooms {
     refusesBatches: [],
     refusesUploads: [],
     refusesReads: [],
+    refusesDiscoveries: [],
+    refusesEnumerates: [],
     reads: [],
     pass: Infinity,
     prepared: [],
@@ -852,6 +856,8 @@ export function serveRooms(hosted: Hosted): Rooms {
   hosted.house.route('POST', '/kit/door/rooms/discover', (request) => {
     const { prefixes } = request.body as { prefixes: string[] };
     if (prefixes.length > state.maxPrefixes) return INVALID;
+    const refused = state.refusesDiscoveries.shift();
+    if (refused !== undefined) return refused;
     return {
       body: {
         bounds: { max_authored_file_bytes: state.authoredFileBytes, max_prefixes: state.maxPrefixes },
@@ -891,6 +897,8 @@ export function serveRooms(hosted: Hosted): Rooms {
       positions: { authority: string; position: string; log_epoch: string; page?: { through: string; read: number } }[];
     };
     if (prefixes.length > state.maxPrefixes || positions.length > state.maxPrefixes) return INVALID;
+    const refused = state.refusesEnumerates.shift();
+    if (refused !== undefined) return refused;
     if (state.reads.shift() === false) return { status: 503, body: { error: { code: 'house_unavailable', retryable: true } } };
     const known = positions.map((position) => ({ ...position, room: rooms.find((candidate) => candidate.ref === position.authority)! }));
     if (known.some(({ room }) => state.unreadable.has(room.ref))) {
