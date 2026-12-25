@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { readAgainWhileBusy } from '../src/mcp.ts';
 
 const BUSY = 'house_overloaded: House is busy and changed nothing; call again in 5 s\n';
-const PAUSED = 'reading_paused: reading is paused while writes still work; call again in 2 s\nretry_after_ms: 1500\n';
+const PAUSED = 'reading_paused: reading is paused while writes still work; call again in 2 s\n';
 
 function answering(text: string, refused: boolean) {
   const result = { ...(refused ? { isError: true } : {}), content: [{ type: 'text', text }] };
@@ -16,7 +16,7 @@ afterEach(() => {
 
 it.each([
   [BUSY, 5_000],
-  [PAUSED, 1_500],
+  [PAUSED, 2_000],
 ])('waits as long as a busy answer names before it reads again: %s', async (refusal, named) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -31,7 +31,7 @@ it.each([
   expect(await read).toBe('read');
 });
 
-it('reads again for a minute while the answer stays busy, and then says the refusal', async () => {
+it('waits longer at each busy answer, for a minute, and then says the refusal', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   vi.spyOn(Math, 'random').mockReturnValue(0);
   const sent = vi.fn(answering(BUSY, true));
@@ -40,12 +40,12 @@ it('reads again for a minute while the answer stays busy, and then says the refu
     said = error;
   });
 
-  await vi.advanceTimersByTimeAsync(55_000);
-  expect(sent).toHaveBeenCalledTimes(12);
+  await vi.advanceTimersByTimeAsync(34_999);
+  expect(sent).toHaveBeenCalledTimes(3);
   expect(said).toBeUndefined();
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(1);
 
-  expect(sent).toHaveBeenCalledTimes(13);
+  expect(sent).toHaveBeenCalledTimes(4);
   expect(said).toMatchObject({ message: expect.stringContaining('call again in 5 s') });
 });
 

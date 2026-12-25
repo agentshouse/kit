@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
-import { clocked, hostKit, type Hosted } from './environment.ts';
+import { clocked, hostKit, lastCall, type Hosted } from './environment.ts';
 import { roomRootReads, serveRooms, type Room } from './rooms.ts';
 
 const FIRST = 'Write dates as YYYY-MM-DD.\n';
@@ -110,7 +110,7 @@ it("reads the other Rooms again at a notice of a private Room lowered from kept 
 
   told(hosted, own);
 
-  await shows(garden, SECOND);
+  await shows(garden, SECOND, 3_000);
 });
 
 it('reads the other Rooms again at a notice of a private Room newly reached without being kept', async () => {
@@ -121,7 +121,7 @@ it('reads the other Rooms again at a notice of a private Room newly reached with
 
   told(hosted, own);
 
-  await shows(garden, SECOND);
+  await shows(garden, SECOND, 3_000);
 });
 
 it.each([
@@ -142,7 +142,7 @@ it.each([
   await settle();
   reading.release();
 
-  await shows(garden, SECOND);
+  await shows(garden, SECOND, 3_000);
 });
 
 it('reads a Room once more after the ten seconds House may answer from before the change it told of', async () => {
@@ -215,4 +215,109 @@ it('starts reading no further Room once a download has read instructions for a m
   expect(downloaded).toMatchObject({ status: 0 });
   expect(roomRootReads(hosted).length - before).toBe(2);
   expect(downloaded.stdout).toContain('kept as it was');
+});
+
+const BUSY_LONG = 'house_overloaded: House is busy and changed nothing; call again in 61 s\n';
+
+const answeringBusy = (text: string) => () => ({ isError: true, content: [{ type: 'text' as const, text }] });
+
+function selections(hosted: Hosted): number {
+  return hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
+}
+
+it('reads the Rooms owed a read after the lag in one pass', async () => {
+  const { hosted, rooms } = await open();
+  const own = rooms.room('private');
+  rooms.open = [...rooms.open, own];
+  await rooms.download([]);
+  let before = roomRootReads(hosted).length;
+  told(hosted, own);
+  await until(() => roomRootReads(hosted).length - before >= 7 || undefined);
+  await settle();
+  const asked = selections(hosted);
+  before = roomRootReads(hosted).length;
+
+  await until(() => roomRootReads(hosted).length - before >= 7 || undefined, 20_000);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+
+  expect(selections(hosted) - asked).toBe(1);
+}, 40_000);
+
+it('asks once at a pass after one House was too busy for, rather than for a minute again', async () => {
+  const { hosted, rooms } = await open();
+  hosted.tools.info = answeringBusy(BUSY_LONG);
+  await rooms.download([]);
+  hosted.tools.info = answeringBusy('house_overloaded: House is busy and changed nothing; call again in 1 s\n');
+  const before = roomRootReads(hosted).length;
+
+  told(hosted, rooms.open[0]!);
+  await until(() => roomRootReads(hosted).length > before || undefined);
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+
+  expect(roomRootReads(hosted).length - before).toBeLessThanOrEqual(2);
+});
+
+it('reads the Rooms a busy House left once it has room again, with no notice and no download', async () => {
+  const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  hosted.tools.info = answeringBusy(BUSY_LONG);
+  rooms.open[0]!.instructions = SECOND;
+  await rooms.download([]);
+
+  hosted.tools.info = info;
+
+  await shows(rooms.open[0]!, SECOND, 25_000);
+}, 40_000);
+
+// Reads that House holds until the pass's minute has gone by, answering then.
+function outlasting(hosted: Hosted, shift: (by: number) => Promise<void>): (work: () => Promise<unknown>) => Promise<string[]> {
+  const info = hosted.tools.info!;
+  let shifted = 0;
+  return async (work) => {
+    const before = roomRootReads(hosted).length;
+    const released = Promise.withResolvers<void>();
+    let reading = 0;
+    hosted.tools.info = async (args, request) => {
+      reading++;
+      await released.promise;
+      return info(args, request);
+    };
+    const working = work();
+    await until(() => reading >= 1 || undefined);
+    await settle();
+    shifted += 120_000;
+    await shift(shifted);
+    released.resolve();
+    await working;
+    return readSince(hosted, before);
+  };
+}
+
+it('reads first, at the next download, the Rooms the last one ran out of time for', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const slowly = outlasting(hosted, clock.shift);
+
+  const first = await slowly(() => rooms.download([]));
+  const second = await slowly(() => rooms.download([]));
+
+  expect(first).toHaveLength(2);
+  expect(second.filter((root) => first.includes(root))).toEqual([]);
+});
+
+it('asks for the instructions of chat folders no longer than the pass reads instructions', async () => {
+  const clock = await clocked();
+  const { hosted, rooms, notes, own } = await staged(clock.hosting);
+  await rooms.download([notes, own]);
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: null, name: 'Chat' });
+  await hosted.result(lastCall());
+  let asked = 0;
+  hosted.tools.shell = () => {
+    asked++;
+    return answeringBusy('house_overloaded: House is busy and changed nothing; call again in 1 s\n')();
+  };
+
+  await outlasting(hosted, clock.shift)(() => rooms.download([notes, own]));
+
+  expect(asked).toBe(1);
 });

@@ -6,7 +6,7 @@ import { agentInstructions, listSkills } from '@agentshouse/skills';
 import { beforeEach, expect, it } from 'vitest';
 import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
-import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
+import { clocked, hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit, unmarked } from './kit.ts';
 import { house, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
 
@@ -381,4 +381,35 @@ it('writes a skill file back at a later pass after the read that should have res
   noticed(hosted, plans);
 
   await holds(notes.repository, OWNED, OWNED_FILES);
+});
+
+it('asks for skills no longer than the pass reads instructions', async () => {
+  const clock = await clocked();
+  const { hosted, rooms, notes } = await staged(clock.hosting, [owned()]);
+  await rooms.download([notes]);
+  notes.approved = 2;
+  const info = hosted.tools.info!;
+  const released = Promise.withResolvers<void>();
+  let reading = false;
+  hosted.tools.info = async (args, request) => {
+    reading = true;
+    await released.promise;
+    return info(args, request);
+  };
+  const guide = hosted.tools.guide!;
+  let asked = 0;
+  hosted.tools.guide = (args, request) => {
+    if (args.op !== 'skill') return guide(args, request);
+    asked++;
+    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 1 s\n' }] };
+  };
+
+  const downloading = rooms.download([notes]);
+  await until(() => reading || undefined);
+  await clock.shift(120_000);
+  await settle();
+  released.resolve();
+
+  expect(await downloading).toMatchObject({ status: 0 });
+  expect(asked).toBe(1);
 });

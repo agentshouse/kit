@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseDocument } from 'yaml';
 import { retryDelay } from './api.ts';
 import { KIT_RELEASE } from './harnesses.ts';
-import { carried, retryAt } from './hold.ts';
+import { carried, doubled, retryAt } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { operationId } from './operation.ts';
 import { busyWait, namedWait, refusalOf, retryable, type Refusal } from './refusals.ts';
@@ -43,6 +43,8 @@ const BUSY = new Set(['house_overloaded', 'reading_paused']);
 
 // A minute of busy answers outlasts a burst of reads, and past it the read fails rather than hold its caller.
 const BUSY_MS = 60_000;
+// A wait House names grows at each busy answer up to this, so a House that stays busy is asked less and less.
+const BUSY_WAIT_CAP_MS = 30_000;
 
 // A read House still answered busy when its time was up.
 export class StillBusy extends Error {}
@@ -143,9 +145,9 @@ export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until =
     if (!('refused' in read)) return read.text;
     if (!BUSY.has(read.refused.code)) throw new Error(read.refused.text);
     const named = busyWait(read.refused);
-    const wait = named === null ? retryDelay(attempt) : named * (1 + Math.random() / 4);
+    const wait = named === null ? retryDelay(attempt) : Math.max(named, doubled(named, attempt, BUSY_WAIT_CAP_MS)) * (1 + Math.random() / 4);
     if (Date.now() + wait > until) throw new StillBusy(read.refused.text);
-    // A read House answered busy is sent again after the wait the answer names and up to a quarter more, else on the jittered curve, so the reads one busy moment refused do not return together.
+    // A read House answered busy is sent again after the wait the answer names, doubled at each further one and up to a quarter more, else on the jittered curve, so the reads one busy moment refused do not return together.
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
