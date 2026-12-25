@@ -803,7 +803,7 @@ class Applying {
   private async attachment(change: KitBinaryChange, movedFrom: (change: KitBinaryChange) => string | undefined): Promise<void> {
     const { path, revision, bytes, sha256 } = change;
     const entry = this.manifest.files[path];
-    if (entry !== undefined && entry.revision === revision && !this.gone(path)) {
+    if (entry !== undefined && entry.revision === revision && entry.sha256 === sha256 && !this.gone(path)) {
       delete entry.due;
       return;
     }

@@ -232,3 +232,22 @@ it('keeps a held attachment in the folder where it is changed, and moved before 
   expect(await readFile(join(notes.repository, 'scans/one.jpg'))).toEqual(redrawn);
   expect((await manifestOf(notes)).files['scans/one.jpg']).toEqual({ revision: notes.revision('scans/one.jpg'), sha256: expect.any(String), bytes: redrawn.length });
 });
+
+it('brings the newest bytes of a held attachment its agent moves before they have arrived', async () => {
+  const { hosted, notes } = await staged();
+  expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0 });
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  notes.upload('photos/one.jpg', redrawn);
+  const release = holding(hosted);
+  const changed = house(hosted, '/', 'download');
+  await until(() => hosted.store.reading > 0 || undefined);
+  const change = { op: 'move', path: 'rooms/notebook/photos/one.jpg', to: 'rooms/notebook/scans/one.jpg' };
+  expect(await house(hosted, '/', 'update', JSON.stringify({ changes: [change] }))).toMatchObject({ status: 0, stderr: '' });
+
+  release();
+
+  expect(await changed).toMatchObject({ status: 0 });
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0 });
+  expect(await readFile(join(notes.repository, 'scans/one.jpg'))).toEqual(redrawn);
+  expect((await manifestOf(notes)).files['scans/one.jpg']).toEqual({ revision: notes.revision('scans/one.jpg'), sha256: expect.any(String), bytes: redrawn.length });
+});
