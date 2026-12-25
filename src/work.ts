@@ -182,12 +182,14 @@ class ClaudeWork extends Work {
           this.listed.add(id);
           this.started.delete(id);
         }
+        this.closeUnread();
         break;
       case 'task_started':
         if (!this.listed.has(message.task_id)) this.started.set(message.task_id, message.task_type);
         break;
       case 'task_updated':
         if (ENDED_TASK.has(message.patch.status)) this.started.delete(message.task_id);
+        this.closeUnread();
         break;
       case 'task_notification':
         this.started.delete(message.task_id);

@@ -139,3 +139,20 @@ it('rests a Claude Code chat once every task it has open had a change that canno
   expect(await answered(hosted, `${task('task_updated', 'task-2')}\n@say ok`, 2)).toMatchObject({ failed: undefined });
   await until(() => hosted.idles[idles]);
 });
+
+it.each([
+  ['a change that ends it', [sent('_claude/sdkMessage', { message: { type: 'system', subtype: 'task_updated', task_id: 'task-2', patch: { status: 'completed' } } })]],
+  [
+    'the list of what runs taking it over, which then ends it',
+    ['task-2', null].map((id) => sent('_claude/sdkMessage', { message: { type: 'system', subtype: 'background_tasks_changed', tasks: id === null ? [] : [{ task_id: id, task_type: 'local_bash' }] } })),
+  ],
+])('rests a Claude Code chat after a change it cannot read, once the other task leaves through %s', async (_, lines) => {
+  const hosted = await opened('claude-agent-acp');
+  await until(() => hosted.idles[1]);
+  const idles = hosted.idles.length;
+  expect(await answered(hosted, `${task('task_started', 'task-1')}\n${task('task_started', 'task-2')}\n${task('task_updated', 'task-1')}\n@say ok`, 1)).toMatchObject({ failed: undefined });
+
+  expect(await answered(hosted, `${lines.join('\n')}\n@say ok`, 2)).toMatchObject({ failed: undefined });
+
+  await until(() => hosted.idles[idles]);
+});
