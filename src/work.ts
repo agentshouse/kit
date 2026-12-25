@@ -96,6 +96,8 @@ export class Work implements HarnessStream {
     return true;
   }
 
+  skipped(_message: Message): void {}
+
   close(): void {}
 
   private called(update: Fields): void {
@@ -373,7 +375,13 @@ class CodexWork extends Work {
 
   private stream(message: Message): void {
     const params = message.params as Fields;
-    if (message.method !== undefined) this.tapped(message);
+    if (message.method !== undefined) {
+      try {
+        this.tapped(message);
+      } catch (error) {
+        this.unread(message, error);
+      }
+    }
     switch (message.method) {
       case 'thread/status/changed':
         this.threads.set(params.threadId, params.status.type === 'active' && params.status.activeFlags.length === 0);
@@ -435,6 +443,11 @@ class GrokWork extends Work {
   private readonly schedules = new Set<string>();
   private readonly goals = new Set<string>();
   private readonly reports = new Map<string, Report>();
+
+  // The line names no task that can be trusted, so none is left open.
+  override skipped(message: Message): void {
+    if (message.method === '_x.ai/task_completed') this.tasks.clear();
+  }
 
   override read(message: Message): void {
     this.take(message);

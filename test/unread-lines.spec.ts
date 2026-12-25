@@ -68,3 +68,30 @@ it.each([
 
   expect(await processes(hosted)).toBe(1);
 });
+
+async function rests(hosted: Hosted, text: string): Promise<void> {
+  const idles = hosted.idles.length;
+  expect(await answered(hosted, `${text}\n@say ok`, 1)).toMatchObject({ failed: undefined });
+  await until(() => hosted.idles[idles]);
+}
+
+it('rests a Codex chat after an item’s end that its reader cannot read', async () => {
+  const hosted = await hostKit([{ harness: 'codex-acp' }]);
+  hosted.call({ kind: 'open' });
+  const { harness_session_id: threadId } = (await hosted.result(lastCall())) as { harness_session_id: string };
+  await until(() => hosted.idles[1]);
+  const item = (method: string, changes: unknown[]) => ({ method, params: { threadId, item: { id: 'edit-1', type: 'fileChange', changes } } });
+  const call = sent('session/update', { update: { sessionUpdate: 'tool_call', toolCallId: 'edit-1', title: 'Edit', kind: 'edit', status: 'in_progress' } });
+
+  await rests(hosted, `${call}\n@codex ${JSON.stringify({ messages: [item('item/started', []), item('item/completed', [{ path: 'a.md' }])] })}`);
+});
+
+it('rests a Grok Build chat after the end of a task that does not say which task ended', async () => {
+  const hosted = await hostKit([{ harness: 'grok-build' }]);
+  hosted.call({ kind: 'open' });
+  await hosted.result(lastCall());
+  await until(() => hosted.idles[1]);
+  const backgrounded = sent('_x.ai/task_backgrounded', { update: { sessionUpdate: 'task_backgrounded', task_id: 'task-1', command: 'sleep 9' } });
+
+  await rests(hosted, `${backgrounded}\n${sent('_x.ai/task_completed', { update: {} })}`);
+});

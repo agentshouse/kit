@@ -279,7 +279,7 @@ abstract class Reader {
   session: string | null = null;
   protected readonly calls = new Map<string, Call>();
   private readonly subagents = new Map<string, { readonly parent: string | null; readonly named: Named }>();
-  private readonly jobs = new Map<string, HeldJob>();
+  protected readonly jobs = new Map<string, HeldJob>();
   protected readonly lastFrom = new Map<string, number>();
   private readonly work = new Map<string, Running>();
   private readonly seenOptions = new Map<string, unknown>();
@@ -299,6 +299,10 @@ abstract class Reader {
   }
 
   tap(_message: Message): Event[] {
+    return [];
+  }
+
+  skipped(_message: Message): Event[] {
     return [];
   }
 
@@ -902,6 +906,12 @@ class GrokReader extends Reader {
   private readonly settled = new Map<string, Status>();
   private models: Fields[] = [];
   private model: string | null = null;
+
+  // The line names no task that can be trusted, so none is left open.
+  override skipped(message: Message): Event[] {
+    if (message.method !== '_x.ai/task_completed') return [];
+    return [...this.jobs].flatMap(([key, { told, status }]) => (status === 'running' && (told.kind === 'shell' || told.kind === 'monitor') ? this.over(key, 'done') : []));
+  }
 
   protected override answered(result: Fields | undefined): Event[] {
     if (result?.models !== undefined) this.offered(result.models);
