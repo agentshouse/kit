@@ -185,6 +185,10 @@ export async function keepSupervisor(): Promise<boolean> {
   return true;
 }
 
+export function endsWholeService(): boolean {
+  return earlierPrefix() !== null;
+}
+
 function macos(): { target: string; service: string } {
   const target = `gui/${process.getuid!()}`;
   return { target, service: `${target}/${SERVICE}` };

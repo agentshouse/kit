@@ -232,7 +232,7 @@ export const KIT_RELEASE = KIT_PACKAGE.version;
 
 const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/;
 // An install or update still running after fifteen minutes is ended as failed, so a hung download can neither hold its harness's report nor keep the Kit busy.
-const INSTALL_MS = 15 * 60_000;
+export const INSTALL_MS = 15 * 60_000;
 // A login shell or a version read is ended after half a minute, so a profile that waits for input cannot stall the report.
 const READ_MS = 30_000;
 const CAUSE_CHARACTERS = 4000;

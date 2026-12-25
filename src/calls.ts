@@ -50,6 +50,18 @@ export class Calls {
     return this.open === 0;
   }
 
+  carries(callId: string): boolean {
+    return this.carrying.has(callId);
+  }
+
+  idleBut(callIds: readonly string[]): boolean {
+    return [...this.carrying.keys()].every((callId) => callIds.includes(callId));
+  }
+
+  settling(): boolean {
+    return this.settings.size > 0;
+  }
+
   busy(): boolean {
     return [...this.carrying.keys()].some((callId) => !this.settings.has(callId));
   }

@@ -20,6 +20,8 @@ import { launcher } from './supervisor.ts';
 
 export type ScriptCall = KitCallOf<'run_wizard' | 'run_function'>;
 
+const STOPPING: KitCallResult = { refused: 'The Kit is stopping. Run it again once it is back.' };
+
 interface Size {
   cols: number;
   rows: number;
@@ -52,12 +54,17 @@ interface Run {
   unsent: string;
   waiting: ReturnType<typeof setTimeout> | null;
   ended: KitCallResult | null;
+  cut: boolean;
+  unstarted: PromiseWithResolvers<KitCallResult>;
   sized: PromiseWithResolvers<void>;
 }
 
 const TERMINAL = 'xterm-256color';
 const FIRST_SIZE: Size = { cols: 80, rows: 24 };
 const SIGNALLED = 128;
+const KILLED = SIGNALLED + constants.signals.SIGKILL;
+// A second lets House take the answers a stopping Kit gives of its scripts, and keeps no stop waiting on a House out of reach.
+export const ANSWERING_MS = 1_000;
 const NEWLINE = 0x0a;
 const NO_BASH = "bash is not on the login shell's PATH";
 const LOST: KitCallResult = { refused: 'the Kit lost its connection to House' };
@@ -191,6 +198,9 @@ export class Scripts {
   private readonly copies: LocalCopies;
   private readonly waits: RunWaits;
   private readonly runs = new Map<string, Run>();
+  private readonly carried = new Map<string, Promise<void>>();
+  private readonly answers: (Promise<void> | undefined)[] = [];
+  private closed = false;
 
   constructor(calls: Calls, send: (oneWayCall: KitOneWayCall) => boolean, copies: LocalCopies, waits: RunWaits) {
     this.calls = calls;
@@ -200,7 +210,37 @@ export class Scripts {
   }
 
   start(call: ScriptCall): void {
-    void this.calls.carry(call.input_id, () => this.run(call.input_id, planned(call)));
+    const carried = this.calls.carry(call.input_id, this.closed ? async () => ({ result: STOPPING }) : () => this.run(call.input_id, planned(call)));
+    this.carried.set(call.input_id, carried);
+    if (this.closed) this.answers.push(carried);
+    void carried.finally(() => this.carried.delete(call.input_id));
+  }
+
+  running(): Promise<void>[] {
+    return [...this.carried.values()];
+  }
+
+  ids(): string[] {
+    return [...this.carried.keys()];
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  cut(): Promise<unknown> {
+    for (const [id, carried] of this.carried) if (!this.runs.has(id)) this.answers.push(carried);
+    for (const [id, run] of this.runs) {
+      if (run.ended !== null) continue;
+      run.cut = true;
+      if (run.process === null) {
+        run.unstarted.resolve(STOPPING);
+        run.sized.resolve();
+      } else if (run.plan.function === null) this.stop(run);
+      else continue;
+      this.answers.push(this.carried.get(id));
+    }
+    return Promise.all(this.answers).then(() => Promise.all(this.answers));
   }
 
   notified(oneWayCall: HouseOneWayCall): void {
@@ -245,12 +285,16 @@ export class Scripts {
       unsent: '',
       waiting: null,
       ended: null,
+      cut: false,
+      unstarted: Promise.withResolvers(),
       sized: Promise.withResolvers(),
     };
     if (size !== null) run.sized.resolve();
     this.runs.set(id, run);
     try {
-      return { result: await this.ran(id, run), release: plan.function !== null };
+      const result = await Promise.race([this.ran(id, run), run.unstarted.promise]);
+      if (result === null) await new Promise<never>(() => undefined);
+      return { result: result!, release: plan.function !== null };
     } finally {
       this.runs.delete(id);
       run.bridge?.close();
@@ -258,7 +302,7 @@ export class Scripts {
     }
   }
 
-  private async ran(id: string, run: Run): Promise<KitCallResult> {
+  private async ran(id: string, run: Run): Promise<KitCallResult | null> {
     const { plan, output } = run;
     let exited: Promise<number>;
     try {
@@ -272,6 +316,7 @@ export class Scripts {
         run.bridge = await openRunBridge(this.copies, this.waits, id);
       }
       if (run.ended !== null) return run.ended;
+      if (run.cut) return STOPPING;
       const environment = {
         ...childEnvironment(),
         ...run.bridge?.env,
@@ -302,6 +347,7 @@ export class Scripts {
     }, plan.function.timeCap * 1000);
     const code = await exited;
     clearTimeout(capped);
+    if (run.cut && !timedOut && code === KILLED) return plan.function === null ? STOPPING : null;
     if (run.ended !== null) return run.ended;
     if (output === null) return { exit_code: code };
     const kept = output.kept();
@@ -313,8 +359,8 @@ export class Scripts {
     const exited = new Promise<number>((resolve) =>
       child.once('close', (code, signal) => resolve(signal === null ? code! : SIGNALLED + constants.signals[signal])),
     );
+    if (child.pid !== undefined) run.process = { pid: child.pid };
     await once(child, 'spawn');
-    run.process = { pid: child.pid! };
     run.pipes = [child.stdout, child.stderr];
     for (const pipe of run.pipes) {
       pipe.setEncoding('utf8');

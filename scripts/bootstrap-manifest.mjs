@@ -2,6 +2,7 @@ import { KIT_WIRE } from '@agentshouse/kit-wire';
 import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { HOLDER_INTERFACE } from '../src/holder-interface.ts';
 
 const MANIFEST = 'bootstrap.json';
 const HOSTS = { linux: 'connect-linux.sh', macos: 'connect-linux.sh', windows: 'connect-windows.ps1' };
@@ -28,4 +29,4 @@ for (const [, platform, sha256] of bootstrap.matchAll(NODE_PIN)) {
 for (const name of new Set([...Object.values(HOSTS), `kit-${version}.tar.gz`])) {
   if (files[name]?.from !== undefined || files[name] === undefined) throw new Error(`${release} holds no ${name}`);
 }
-await writeFile(join(release, MANIFEST), `${JSON.stringify({ schemaVersion: 3, version, wire: KIT_WIRE, hosts: HOSTS, files }, null, 2)}\n`);
+await writeFile(join(release, MANIFEST), `${JSON.stringify({ schemaVersion: 3, version, wire: KIT_WIRE, holderInterface: HOLDER_INTERFACE, hosts: HOSTS, files }, null, 2)}\n`);

@@ -15,14 +15,14 @@ import { enrolled, forgetRecordedRelay, kitHome, ownerSocket } from './home.ts';
 import { endHolder, heldNow } from './held-process.ts';
 import { recordPlannedRestart, recordRestarts, takeRecord, type HandedOver } from './planned-restart.ts';
 import { Calls } from './calls.ts';
-import { KIT_RELEASE } from './harnesses.ts';
+import { KIT_RELEASE, INSTALL_MS } from './harnesses.ts';
 import { moveEarlier } from './earlier.ts';
 import { foldKitIntoHouse } from './one-command.ts';
 import { holdOwner } from './owner.ts';
 import { killDescendants } from './kill.ts';
 import { endLeftRunning, leaveNoneRunning, markStarted } from './left-running.ts';
 import { endedWaits, RunWaits } from './run-waits.ts';
-import { removeInputs, Scripts } from './scripts.ts';
+import { ANSWERING_MS, removeInputs, Scripts } from './scripts.ts';
 import { applySettings, moveIntoHouse, resumeWorkspaceMove, type Applied, type SettingsChange } from './settings.ts';
 import { installShim } from './shell.ts';
 import { SignIns } from './sign-in.ts';
@@ -31,7 +31,7 @@ import { placeSkills } from './skills.ts';
 import { boundLog, keepSupervisor } from './supervisor.ts';
 import { holdConnection, type Connection } from './connection.ts';
 import { turnLink } from './placement.ts';
-import { handOver, KitUpdate } from './update.ts';
+import { handOver, KitUpdate, type PlacedRelease } from './update.ts';
 import { takeUnservedRelease } from './wire.ts';
 import { codexLauncher } from './work.ts';
 import { WAIT_PATH } from './agent-run.ts';
@@ -211,13 +211,19 @@ export async function resident(): Promise<void> {
   const leave = async (handsOver: boolean, close: () => void): Promise<void> => {
     waits.freeze();
     agentSessions.leaves();
+    agents.leaves();
+    scripts.close();
     recordPlannedRestart();
     await takingOver;
     if (handsOver) {
       await agentSessions.letGo();
       recordPlannedRestart(agentSessions.handedOver());
     }
-    await Promise.race([waits.leaveAll(agentSessions.runningOn()).catch(report), delay(LEAVING_MS, undefined, { ref: false })]);
+    const answered = close === handOver ? scripts.cut() : undefined;
+    await Promise.all([
+      Promise.race([waits.leaveAll(agentSessions.runningOn()).catch(report), delay(LEAVING_MS, undefined, { ref: false })]),
+      Promise.race([answered, new Promise((resolve) => setTimeout(resolve, ANSWERING_MS).unref())]),
+    ]);
     waits.stop();
     agentSessions.stopped();
     close();
@@ -240,12 +246,32 @@ export async function resident(): Promise<void> {
   };
   const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
   const idle = () => !working();
+  let spared: boolean | null = null;
+  const sparedEnded = (): boolean => {
+    if (spared === null) {
+      const running = [...scripts.running(), ...signIns.running()];
+      spared = running.length === 0;
+      if (!spared) {
+        // What runs once nothing else holds the restart gets as long to end as the install of an AI gets, so an open page or a long script holds no update back for good.
+        const late = new Promise<void>((resolve) => setTimeout(resolve, INSTALL_MS).unref());
+        void Promise.race([Promise.all(running), late]).then(() => {
+          spared = true;
+          changed();
+        });
+      }
+    }
+    return spared;
+  };
+  const onlySparedHold = ({ keepsProcesses }: PlacedRelease): boolean =>
+    !calls.settling() &&
+    agents.harnessesWhole() &&
+    (agentSessions.handsOver(keepsProcesses) || (calls.idleBut([...scripts.ids(), ...signIns.ids()]) && agentSessions.stoppable() && agents.idle() && agentSessions.idle()));
   const changed = () => {
-    if (!idle()) {
+    const placed = update.placedRelease();
+    if (placed !== null && onlySparedHold(placed) && sparedEnded()) {
+      void stop(() => restartPlaced(placed.version));
+    } else if (!idle()) {
       reported = false;
-    } else if (update.placedRelease() !== null && agentSessions.idle() && process.env.HOUSE_KIT_SANDBOX !== '1') {
-      const placed = update.placedRelease()!;
-      void stop(() => restartPlaced(placed));
     } else if (!reported && agents.linksRead()) {
       reported = true;
       logged(house.deliver('kits/report-idle', {}, idle));

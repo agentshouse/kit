@@ -9,7 +9,7 @@ import { settle, until } from './double.ts';
 import { hostKit, installHeld, lastCall, type Hosted } from './environment.ts';
 import { MODELS } from './fixtures/harnesses/session-options.ts';
 import { alive } from './kit.ts';
-import { callUpdate, released, serveRelease } from './release.ts';
+import { callUpdate, released, serveOtherInterface } from './release.ts';
 
 const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
 
@@ -138,9 +138,9 @@ it('does not count a turn waiting on a question as idle while its harness report
   await until(() => hosted.idles[2]);
 });
 
-it('holds the exit of a placed Kit release while its harness reports a running background job, and not for a process the Session left, and ends once the job ended', async () => {
+it('holds the exit for a placed release whose process holders speak another interface while its harness reports a running background job, and not for a process the Session left, and ends once the job ended', async () => {
   const hosted = await hostKit();
-  await serveRelease(hosted, await released('0.2.1-c000000000002'));
+  await serveOtherInterface(hosted, await released('0.2.1-c000000000002'));
   await opened(hosted);
   hosted.call({ kind: 'message', text: '@job job-1\n@spawn\n@say started', first: true });
   await until(() => ended(hosted)[0]);

@@ -540,7 +540,10 @@ export class AgentSessions {
       return handled.then(async ({ result }) => ({ result: await result }));
     }, agentSession.adopted);
     agentSession.returning.add(returned);
-    void returned.finally(() => agentSession.returning.delete(returned));
+    void returned.finally(() => {
+      agentSession.returning.delete(returned);
+      this.kit.changed();
+    });
     if (call.kind !== 'message' || this.returns.has(call.input_id)) return;
     this.returns.set(call.input_id, returned);
     void returned.finally(() => this.returns.delete(call.input_id));
@@ -552,6 +555,14 @@ export class AgentSessions {
 
   idle(): boolean {
     return this.stoppable() && [...this.agentSessions.values()].every(({ activity }) => idle(activity));
+  }
+
+  handsOver(keepsProcesses: boolean): boolean {
+    return [...this.agentSessions.values()].every(({ engineLeft, running, launch, sending, steering, returning, reporting, turns }) => {
+      if (engineLeft || running?.killed === true) return false;
+      if (launch !== null || (sending !== null && steering === null) || [...turns].some((turn) => turn.asking)) return false;
+      return running === null ? returning.size === 0 && reporting === 0 : keepsProcesses;
+    });
   }
 
   turnMayRun(): boolean {
@@ -1017,7 +1028,7 @@ export class AgentSessions {
       .then(() => {
         if (agentSession.launch !== launch) return;
         agentSession.launch = null;
-        this.next(agentSession);
+        this.goesOn(agentSession);
       });
     this.next(agentSession);
     return launch;
@@ -1135,6 +1146,11 @@ export class AgentSessions {
     this.sends(agentSession, this.send(agentSession, waiting));
   }
 
+  private goesOn(agentSession: AgentSession): void {
+    this.next(agentSession);
+    this.kit.changed();
+  }
+
   private steerNext(agentSession: AgentSession): void {
     const running = this.steerable(agentSession);
     const index = agentSession.waiting.findIndex((waiting) => !waiting.command);
@@ -1146,7 +1162,7 @@ export class AgentSessions {
   private sends(agentSession: AgentSession, sending: Promise<void>): void {
     agentSession.sending = sending.finally(() => {
       agentSession.sending = null;
-      this.next(agentSession);
+      this.goesOn(agentSession);
       this.timeIdleEnd(agentSession);
     });
   }
@@ -1781,7 +1797,7 @@ export class AgentSessions {
     }
     this.runs(agentSession, agentSession.turn ?? turn);
     this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
-    this.next(agentSession);
+    this.goesOn(agentSession);
   }
 
   private started(agentSession: AgentSession): Turn {

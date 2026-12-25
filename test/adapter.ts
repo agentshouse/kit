@@ -68,10 +68,19 @@ async function failingNow(sessionId: string, failure: string): Promise<void> {
   while (existsSync(join(home, 'hold-failure'))) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
+function held(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function released(hold: string, value = ''): Promise<void> {
   const path = join(home, hold);
   // Twenty milliseconds answers a request as soon as the spec stops holding it.
-  while (existsSync(path) && readFileSync(path, 'utf8') === value) await new Promise((resolve) => setTimeout(resolve, 20));
+  while (held(path) === value) await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 function unscripted(): string[] {

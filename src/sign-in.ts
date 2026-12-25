@@ -52,6 +52,7 @@ export class SignIns {
   private readonly house: House;
   private readonly agents: Agents;
   private readonly calls: Calls;
+  private readonly carried = new Map<string, Promise<void>>();
 
   constructor(house: House, agents: Agents, calls: Calls) {
     this.house = house;
@@ -60,7 +61,17 @@ export class SignIns {
   }
 
   start(call: SignInCall): void {
-    void this.calls.carry(call.input_id, () => this.signIn(call));
+    const carried = this.calls.carry(call.input_id, () => this.signIn(call));
+    this.carried.set(call.input_id, carried);
+    void carried.finally(() => this.carried.delete(call.input_id));
+  }
+
+  running(): Promise<void>[] {
+    return [...this.carried.values()];
+  }
+
+  ids(): string[] {
+    return [...this.carried.keys()];
   }
 
   private async signIn(call: SignInCall): Promise<Carried> {
