@@ -1277,6 +1277,10 @@ export class AgentSessions {
     let started = false;
     let prompt: ContentBlock[];
     try {
+      if (agentSession.running !== null) {
+        this.starts(agentSession, 'harness_session');
+        await this.kit.copies.instructionsCurrent(agentSession.id, agentSession.killed.signal);
+      }
       if (agentSession.running?.adapter.gone() === true) await this.afterEnd(agentSession, async () => undefined);
       if (agentSession.running === null) {
         this.starts(agentSession, 'harness_session');

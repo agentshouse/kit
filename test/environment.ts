@@ -52,7 +52,7 @@ export interface ToolResult {
 
 export class ProtocolRefusal extends Error {
   readonly status: number;
-  readonly error: { code: number; message: string; data: { code: string; retryable: boolean } };
+  readonly error: { code: number; message: string; data: { code: string; retryable: boolean; retry_after?: number } };
   readonly headers: Record<string, string>;
 
   constructor(status: number, error: ProtocolRefusal['error'], headers: Record<string, string> = {}) {

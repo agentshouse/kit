@@ -420,14 +420,38 @@ it("writes a Room's skills at a later pass once a House too busy for them has ro
   notes.approved = 2;
   notes.skills = [owned(EDITED_FILES)];
   const guide = hosted.tools.guide!;
-  hosted.tools.guide = (args, request) =>
-    args.op === 'skill' ? { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 61 s\n' }] } : guide(args, request);
-  expect(await rooms.download([notes])).toMatchObject({ status: 0 });
+  let refused = false;
+  hosted.tools.guide = (args, request) => {
+    if (args.op !== 'skill') return guide(args, request);
+    refused = true;
+    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 3 s\n' }] };
+  };
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: notes.ref });
+  await until(() => refused || undefined);
 
   hosted.tools.guide = guide;
 
   await until(async () => isDeepStrictEqual(await written(notes.repository, OWNED).catch(() => null), EDITED_FILES) || undefined, 25_000);
 }, 40_000);
+
+it("follows a change of the Environment's skills in a Room's folder after House was too busy at the restart that found it", async () => {
+  const { hosted, rooms, notes } = await staged({}, [{ name: SECOND, files: {} }, owned()]);
+  await rooms.download([notes]);
+  const guide = hosted.tools.guide!;
+  let busy = true;
+  hosted.tools.guide = (args, request) =>
+    busy ? { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 3 s\n' }] } : guide(args, request);
+  await hosted.restart(async () => {
+    const settings = join(hosted.home, 'kit.json');
+    await writeFile(settings, JSON.stringify({ ...(JSON.parse(await readFile(settings, 'utf8')) as object), skills: [SECOND] }));
+  });
+  await until(() => hosted.kit.stderr().includes("the Rooms' skills kept as they were") || undefined);
+
+  busy = false;
+
+  await until(async () => !(await readdir(join(notes.repository, '.agents', 'skills'))).includes(SECOND) || undefined, 25_000);
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+}, 60_000);
 
 it("writes a Room's skills at a download one of whose skill reads got no answer", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
