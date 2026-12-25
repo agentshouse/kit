@@ -343,7 +343,10 @@ export async function resident(): Promise<void> {
       reportReadOnlyStep(house);
       void placeSkills();
     },
-    closed: () => scripts.disconnected(),
+    closed: () => {
+      scripts.disconnected();
+      agentSessions.closeJobs();
+    },
     call: (call) => {
       if (call.kind === 'sign_in') signIns.start(call);
       else if (call.kind === 'update') update.take(call);
@@ -362,6 +365,8 @@ export async function resident(): Promise<void> {
     oneWayCall: (oneWayCall) => {
       if (oneWayCall.type === 'watching') agentSessions.watching(oneWayCall.watching);
       if (oneWayCall.type === 'idle_end') agentSessions.idleEnd(oneWayCall.seconds);
+      if (oneWayCall.type === 'job_open') agentSessions.openJob(oneWayCall);
+      if (oneWayCall.type === 'job_close') agentSessions.closeJob(oneWayCall);
       if (oneWayCall.type === 'run') waits.heard(oneWayCall);
       if (oneWayCall.type === 'work_available' && oneWayCall.subject === 'agents') logged(agents.refresh());
       if (oneWayCall.type === 'work_available' && oneWayCall.subject === 'rooms') {

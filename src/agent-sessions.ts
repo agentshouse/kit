@@ -13,6 +13,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import type {
   DesiredAgentRoute,
+  HouseOneWayCallOf,
   KitActAnswer,
   KitActRequest,
   KitCall,
@@ -38,13 +39,14 @@ import { takenOver, type Repeat } from './held-stream.ts';
 import { HOLDER_INTERFACE } from './holder-interface.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
-import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type JobEvent, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
+import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type JobEvent, type Message, type OutputEvent, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
 import { skipping, type Unread } from './messages.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import type { Calls } from './calls.ts';
 import { folderThenHead, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
+import { commandOf, JobWindows, type HeldJob } from './job-windows.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { unreached } from './hold.ts';
 import { relayed } from './relay.ts';
@@ -151,6 +153,14 @@ const UNSTEERED = 'the Agent’s AI did not take the message while it worked';
 
 const TAKEN_OUT = 'the message was taken out before it started';
 
+const JOB_UNKNOWN = 'the Agent’s server no longer knows it';
+
+const JOB_NOT_ALONE = 'the Agent’s AI cannot stop it alone';
+
+const JOB_NOT_STOPPED = 'the Agent’s AI did not stop it';
+
+const JOB_UNANSWERED = 'the Agent’s AI did not answer';
+
 const QUIET: SessionState = {
   context: null,
   limits: [],
@@ -171,6 +181,8 @@ const QUIET: SessionState = {
 const ACTIVITY_REPORT_MS = 60_000;
 // Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
 export const STOPPED_MS = 61_000;
+// House gives up on the stop of one job after twenty seconds, so a harness that says nothing for fifteen is told of while House still listens.
+export const JOB_STOP_MS = 15_000;
 
 class NotStarted extends Error {}
 
@@ -450,6 +462,7 @@ class AgentSession {
   unsteeredAt = -1;
   sending: Promise<void> | null = null;
   readonly background = new Map<string, Background>();
+  readonly jobs = new Map<string, HeldJob>();
   latest: Turn | null = null;
   readonly early: JobEvent[] = [];
   opening: Bridge | null = null;
@@ -521,6 +534,7 @@ export class AgentSessions {
   private readonly questions = new Map<string, Question>();
   private readonly returns = new Map<string, Promise<void>>();
   private readonly allTakenOver = Promise.withResolvers<void>();
+  private readonly windows: JobWindows;
   private watched = false;
   private leaving = false;
   private stopping = false;
@@ -528,12 +542,14 @@ export class AgentSessions {
 
   constructor(kit: Kit) {
     this.kit = kit;
+    this.windows = new JobWindows((part) => this.kit.send(part));
   }
 
   call(call: AgentSessionCall): void {
     if (this.leaving) return;
     const agentSession = this.agentSession(call.session_id);
     const returned = this.kit.calls.carry(call.input_id, () => {
+      if (call.kind === 'stop_job') return this.stopJob(agentSession, call.job).then((result) => ({ result }));
       if (call.kind === 'change_engine') return this.leaveEngine(agentSession, [...agentSession.returning]).then(() => ({ result: {} }));
       if (call.kind === 'kill') {
         this.cease(agentSession, new Error(KILLED));
@@ -925,6 +941,18 @@ export class AgentSessions {
     }
   }
 
+  openJob(call: HouseOneWayCallOf<'job_open'>): void {
+    this.windows.open(call, this.agentSessions.get(call.session_id)?.jobs.get(call.job));
+  }
+
+  closeJob(call: HouseOneWayCallOf<'job_close'>): void {
+    this.windows.close(call);
+  }
+
+  closeJobs(): void {
+    this.windows.closeAll();
+  }
+
   private agentSession(id: string): AgentSession {
     let agentSession = this.agentSessions.get(id);
     if (agentSession === undefined) {
@@ -1293,6 +1321,21 @@ export class AgentSessions {
     }, STOPPED_MS).unref();
   }
 
+  private async stopJob(agentSession: AgentSession, key: string): Promise<KitCallResult> {
+    const { running, jobs } = agentSession;
+    const held = jobs.get(key);
+    if (held === undefined) return { refused: JOB_UNKNOWN };
+    if (held.over) return {};
+    if (!held.alone) return { refused: JOB_NOT_ALONE };
+    if (running === null) return { refused: JOB_NOT_STOPPED };
+    const { method, params, stopped } = running.reader.stops(key);
+    const unanswered = AbortSignal.timeout(JOB_STOP_MS);
+    const asked = running.adapter.connection.agent.request<Fields>(method, params).then(stopped);
+    const done = await unlessAborted(asked, unanswered).catch(() => false);
+    if (done || jobs.get(key)!.over) return {};
+    return { refused: unanswered.aborted ? JOB_UNANSWERED : JOB_NOT_STOPPED };
+  }
+
   private async cancel(agentSession: AgentSession): Promise<void> {
     if (agentSession.running === null) return;
     await agentSession.running.adapter.connection.agent.notify('session/cancel', {
@@ -1479,6 +1522,7 @@ export class AgentSessions {
       return running.sessionId;
     } catch (error) {
       agentSession.held = null;
+      this.endJobs(agentSession);
       adapter?.retire();
       work.close();
       bridge.close();
@@ -1539,6 +1583,7 @@ export class AgentSessions {
     agentSession.options = null;
     for (const background of new Set(agentSession.background.values())) background.cut(running.killed && !agentSession.cutByChange ? 'stopped' : 'ended');
     agentSession.background.clear();
+    this.endJobs(agentSession);
     agentSession.latest = null;
     this.stated(agentSession, { running: [] });
     for (const [id, question] of this.questions) {
@@ -1990,6 +2035,9 @@ export class AgentSessions {
       case 'job':
         this.job(agentSession, event);
         return;
+      case 'output':
+        this.output(agentSession, event);
+        return;
       case 'failure':
         if (agentSession.turn !== null) agentSession.turn.failure = event.failure;
         return;
@@ -2040,6 +2088,7 @@ export class AgentSessions {
     const starting = parent === null ? agentSession.turn?.background : agentSession.background.get(parent);
     if (first && parent !== null) starting?.worked(parent);
     if (subagent === null) return;
+    this.stands(agentSession, key, subagent);
     if (starting !== undefined && !agentSession.background.has(key)) agentSession.background.set(key, starting);
     agentSession.background.get(key)?.subagent(key, parent, subagent.state, subagent);
   }
@@ -2052,6 +2101,7 @@ export class AgentSessions {
 
   private job(agentSession: AgentSession, event: JobEvent): void {
     const { key, parent, told, state } = event;
+    this.stands(agentSession, key, { state, stop: told.stop });
     const { background, turn, latest } = agentSession;
     const starting = background.get(key) ?? (parent === null ? undefined : background.get(parent)) ?? (turn ?? latest)?.background;
     if (starting === undefined) {
@@ -2060,6 +2110,26 @@ export class AgentSessions {
     }
     background.set(key, starting);
     starting.job(key, told, state);
+  }
+
+  private heldJob(agentSession: AgentSession, key: string): HeldJob {
+    const held = agentSession.jobs.get(key) ?? { over: false, alone: false, command: null, path: null };
+    agentSession.jobs.set(key, held);
+    return held;
+  }
+
+  private stands(agentSession: AgentSession, key: string, { state, stop }: { readonly state: string; readonly stop?: 'alone' | undefined }): void {
+    Object.assign(this.heldJob(agentSession, key), { over: state !== 'running', alone: stop === 'alone' });
+  }
+
+  private output(agentSession: AgentSession, { key, command, path }: OutputEvent): void {
+    const held = this.heldJob(agentSession, key);
+    if (command !== undefined) held.command = commandOf(command);
+    if (path !== undefined) held.path = path;
+  }
+
+  private endJobs(agentSession: AgentSession): void {
+    for (const held of agentSession.jobs.values()) held.over = true;
   }
 
   private image(agentSession: AgentSession, turn: Turn, data: string, mediaType: string): Promise<void> {
