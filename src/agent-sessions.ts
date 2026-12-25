@@ -182,7 +182,7 @@ const ACTIVITY_REPORT_MS = 60_000;
 // Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
 export const STOPPED_MS = 61_000;
 // House gives up on the stop of one job after twenty seconds, so a harness that says nothing for fifteen is told of while House still listens.
-export const JOB_STOP_MS = 15_000;
+const JOB_STOP_MS = 15_000;
 
 class NotStarted extends Error {}
 
@@ -462,7 +462,7 @@ class AgentSession {
   unsteeredAt = -1;
   sending: Promise<void> | null = null;
   readonly background = new Map<string, Background>();
-  readonly jobs = new Map<string, HeldJob>();
+  readonly jobs: Map<string, HeldJob>;
   latest: Turn | null = null;
   readonly early: JobEvent[] = [];
   opening: Bridge | null = null;
@@ -499,8 +499,9 @@ class AgentSession {
   adopted: Promise<unknown> = Promise.resolve();
   readonly released = new AbortController();
 
-  constructor(id: string) {
+  constructor(id: string, jobs = new Map<string, HeldJob>()) {
     this.id = id;
+    this.jobs = jobs;
   }
 }
 
@@ -942,7 +943,7 @@ export class AgentSessions {
   }
 
   openJob(call: HouseOneWayCallOf<'job_open'>): void {
-    this.windows.open(call, this.agentSessions.get(call.session_id)?.jobs.get(call.job));
+    this.windows.open(call, this.agentSessions.get(call.session_id)?.jobs.get(call.job)).catch(logged);
   }
 
   closeJob(call: HouseOneWayCallOf<'job_close'>): void {
@@ -1014,7 +1015,7 @@ export class AgentSessions {
     for (const turn of agentSession.turns) this.cut(agentSession, turn);
     await Promise.all([waitsLeft, ...returning]);
     for (let reports: unknown = null; reports !== agentSession.reports; ) await (reports = agentSession.reports);
-    this.agentSessions.delete(agentSession.id);
+    this.agentSessions.set(agentSession.id, new AgentSession(agentSession.id, agentSession.jobs));
   }
 
   private takeOut(agentSession: AgentSession, messageId: string): KitCallResult {

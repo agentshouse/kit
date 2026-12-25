@@ -8,7 +8,7 @@ import { emit, lastCall, textPart, type Hosted } from './environment.ts';
 import { CLAUDE, CODEX, gate, GROK, hostedOn, killed, next } from './holders.ts';
 import { contentOf, ends, everythingSent, grokNotified, jobsAfter, shell, spawned, update } from './jobs.ts';
 
-const FAST_DEADLINES = ['--import', fileURLToPath(new URL('./fast-deadlines.ts', import.meta.url))];
+const FAST_JOB_STOPS = ['--import', fileURLToPath(new URL('./fast-job-stops.ts', import.meta.url))];
 
 const COMMAND = 'tail -f secrets-7f3a.log';
 const UNKNOWN = { refused: 'the Agent’s server no longer knows it' };
@@ -158,8 +158,8 @@ it('answers a stop of a Grok Build command that had ended by itself as done', as
   await ends(hosted, 1);
 });
 
-it('answers that the harness said nothing once House would soon give up, and shows the job stopped when it does stop', async () => {
-  const hosted = await hostedOn(CODEX, { node: FAST_DEADLINES });
+it('answers that the harness said nothing before House gives up, and shows the job stopped when it does stop', async () => {
+  const hosted = await hostedOn(CODEX, { node: FAST_JOB_STOPS });
   const turn = await running(hosted, codexCommand('one'));
   await shown(hosted, 1);
   await gate(hosted, 'hold-job-stop');

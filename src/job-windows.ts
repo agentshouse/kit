@@ -20,7 +20,7 @@ interface Printed {
 }
 
 // A person reads what a job prints no faster than once a second, and House takes a part no oftener.
-export const NEXT_PART_MS = 1_000;
+const NEXT_PART_MS = 1_000;
 
 const CHARACTER_BYTES_MAX = 4;
 
@@ -51,7 +51,10 @@ class OutputFile {
   }
 
   async newest(most: number, last: boolean): Promise<Printed | null> {
-    const file = await open(this.path).catch(() => null);
+    const file = await open(this.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
     if (file === null) return null;
     try {
       const { size } = await file.stat();
@@ -60,8 +63,6 @@ class OutputFile {
       const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(most), position: start, length: size - start });
       this.read = start + bytesRead;
       return this.printed(buffer.subarray(0, bytesRead), start > from, most, last);
-    } catch {
-      return null;
     } finally {
       await file.close();
     }
@@ -84,15 +85,17 @@ export class JobWindows {
     this.send = send;
   }
 
-  open({ session_id, turn_id, job }: Place, held: HeldJob | undefined): void {
+  async open({ session_id, turn_id, job }: Place, held: HeldJob | undefined): Promise<void> {
     const place: Place = { session_id, turn_id, job };
     this.close(place);
     const key = JSON.stringify(place);
     const window = new AbortController();
     this.windows.set(key, window);
-    void this.follow(place, held, window.signal).then(() => {
+    try {
+      await this.follow(place, held, window.signal);
+    } finally {
       if (this.windows.get(key) === window) this.windows.delete(key);
-    });
+    }
   }
 
   close({ session_id, turn_id, job }: Place): void {

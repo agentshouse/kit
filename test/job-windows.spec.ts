@@ -298,6 +298,17 @@ it('ends what it sends with the process of the chat, whose job it still shows as
   expect((await told(opened, 3))[2]).toEqual(said(opened, { part: 'first', ...WHOLE, text: 'begins\n', cut: false, over: true }));
 });
 
+it('still shows what a job printed once the chat changed its Engine, as a job that is over', async () => {
+  const opened = await prints(CLAUDE, 'begins\n');
+  const { hosted, turn } = opened;
+  hosted.call({ kind: 'change_engine' });
+  expect(await hosted.result(lastCall())).toEqual({});
+  asks(opened, 'job_open');
+  expect(await told(opened, 1)).toEqual([said(opened, { part: 'first', ...WHOLE, text: 'begins\n', cut: false, over: true })]);
+  hosted.call({ kind: 'stop_job', turn_id: turn, job: JOB });
+  expect(await hosted.result(lastCall())).toEqual({});
+});
+
 it('sends nothing more of a job once its connection closed, until House asks again on the next one', async () => {
   const opened = await prints(CLAUDE, 'begins\n');
   const { hosted, output } = opened;
