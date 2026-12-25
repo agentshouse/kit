@@ -20,7 +20,7 @@ function ends(hosted: Hosted): unknown[] {
 }
 
 async function died(hosted: Hosted): Promise<void> {
-  const harness = (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt')!.pid as number;
+  const harness = (await until(async () => (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt'))).pid as number;
   process.kill(harness, 'SIGKILL');
   await until(() => !alive(harness));
   await settle();

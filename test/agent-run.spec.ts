@@ -610,6 +610,16 @@ function processesOf(account: string): number[] {
   });
 }
 
+function terminate(pids: number[]): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  }
+}
+
 it('tells House of no turn that failed, and keeps a wait once, where its AI processes end just before it is signalled', async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }]);
   holding(hosted, { [WAITED_RUN]: run(9) });
@@ -620,7 +630,7 @@ it('tells House of no turn that failed, and keeps a wait once, where its AI proc
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 2);
   const others = () => processesOf(accountOf(hosted.home)).filter((pid) => pid !== hosted.kit.pid);
 
-  for (const pid of others()) process.kill(pid, 'SIGTERM');
+  terminate(others());
   await until(() => others().length === 0);
   await settle();
   process.kill(hosted.kit.pid, 'SIGTERM');
@@ -646,7 +656,7 @@ it('tells House of no turn that failed where its AI processes end while the sign
 
   process.kill(hosted.kit.pid, 'SIGSTOP');
   process.kill(hosted.kit.pid, 'SIGTERM');
-  for (const pid of signalled) process.kill(pid, 'SIGTERM');
+  terminate(signalled);
   await until(() => others().length === 0);
   process.kill(hosted.kit.pid, 'SIGCONT');
   await hosted.kit.exited;
@@ -685,7 +695,7 @@ it.each([
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 4);
 
   connection.transport.pause();
-  for (const pid of [hosted.kit.pid, ...processesOf(accountOf(hosted.home)).filter((pid) => pid !== hosted.kit.pid)]) process.kill(pid, 'SIGTERM');
+  terminate([hosted.kit.pid, ...processesOf(accountOf(hosted.home)).filter((pid) => pid !== hosted.kit.pid)]);
   await until(() => processesOf(accountOf(hosted.home)).every((pid) => pid === hosted.kit.pid));
   await settle();
   connection.transport.resume();
@@ -726,7 +736,7 @@ it("takes no call for a Session whose process its Sandbox's stop ended with the 
     }),
   );
 
-  for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  terminate(processesOf(accountOf(hosted.home)));
   await keep;
   await until(() => !alive(harness));
   hosted.call({ kind: 'message', ...idle, text: '@say lost', first: false });
