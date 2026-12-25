@@ -159,6 +159,9 @@ it("writes each listed skill as House answers it for the Room, whatever the memb
   await rooms.download([notes]);
   notes.approved = 2;
   notes.skills = [owned(), { name: SECOND, files: {} }];
+  noticed(hosted, notes);
+  await until(async () => ((await recorded(notes)) as { approved: number }).approved === 2);
+  await recordedWhole(notes);
 
   expect(await house(hosted, notes.repository, 'download')).toMatchObject({ status: 0 });
 
@@ -180,7 +183,7 @@ it("writes none for a member at no version, asking House nothing of the Room's s
 });
 
 it("writes the skills of an approved version whose text compiles to nothing beside an AGENTS.md of House's lines alone, keeps them once the folder's text goes, and deletes them once the Environment no longer reaches the Room", async () => {
-  const { rooms, notes } = await staged({}, [owned()]);
+  const { hosted, rooms, notes } = await staged({}, [owned()]);
   const plans = rooms.room('plans');
   plans.put('p.md', 'p\n');
   plans.instructions = '';
@@ -193,6 +196,8 @@ it("writes the skills of an approved version whose text compiles to nothing besi
   expect(await recorded(plans)).toEqual(record([OWNED], [OWNED]));
 
   notes.instructions = '';
+  noticed(hosted, notes);
+  await until(async () => (await readFile(join(notes.repository, 'AGENTS.md'), 'utf8').catch(() => '')) === `${agentInstructions().join('\n')}\n`);
   expect(await rooms.download([notes, plans])).toMatchObject({ status: 0 });
 
   expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(`${agentInstructions().join('\n')}\n`);

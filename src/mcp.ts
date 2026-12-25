@@ -7,7 +7,7 @@ import { KIT_RELEASE } from './harnesses.ts';
 import { carried, retryAt } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { operationId } from './operation.ts';
-import { namedWait, refusalOf, retryable, type Refusal } from './refusals.ts';
+import { busyWait, namedWait, refusalOf, retryable, type Refusal } from './refusals.ts';
 import { proxyUnlessRelayed } from './relay.ts';
 
 export interface Message {
@@ -41,7 +41,8 @@ export const UNANSWERED = `the call to House ended ${UNCONFIRMED}`;
 
 const BUSY = new Set(['house_overloaded', 'reading_paused']);
 
-const BUSY_ROUNDS = 4;
+// A minute of busy answers outlasts a burst of reads, and past it the read fails rather than hold its caller.
+const BUSY_MS = 60_000;
 
 export class Unsettled extends Error {
   readonly after: number | null;
@@ -134,12 +135,14 @@ export function toolAnswer(forwarded: Forwarded): { text: string } | { refused: 
 }
 
 export async function readAgainWhileBusy(sent: () => Promise<Forwarded>): Promise<string> {
-  for (let round = 1; ; round++) {
+  const until = Date.now() + BUSY_MS;
+  for (let attempt = 0; ; attempt++) {
     const read = toolAnswer(await sent());
     if (!('refused' in read)) return read.text;
-    if (!BUSY.has(read.refused.code) || round === BUSY_ROUNDS) throw new Error(read.refused.text);
-    // A read House answered busy is sent again on the jittered curve, so the User's reads that met a full share land a moment later instead of being dropped.
-    await delay(retryDelay(round - 1));
+    const wait = busyWait(read.refused) ?? retryDelay(attempt);
+    if (!BUSY.has(read.refused.code) || Date.now() + wait > until) throw new Error(read.refused.text);
+    // A read House answered busy is sent again after the wait the answer names, else on the jittered curve, so it lands once House has room.
+    await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
 

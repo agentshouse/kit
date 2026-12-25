@@ -669,6 +669,7 @@ export interface Rooms {
   partBytes: number;
   beforeEdit: ((changes: EditChange[]) => void) | null;
   beforeEnumerate: (() => Promise<void>) | null;
+  answeringEnumerate: (() => Promise<void>) | null;
   beforeChunks: ((prefixes: string[]) => Promise<void>) | null;
   edits(): Received[];
 }
@@ -743,6 +744,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     partBytes: STAGED_PART_BYTES,
     beforeEdit: null,
     beforeEnumerate: null,
+    answeringEnumerate: null,
     beforeChunks: null,
     room: (handle) => {
       const room = new Room(handle, hosted.workspace, hosted.home);
@@ -882,7 +884,7 @@ export function serveRooms(hosted: Hosted): Rooms {
       },
     };
   });
-  hosted.house.route('POST', '/kit/door/changes/enumerate', async (request) => {
+  const enumerating = async (request: Received): Promise<Answer> => {
     await state.beforeEnumerate?.();
     const { prefixes, positions } = request.body as {
       prefixes: string[];
@@ -906,6 +908,12 @@ export function serveRooms(hosted: Hosted): Rooms {
     const answered = known.filter(({ room }) => !state.omitted.has(room.ref));
     const bound = answered.some(({ page }) => page !== undefined) ? BODY_BYTES : Infinity;
     return { body: { authorities: answered.map(({ room, position }) => room.enumerated(Number(position), state.pass, bound)) } };
+  };
+  // What House answers is worked out before it is held, so a held answer holds what House had when it was asked.
+  hosted.house.route('POST', '/kit/door/changes/enumerate', async (request) => {
+    const answer = await enumerating(request);
+    await state.answeringEnumerate?.();
+    return answer;
   });
   hosted.house.route('POST', '/kit/door/files/revisions/list', (request) => {
     const { path, revision } = request.body as { path: string; revision: string };

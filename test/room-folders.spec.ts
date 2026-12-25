@@ -14,6 +14,10 @@ const IMPORTED = '@AGENTS.md\n';
 const LONG = 'Write dates as YYYY-MM-DD.\n'.repeat(1500);
 const HOUSE = `${agentInstructions().join('\n')}\n`;
 
+function noticed(hosted: Hosted, room: Room): void {
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+}
+
 function agents(text: string): string {
   return text === '' ? HOUSE : `${HOUSE}\n${text}`;
 }
@@ -218,10 +222,14 @@ it("writes House's lines alone into AGENTS.md once House answers a Room's instru
   await rooms.download([notes]);
 
   const info = hosted.tools.info!;
+  let refused = 0;
   hosted.tools.info = () => {
+    refused++;
     throw new ProtocolRefusal(401, { code: -32000, message: 'token_rejected: sign in again', data: { code: 'token_rejected', retryable: false } });
   };
   notes.instructions = SECOND;
+  for (const room of [notes, garden]) noticed(hosted, room);
+  await until(() => refused >= 2);
   expect(await rooms.download([notes])).toMatchObject({
     status: 0,
     stdout: `${garden.root}, ${notes.root}: AGENTS.md kept as it was: House no longer accepts this computer; run house login\n`,
@@ -265,6 +273,10 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   };
   notes.instructions = SECOND;
   garden.instructions = SECOND;
+  for (const folder of [notes.repository, folderOf(hosted, 'garden')]) {
+    await unmarked(folder);
+    await rm(join(folder, 'AGENTS.md'));
+  }
 
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
@@ -273,7 +285,7 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
 });
 
-it("reads at most four Rooms' instructions at once in a download, as many as House runs at a time for one User", async () => {
+it("reads at most two Rooms' instructions at once in a download, half of what House runs at a time for one User", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const open = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'].map((name) => {
@@ -297,5 +309,5 @@ it("reads at most four Rooms' instructions at once in a download, as many as Hou
 
   expect(roomRootReads(hosted).sort()).toEqual(open.map((room) => room.root).sort());
   for (const room of open) expect(await readFile(join(folderOf(hosted, room.handle), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
-  expect(most).toBe(4);
+  expect(most).toBe(2);
 });
