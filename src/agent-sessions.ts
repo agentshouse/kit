@@ -1117,19 +1117,16 @@ export class AgentSessions {
     } catch (error) {
       outcome = error;
     }
-    const took = outcome === 'injected' || outcome === 'startedNewTurn';
+    const took = outcome === 'injected';
     const lost = !took && agentSession.kills === 0 && running.adapter.connection.signal.aborted;
     opened.resolve(took ? call.message_id : null);
-    if (agentSession.steering === steering && outcome === 'startedNewTurn' && agentSession.turn === null) this.begin(agentSession);
     const begun = agentSession.steering !== steering;
     if (!begun) agentSession.steering = null;
     if (outcome === 'promptRequired' || lost) {
       if (!lost) agentSession.unsteeredAt = moves;
       putBack();
     } else if (took) {
-      if (outcome === 'injected') {
-        for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
-      }
+      for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
       const result: KitCallResult = call.first === true && running.sessionId !== call.harness_session_id ? { harness_session_id: running.sessionId } : {};
       if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
       if (begun) {
