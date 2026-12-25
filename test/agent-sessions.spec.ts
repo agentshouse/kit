@@ -1056,6 +1056,26 @@ it.each(['codex-acp', 'claude-agent-acp'])('steers a message that waited while %
   expect(starts.map((turn) => without(turn, 'session', 'turn'))).toEqual([{ message_id: first }]);
 });
 
+it.each(['codex-acp', 'claude-agent-acp'])('keeps a message that arrives after an interrupt out of the turn %s is still ending, and sends it as the next turn', async (kind) => {
+  const hosted = await opened(kind);
+  await writeFile(join(hosted.home, 'hold-stop'), '');
+  hosted.call({ kind: 'message', text: '@wait', first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/cancel'));
+
+  hosted.call({ kind: 'message', text: '@say after', first: false });
+  const after = lastCall();
+  await settle();
+
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering')).toEqual([]);
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toEqual([]);
+  await rm(join(hosted.home, 'hold-stop'));
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'after' }]);
+  expect(await hosted.result(after)).toEqual({});
+  expect(await prompts(hosted)).toEqual(['@wait', '@say after']);
+});
+
 it.each(['codex-acp', 'claude-agent-acp'])("returns the Result of a message it steers into a %s turn only once House has answered that turn's start, and reports the turn's end only once House has that Result", async (kind) => {
   const hosted = await opened(kind);
   const release = gated(hosted, 'first');
