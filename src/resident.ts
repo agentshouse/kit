@@ -13,6 +13,7 @@ import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, 
 import { restart, restartPlaced } from './end.ts';
 import { enrolled, forgetRecordedRelay, kitHome, ownerSocket } from './home.ts';
 import { endHolder, heldNow } from './held-process.ts';
+import { heardWaiting } from './mcp.ts';
 import { recordPlannedRestart, recordRestarts, takeRecord, type HandedOver } from './planned-restart.ts';
 import { Calls } from './calls.ts';
 import { KIT_RELEASE, INSTALL_MS } from './harnesses.ts';
@@ -73,7 +74,7 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
       }
       if (request.url === '/copy/download') {
         const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, under } = JSON.parse(text) as { attachments?: boolean; max_size?: number; under?: string };
-        answered = await copies.download(copies.owner, { attachments, maxSize, under });
+        answered = await heardWaiting(response, () => copies.download(copies.owner, { attachments, maxSize, under }));
       } else if (request.url === UPDATE_PATH) {
         const written = await environmentWrite(copies, JSON.parse(text) as Updating);
         response.writeHead(written.status, { 'content-type': 'application/json' }).end(written.text);

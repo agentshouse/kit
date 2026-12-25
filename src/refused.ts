@@ -8,12 +8,39 @@ export const RETRY_FIRST_MS = 15_000;
 const RETRY_CAP_MS = 5 * 60_000;
 
 export function againAfter(error: unknown): number | null | undefined {
+  if (error instanceof SkillsUnanswered) return againAfter(error.cause);
   const text = error instanceof HouseRefusal ? error.text : error instanceof Error ? error.message : String(error);
   const refusal = refusalOf(text);
   const said = refusal === null ? null : busyWait(refusal);
   if (error instanceof Unsettled) return error.after ?? said;
   if (error instanceof HouseRefusal) return retryable(text) === true ? (namedWait(text) ?? said) : undefined;
   return refusal !== null && BUSY.has(refusal.code) ? said : undefined;
+}
+
+export class SkillsUnanswered extends Error {}
+
+export class Quieted extends Error {
+  readonly until: number;
+
+  constructor({ cause, until }: Quiet) {
+    super(cause);
+    this.until = until;
+  }
+}
+
+export class Quiet {
+  until = 0;
+  cause = '';
+  patience = 0;
+
+  get lasts(): boolean {
+    return Date.now() < this.until;
+  }
+
+  keep(cause: string, wait: number): void {
+    const until = Date.now() + wait;
+    if (until > this.until) [this.until, this.cause] = [until, cause];
+  }
 }
 
 export class Refused {
@@ -23,12 +50,12 @@ export class Refused {
   again = 0;
   cause = '';
 
-  noted(cause: string, named: number | null): void {
+  noted(cause: string, wait: number): void {
     const now = Date.now();
     this.since ??= now;
     this.last = now;
     this.cause = cause;
-    this.soonest = now + (named ?? RETRY_FIRST_MS);
+    this.soonest = now + wait;
     this.again = Math.max(this.soonest, now + Math.min(RETRY_CAP_MS, now - this.since));
   }
 

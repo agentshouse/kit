@@ -5,8 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { until, type Answer } from './double.ts';
-import { hostKit, ProtocolRefusal, type Hosted } from './environment.ts';
-import { OVERLOADED, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
+import { house, OVERLOADED, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const NAMED_S = 20;
 const busy = (seconds: number): Answer => ({ status: 503, body: { error: { ...OVERLOADED.error, retry_after: seconds } } });
@@ -100,7 +100,7 @@ it('asks House for nothing more until the time a busy answer to one of many copi
   const { hosted, rooms, made } = await hostRooms(40);
   rooms.answered = made.slice(3);
   rooms.open = made.slice(0, 3);
-  rooms.refusesEnumerates = Array.from({ length: 1_000 }, () => busy(5));
+  rooms.refusesEnumerates = Array.from({ length: 1_000 }, () => busy(10));
   const at: number[] = [];
   rooms.beforeEnumerate = async () => {
     at.push(Date.now());
@@ -118,7 +118,7 @@ it('asks House for nothing more until the time a busy answer to one of many copi
   expect(roomRootReads(hosted)).toEqual([]);
   expect(calls(hosted)).toBe(sent);
   await until(() => enumerated(hosted).length > 1 || undefined, 20_000);
-  expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(5_000);
+  expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(10_000);
   await delay(500);
   expect(enumerated(hosted).slice(1)).toEqual([[made[7]!.root]]);
 
@@ -127,7 +127,7 @@ it('asks House for nothing more until the time a busy answer to one of many copi
 }, 120_000);
 
 it('goes on as soon after each busy answer while House takes some of the copies', async () => {
-  const { hosted, rooms, made } = await hostRooms(10);
+  const { hosted, rooms, made } = await hostRooms(16);
   rooms.answered = made;
   rooms.refusesEnumerates = Array.from({ length: 1_000 }, (_, index) => (index % 3 === 1 ? busy(1) : undefined));
 
@@ -147,7 +147,7 @@ it('sends nothing more of a pass under way once House was too busy for a read be
     if (args.path !== read.root || asked) return info(args, request);
     asked = true;
     await reading.promise;
-    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 5 s\n' }] };
+    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 10 s\n' }] };
   };
   noticed(hosted, read);
   await until(() => asked || undefined);
@@ -169,7 +169,7 @@ it('sends nothing more of a pass under way once House was too busy for a read be
   await delay(3_500);
 
   expect(calls(hosted)).toBe(sent);
-  await until(async () => (await readFile(join(changed.repository, 'plan.md'), 'utf8')) === 'Changed\n' || undefined);
+  await until(async () => (await readFile(join(changed.repository, 'plan.md'), 'utf8')) === 'Changed\n' || undefined, 25_000);
 }, 60_000);
 
 it('reads no further instructions until the time a busy answer to one read named, then two at a time', async () => {
@@ -180,7 +180,7 @@ it('reads no further instructions until the time a busy answer to one read named
   let refusing = true;
   hosted.tools.info = (args, request) => {
     asked.push(Date.now());
-    if (refusing) return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 5 s\n' }] };
+    if (refusing) return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 10 s\n' }] };
     return info(args, request);
   };
   await hosted.restart();
@@ -190,7 +190,7 @@ it('reads no further instructions until the time a busy answer to one read named
   expect(asked.length).toBeLessThanOrEqual(2);
   await until(() => asked.length > 2 || undefined, 20_000);
   await delay(500);
-  expect(asked.filter((time) => time - asked[0]! >= 5_000).length).toBe(asked.length - 2);
+  expect(asked.filter((time) => time - asked[0]! >= 10_000).length).toBe(asked.length - 2);
   expect(asked.length).toBeLessThanOrEqual(4);
 
   refusing = false;
@@ -209,4 +209,183 @@ it('brings back a document missing at a restart after House was too busy for it'
   await hosted.restart();
 
   await until(() => existsSync(file) || undefined, 25_000);
+}, 60_000);
+
+it('asks for one of many copies at a time, and for no more until a wait of its own is over, where House refuses with no time named', async () => {
+  const { hosted, rooms, made } = await hostRooms(40);
+  rooms.answered = made;
+  rooms.refusesEnumerates = Array.from({ length: 1_000 }, () => ({ status: 503, body: { error: { code: 'house_unavailable', message: 'house_unavailable: try again', retryable: true } } }));
+  const at: number[] = [];
+  rooms.beforeEnumerate = async () => {
+    at.push(Date.now());
+  };
+  await hosted.restart();
+
+  await until(() => at.length > 1 || undefined, 30_000);
+  // Half a second is ample for a burst to follow its first call.
+  await delay(500);
+
+  expect(at).toHaveLength(2);
+  expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(15_000);
+}, 60_000);
+
+async function missing(room: Room): Promise<string> {
+  const file = join(room.repository, 'plan.md');
+  await chmod(room.repository, 0o755);
+  await rm(file);
+  return file;
+}
+
+async function refusedOnce(hosted: Hosted, room: Room, seconds: number): Promise<void> {
+  const info = hosted.tools.info!;
+  let refused = false;
+  hosted.tools.info = (args, request) => {
+    if (args.path !== room.root || refused) return info(args, request);
+    refused = true;
+    return { isError: true, content: [{ type: 'text', text: `house_overloaded: House is busy and changed nothing; call again in ${seconds} s\n` }] };
+  };
+  noticed(hosted, room);
+  await until(() => refused || undefined);
+  // Half a second is ample for the busy answer to reach the Kit.
+  await delay(500);
+}
+
+it.each([
+  ['a Room that misses a document', true],
+  ['a Room it has not copied yet', false],
+])('opens a chat in %s without waiting out the time House named to another read', async (_room, copied) => {
+  const { hosted, rooms, made } = await hostRooms(2);
+  const [opened, other] = made as [Room, Room];
+  expect((await rooms.download(copied ? made : [other])).status).toBe(0);
+  await hosted.restart();
+  await instructed(other, 10_000);
+  if (copied) await missing(opened);
+  await refusedOnce(hosted, other, 60);
+  rooms.answered = made;
+
+  const sent = Date.now();
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: opened.ref, name: 'Plan' });
+
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+  expect(Date.now() - sent).toBeLessThan(15_000);
+}, 90_000);
+
+it('opens a chat in a Room that misses a document with the document back, where the time House named ends within half a minute', async () => {
+  const { hosted, rooms, made } = await hostRooms(2);
+  const [opened, other] = made as [Room, Room];
+  expect((await rooms.download(made)).status).toBe(0);
+  await hosted.restart();
+  await instructed(other, 10_000);
+  // A second is ample for the Kit to end its own look at the folder.
+  await delay(1_000);
+  const file = await missing(opened);
+  await refusedOnce(hosted, other, 8);
+
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: opened.ref, name: 'Plan' });
+
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+  expect(existsSync(file)).toBe(true);
+}, 90_000);
+
+const LISTS = { 'what its Room misses': '/kit/door/rooms/discover', 'which Rooms it reaches': '/kit/local-copies/selection/read' } as const;
+
+async function unanswered(list: keyof typeof LISTS): Promise<{ hosted: Hosted; opening: string; sent: number; answer: () => void }> {
+  const { hosted, rooms, made } = await hostRooms(1);
+  const [room] = made as [Room];
+  expect((await rooms.download(made)).status).toBe(0);
+  await hosted.restart();
+  await instructed(room, 10_000);
+  // A second is ample for the Kit to end its own look at the folder.
+  await delay(1_000);
+  await missing(room);
+  const answered = Promise.withResolvers<Answer>();
+  let asked = false;
+  hosted.house.route('POST', LISTS[list], () => {
+    asked = true;
+    return answered.promise;
+  });
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: room.ref, name: 'Plan' });
+  const [opening, sent] = [lastCall(), Date.now()];
+  await until(() => asked || undefined);
+  const local_copy = { rooms: [{ room_ref: room.ref, room_handle: room.handle, level: 'keep' }] };
+  const bounds = { max_authored_file_bytes: rooms.authoredFileBytes, max_prefixes: rooms.maxPrefixes };
+  return { hosted, opening, sent, answer: () => answered.resolve({ body: { local_copy, bounds, authorities: [room.authority()] } }) };
+}
+
+it('opens a chat after half a minute where House never answers what its Room misses', async () => {
+  const { hosted, opening, sent } = await unanswered('what its Room misses');
+
+  expect(await hosted.result(opening)).toEqual({ harness_session_id: expect.any(String) });
+  expect(Date.now() - sent).toBeGreaterThanOrEqual(29_000);
+}, 90_000);
+
+it('opens a chat with no Room after half a minute where House never answers the instructions for every Room', async () => {
+  const { hosted, rooms } = await hostRooms(0);
+  expect((await rooms.download([rooms.room('private')])).status).toBe(0);
+  hosted.tools.shell = () => new Promise(() => undefined);
+
+  const sent = Date.now();
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: null, name: 'Plan' });
+
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+  expect(Date.now() - sent).toBeGreaterThanOrEqual(29_000);
+}, 90_000);
+
+it.each(Object.keys(LISTS) as (keyof typeof LISTS)[])('ends at once a chat killed while its opening waits for House to say %s, and keeps no place for it', async (list) => {
+  const { hosted, opening, answer } = await unanswered(list);
+
+  const killed = Date.now();
+  hosted.call({ kind: 'kill' });
+  await hosted.result(lastCall());
+
+  expect(Date.now() - killed).toBeLessThan(5_000);
+  expect(await hosted.result(opening)).toMatchObject({ refused: expect.any(String) });
+  answer();
+  // Two seconds are ample for an opening that went on to save where it works.
+  await delay(2_000);
+  expect(existsSync(join(hosted.home, 'local-copies', 'places', 'agent-session-1.json'))).toBe(false);
+}, 90_000);
+
+it('asks House at once for a download a person asks for, whatever time House named to a read of its own', async () => {
+  const { hosted, rooms, made } = await hostRooms(2);
+  const [changed, other] = made as [Room, Room];
+  expect((await rooms.download(made)).status).toBe(0);
+  await hosted.restart();
+  await instructed(other, 10_000);
+  await refusedOnce(hosted, other, 60);
+  changed.put('plan.md', 'Changed\n');
+
+  const sent = Date.now();
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stderr: '' });
+
+  expect(Date.now() - sent).toBeLessThan(10_000);
+  expect(await readFile(join(changed.repository, 'plan.md'), 'utf8')).toBe('Changed\n');
+}, 90_000);
+
+it.each<[string, (hosted: Hosted, rooms: Rooms) => void]>([
+  ['its copies', (_hosted, rooms) => void (rooms.refusesDiscoveries = [busy(5)])],
+  [
+    'its reads',
+    (hosted) => {
+      const info = hosted.tools.info!;
+      let refused = false;
+      hosted.tools.info = (args, request) => {
+        if (refused) return info(args, request);
+        refused = true;
+        return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 5 s\n' }] };
+      };
+    },
+  ],
+])('waits in a download only for a busy answer to %s, says so, and then brings everything', async (_calls, refuses) => {
+  const { hosted, rooms, made } = await hostRooms(2);
+  expect((await rooms.download(made)).status).toBe(0);
+  for (const room of made) room.put('plan.md', 'Changed\n');
+  refuses(hosted, rooms);
+
+  const sent = Date.now();
+  const ran = await house(hosted, '/', 'download');
+
+  expect(Date.now() - sent).toBeGreaterThanOrEqual(5_000);
+  expect(ran).toMatchObject({ status: 0, stderr: 'house: House is busy; this waits and asks again\n' });
+  for (const room of made) expect(await readFile(join(room.repository, 'plan.md'), 'utf8')).toBe('Changed\n');
 }, 60_000);

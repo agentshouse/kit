@@ -1,5 +1,7 @@
 import { KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseDocument } from 'yaml';
 import { retryDelay } from './api.ts';
@@ -144,6 +146,18 @@ export function toolAnswer(forwarded: Forwarded): { text: string } | { refused: 
   return answer.result!.isError === true ? { refused: refusalIn(text, forwarded.status) } : { text };
 }
 
+const waiting = new AsyncLocalStorage<() => void>();
+
+export function saysWaiting(): void {
+  waiting.getStore()?.();
+}
+
+export function heardWaiting<T>(response: ServerResponse, work: () => Promise<T>): Promise<T> {
+  return waiting.run(() => {
+    if (!response.headersSent) response.writeProcessing();
+  }, work);
+}
+
 export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until = Date.now() + BUSY_MS): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const forwarded = await sent();
@@ -156,6 +170,7 @@ export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until =
     const named = busyWait(read.refused);
     const wait = named === null ? retryDelay(attempt) : Math.max(named, doubled(named, attempt, BUSY_WAIT_CAP_MS)) * (1 + Math.random() / 4);
     if (Date.now() + wait > until) throw new StillBusy(read.refused.text);
+    saysWaiting();
     // A read House answered busy is sent again after the wait the answer names, doubled at each further one and up to a quarter more, else on the jittered curve, so the reads one busy moment refused do not return together.
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
