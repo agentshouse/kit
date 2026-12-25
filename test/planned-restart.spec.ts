@@ -605,6 +605,31 @@ it('ends for the release an update call placed only once a chat that was startin
   await killed(hosted, 'agent-session-1', 'agent-session-2');
 });
 
+it('leaves a chat to the next Kit with the message it wrote last, though the harness spoke by itself just before', async () => {
+  const hosted = await claude();
+  const [holder] = holdersOf(hosted.home);
+  directed(hosted, '@later 1500 by itself\n@say first');
+  await until(() => ended(hosted)[0]);
+  process.kill(holder!.pid, 'SIGSTOP');
+  // Two seconds let the harness speak by itself while its process holder reads nothing.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  directed(hosted, '@say hello');
+  await until(() => starts(hosted)[1]);
+
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  // A Kit that waits for nothing has left within a second.
+  await Promise.race([hosted.kit.exited, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  process.kill(holder!.pid, 'SIGCONT');
+  await hosted.kit.exited;
+  await started(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await until(() => ended(hosted)[2]);
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'first' }, { text: 'hello' }, { text: 'by itself' }]);
+  expect(await prompts(hosted)).toEqual(['@later 1500 by itself\n@say first', '@say hello']);
+  await killed(hosted);
+});
+
 it('ends for the release an update call placed, though a chat it waited for could not start', async () => {
   const hosted = await hostKit([{ harness: CLAUDE }]);
   await serveRelease(hosted, await released(PLACED));
