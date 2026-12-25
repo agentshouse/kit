@@ -34,7 +34,7 @@ import {
   type Present,
   type Scan,
 } from './manifest.ts';
-import { answerDocument, environmentTool, StillBusy, toolAnswer, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
+import { answerDocument, environmentTool, RanOut, StillBusy, toolAnswer, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { asRoot, dropped, emptyDropped, folderMade, mark, put } from './read-only.ts';
 import { attachRooms, heldAt, heldRooms, keepsCopies, shownAt } from './read-only-mount.ts';
 import { PlaceRefused, refusalOf, type Refusal } from './refusals.ts';
@@ -586,8 +586,10 @@ function unanswered(error: unknown): boolean {
 // A Room's skills House did not answer for, with the line that says so.
 class SkillsUnanswered extends Error {}
 
-function gotNoAnswer(error: unknown): boolean {
-  return error instanceof Unsettled || (error instanceof SkillsUnanswered && error.cause instanceof Unsettled);
+// Whether one more try is worth making: the call got no answer, and House did not spend its own time on it.
+function worthAnotherTry(error: unknown): boolean {
+  const cause = error instanceof SkillsUnanswered ? error.cause : error;
+  return cause instanceof Unsettled && !(cause instanceof RanOut);
 }
 
 async function asWritten(folder: string, { generated }: Compared): Promise<boolean> {
@@ -2257,8 +2259,8 @@ export class LocalCopies {
       const write = () => this.written(folder, key, root, caller, reading, (locking, writing) => this.exclusive(`${ROOMS}${locking}`, writing), until);
       try {
         const unwritable = await write().catch((error: unknown) => {
-          // In a download a person asks for, a call that got no answer is tried once more before the pass gives up on House.
-          if (!every || !gotNoAnswer(error)) throw error;
+          // In a download a person asks for, a call that got no answer is tried once more, within the pass's minute, before the pass gives up on House.
+          if (!every || !worthAnotherTry(error) || Date.now() >= deadline) throw error;
           // A reading of skills keeps what it was told, a failure too, so the next try starts its own.
           reading = roomSkillsReading(until);
           return write();

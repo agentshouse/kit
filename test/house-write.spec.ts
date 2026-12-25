@@ -2,7 +2,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { hostKit, lastCall, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
+import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting, type McpCall } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
 import { house, houseThrough, manifestAt, manifestOf, serveRooms, type HouseRun, type Room, type Rooms } from './rooms.ts';
 
@@ -18,8 +18,8 @@ interface Stage {
   drafts: string;
 }
 
-async function staged(): Promise<Stage> {
-  const hosted = await hostKit();
+async function staged(hosting: Hosting = {}): Promise<Stage> {
+  const hosted = await hostKit([{}], hosting);
   const rooms = serveRooms(hosted);
   const notes = rooms.room('notebook');
   notes.put('plan.md', 'one\ntwo\nthree\n');
@@ -67,6 +67,24 @@ it("ends a Session's house download where House cannot answer a read of instruct
   expect(downloaded.stdout).toContain('AGENTS.md kept as it was: house_unavailable: try again');
   // The read, and the one more a download gives a call that got no answer.
   expect(reads).toBe(2);
+});
+
+it("says of a read of instructions a Session's download lost what it says of a read, not what it says of a write", async () => {
+  const clock = await clocked();
+  const stage = await staged(clock.hosting);
+  const { hosted, notes } = stage;
+  const { bridge, folder } = await sessionIn(stage, notes);
+  const info = hosted.tools.info!;
+  hosted.tools.info = async (args, request) => {
+    if (args.path !== notes.root) return info(args, request);
+    // The pass's minute goes by while the call is under way, so the bridge does not send it again.
+    await clock.shift(120_000);
+    return null;
+  };
+
+  const downloaded = await houseThrough(hosted, bridge, folder, 'download');
+
+  expect(downloaded.stdout).toContain('AGENTS.md kept as it was: House is unreachable; call again in a minute');
 });
 
 function updating(changes: Record<string, unknown>[]): string {

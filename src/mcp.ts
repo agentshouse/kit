@@ -60,6 +60,9 @@ export class Unsettled extends Error {
   }
 }
 
+// A read House ran out of its own time for.
+export class RanOut extends Unsettled {}
+
 export function rpc(method: string, params: Record<string, unknown>): Message {
   return { jsonrpc: '2.0', id: randomUUID(), method, params };
 }
@@ -147,7 +150,8 @@ export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until =
     const read = toolAnswer(forwarded);
     if (!('refused' in read)) return read.text;
     // An answer of the connection rather than of the read, that another try may mend, leaves the read unsettled.
-    const answered = read.refused.code !== RAN_OUT && (forwarded.status === 200 || read.refused.retryable === false);
+    const answered = forwarded.status === 200 || read.refused.retryable === false;
+    if (read.refused.code === RAN_OUT) throw new RanOut(read.refused.text);
     if (!BUSY.has(read.refused.code)) throw answered ? new Error(read.refused.text) : new Unsettled(read.refused.text);
     const named = busyWait(read.refused);
     const wait = named === null ? retryDelay(attempt) : Math.max(named, doubled(named, attempt, BUSY_WAIT_CAP_MS)) * (1 + Math.random() / 4);

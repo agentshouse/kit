@@ -516,3 +516,35 @@ it('asks first for the Rooms that got no answer longest ago, once every Room has
 
   expect([...new Set(readSince(hosted, before))]).toEqual(rooms.open.slice(2, 4).map((room) => room.root).sort());
 });
+
+it('asks once for a read House ran out of time for, at a download too', async () => {
+  const { hosted, rooms } = await open();
+  hosted.tools.info = answeringBusy(OUT_OF_TIME);
+  const before = roomRootReads(hosted).length;
+
+  await rooms.download([]);
+
+  // Two Rooms are read at once.
+  expect(roomRootReads(hosted).length - before).toBe(2);
+});
+
+it('tries a call that got no answer no second time once the minute of a download is over', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const released = Promise.withResolvers<void>();
+  let reading = 0;
+  hosted.tools.info = async () => {
+    reading++;
+    await released.promise;
+    throw UNAVAILABLE();
+  };
+  const downloading = rooms.download([]);
+  await until(() => reading === 2 || undefined);
+  await clock.shift(120_000);
+  await settle();
+  released.resolve();
+
+  await downloading;
+
+  expect(reading).toBe(2);
+});

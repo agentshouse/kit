@@ -180,7 +180,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
       const after = resendAfter(forwarded, attempt);
       if (after === null) return forwarded!;
       // A read a pass gives a time is not sent again past it; every other call keeps being sent.
-      if (until !== undefined && Date.now() + after > until) throw new Unsettled(forwarded === null ? UNANSWERED : refusalIn(forwarded.text, forwarded.status).text);
+      if (until !== undefined && Date.now() + after > until) throw new Unsettled(forwarded === null ? UNREACHABLE : refusalIn(forwarded.text, forwarded.status).text);
       // A Tool call House did not settle is sent again after the wait House names for a refused or a pending one, else on the jittered curve.
       await delay(after, undefined, closed === null ? undefined : { signal: closed });
     }
