@@ -437,6 +437,27 @@ it('sends in one request what a sub-agent said and how it ended while House held
   expect(hosted.background.map(after)).toEqual([[running(HELPER, ['First.'])], [over(HELPER, ['First.', 'Second.', 'Third.'])]]);
 });
 
+it('lists a sub-agent Codex tells of by the call that starts it alone', async () => {
+  const hosted = await opened(CODEX);
+  const script = [
+    update({
+      sessionUpdate: 'tool_call',
+      toolCallId: HELPER,
+      kind: 'other',
+      title: 'spawnAgent',
+      status: 'in_progress',
+      content: [{ type: 'content', content: { type: 'text', text: FIND } }],
+      rawInput: { prompt: FIND, senderThreadId: '$SESSION', receiverThreadIds: [], agentsStates: {}, model: '', reasoningEffort: 'medium' },
+      _meta: { jetbrains: { air: { version: 1, subagent: true } } },
+    }),
+    '@say launched',
+  ];
+  hosted.call({ kind: 'message', text: script.join('\n'), first: false });
+  const [turn] = await ends(hosted, 1);
+
+  expect(after(turn!)).toEqual([expect.objectContaining({ key: HELPER, state: 'running' })]);
+});
+
 it('keeps a sub-agent a sub-agent started after the turn closed with the turn of the sub-agent that started it, under that parent', async () => {
   const hosted = await opened(CODEX);
   hosted.call({ kind: 'message', text: [...STARTS[CODEX]!, '@say launched'].join('\n'), first: false });
