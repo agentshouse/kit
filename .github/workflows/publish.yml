@@ -42,13 +42,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Build
         run: docker compose run --rm -T test npm run build
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.1
       - run: npm install --global --ignore-scripts npm@11.19.1
+      - name: Find main at this run's commit
+        id: main
+        run: |
+          set -euo pipefail
+          head=$(git ls-remote origin refs/heads/main | cut -f 1)
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main is at $head, so this run publishes nothing"
+          fi
       - name: Derive the version from the content
+        if: steps.main.outputs.current == 'true'
         id: version
         run: |
           set -euo pipefail
@@ -67,7 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Stamp the version
-        if: steps.version.outputs.published != 'true'
+        if: steps.main.outputs.current == 'true' && steps.version.outputs.published != 'true'
         run: |
           set -euo pipefail
           npm version --no-git-tag-version "${{ steps.version.outputs.version }}"
@@ -75,7 +88,7 @@ jobs:
           npm pack --pack-destination tmp
           mv tmp/agentshouse-kit-*.tgz tmp/kit.tgz
       - name: Publish the release
-        if: steps.version.outputs.published != 'true' && steps.version.outputs.released != 'true'
+        if: steps.main.outputs.current == 'true' && steps.version.outputs.published != 'true' && steps.version.outputs.released != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -91,7 +104,7 @@ jobs:
           gh release download "v$VERSION" --dir tmp/release-readback
           diff -r tmp/release tmp/release-readback
       - name: Publish the package as latest
-        if: steps.version.outputs.published != 'true'
+        if: steps.main.outputs.current == 'true' && steps.version.outputs.published != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
