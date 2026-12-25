@@ -122,3 +122,20 @@ it.each([
   await say([second], 2);
   await until(() => hosted.idles[idles]);
 });
+
+function task(subtype: string, id: string): string {
+  return sent('_claude/sdkMessage', { message: { type: 'system', subtype, task_id: id, task_type: 'local_bash' } });
+}
+
+it('rests a Claude Code chat once every task it has open had a change that cannot be read, and not before', async () => {
+  const hosted = await opened('claude-agent-acp');
+  await until(() => hosted.idles[1]);
+  const idles = hosted.idles.length;
+
+  expect(await answered(hosted, `${task('task_started', 'task-1')}\n${task('task_started', 'task-2')}\n${task('task_updated', 'task-1')}\n@say ok`, 1)).toMatchObject({ failed: undefined });
+  await settle();
+  expect(hosted.idles).toHaveLength(idles);
+
+  expect(await answered(hosted, `${task('task_updated', 'task-2')}\n@say ok`, 2)).toMatchObject({ failed: undefined });
+  await until(() => hosted.idles[idles]);
+});

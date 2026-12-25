@@ -111,6 +111,7 @@ class ClaudeWork extends Work {
   private level = new Map<string, unknown>();
   private readonly listed = new Set<string>();
   private readonly started = new Map<string, unknown>();
+  private readonly unreadEnds = new Set<unknown>();
   private running = false;
   private idle = false;
   private answering = false;
@@ -159,6 +160,20 @@ class ClaudeWork extends Work {
     return this.running || this.answering;
   }
 
+  // A change with no patch may have ended its task, so tasks close only once every one of them had such a change.
+  override skipped(message: Message): void {
+    const sdk = message.method === '_claude/sdkMessage' ? (message.params?.message as Fields | undefined) : undefined;
+    if (sdk?.subtype !== 'task_updated') return;
+    this.unreadEnds.add(sdk.task_id);
+    this.closeUnread();
+  }
+
+  private closeUnread(): void {
+    if (![...this.started.keys()].every((id) => this.unreadEnds.has(id))) return;
+    this.started.clear();
+    this.unreadEnds.clear();
+  }
+
   private sdk(message: Fields): void {
     switch (message.subtype) {
       case 'background_tasks_changed':
@@ -176,6 +191,7 @@ class ClaudeWork extends Work {
         break;
       case 'task_notification':
         this.started.delete(message.task_id);
+        this.closeUnread();
         if (this.idle) this.answering = true;
         break;
       case 'session_state_changed':
