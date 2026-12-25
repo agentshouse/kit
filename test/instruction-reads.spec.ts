@@ -461,3 +461,58 @@ it('reads the Rooms that got no answer last time after the others, so two of the
 
   for (const room of rooms.open.slice(2)) expect(await text(room)).toContain(SECOND);
 });
+
+const OUT_OF_TIME = 'read_deadline_exceeded: House ran out of time for this read\n';
+
+it('waits longer after each pass in which every read ran out of time', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const released = Promise.withResolvers<void>();
+  let slow = false;
+  hosted.tools.info = async () => {
+    if (slow) await released.promise;
+    return answeringBusy(OUT_OF_TIME)();
+  };
+  await rooms.download([]);
+  const first = roomRootReads(hosted).length;
+  slow = true;
+  await until(() => roomRootReads(hosted).length > first || undefined, 25_000);
+  // House takes a minute over the reads of the second pass.
+  await clock.shift(60_000);
+  released.resolve();
+  await settle();
+  const second = roomRootReads(hosted).length;
+
+  await new Promise((resolve) => setTimeout(resolve, 25_000));
+
+  expect(roomRootReads(hosted)).toHaveLength(second);
+}, 80_000);
+
+it('starts the wait afresh after a pass in which some Rooms answered and one did not', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const info = hosted.tools.info!;
+  hosted.tools.info = answeringBusy(BUSY_LONG);
+  await rooms.download([]);
+  await clock.shift(3_600_000);
+  for (const room of rooms.open) room.instructions = SECOND;
+  const busy = rooms.open[2]!;
+  hosted.tools.info = (args, request) => (args.path === busy.root ? answeringBusy(BUSY_LONG)() : info(args, request));
+
+  told(hosted, rooms.open[0]!);
+
+  await shows(rooms.open[5]!, SECOND, 25_000);
+}, 40_000);
+
+it('asks first for the Rooms that got no answer longest ago, once every Room has got none', async () => {
+  const { hosted, rooms } = await open();
+  hosted.tools.info = () => {
+    throw UNAVAILABLE();
+  };
+  for (let download = 0; download < 4; download++) await rooms.download([]);
+  const before = roomRootReads(hosted).length;
+
+  await rooms.download([]);
+
+  expect([...new Set(readSince(hosted, before))]).toEqual(rooms.open.slice(2, 4).map((room) => room.root).sort());
+});

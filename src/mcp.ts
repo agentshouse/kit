@@ -40,6 +40,8 @@ export const UNSENT = 'House is unreachable, so this call was not sent and nothi
 export const UNANSWERED = `the call to House ended ${UNCONFIRMED}`;
 
 const BUSY = new Set(['house_overloaded', 'reading_paused']);
+// A read House ran out of time for: it was not answered, and asking it again at once would take as long.
+const RAN_OUT = 'read_deadline_exceeded';
 
 // A minute of busy answers outlasts a burst of reads, and past it the read fails rather than hold its caller.
 const BUSY_MS = 60_000;
@@ -145,7 +147,8 @@ export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until =
     const read = toolAnswer(forwarded);
     if (!('refused' in read)) return read.text;
     // An answer of the connection rather than of the read, that another try may mend, leaves the read unsettled.
-    if (!BUSY.has(read.refused.code)) throw forwarded.status === 200 || read.refused.retryable === false ? new Error(read.refused.text) : new Unsettled(read.refused.text);
+    const answered = read.refused.code !== RAN_OUT && (forwarded.status === 200 || read.refused.retryable === false);
+    if (!BUSY.has(read.refused.code)) throw answered ? new Error(read.refused.text) : new Unsettled(read.refused.text);
     const named = busyWait(read.refused);
     const wait = named === null ? retryDelay(attempt) : Math.max(named, doubled(named, attempt, BUSY_WAIT_CAP_MS)) * (1 + Math.random() / 4);
     if (Date.now() + wait > until) throw new StillBusy(read.refused.text);

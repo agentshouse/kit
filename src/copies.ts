@@ -969,8 +969,8 @@ export class LocalCopies {
   // Since when House has been too busy in the spell that still lasts, and when the Rooms the last pass left are read again.
   private busySince: number | null = null;
   private retryAt = 0;
-  // Rooms House gave no answer about when last asked, which a pass reads after the others.
-  private readonly unheard = new Set<string>();
+  // When House last gave no answer about each Room since answering it, which a pass reads after the others.
+  private readonly unheard = new Map<string, number>();
   private readonly waiting = new Set<string>();
   private readonly asking = new Map<string, Promise<Answered>>();
   private passed = Promise.withResolvers<{ notice: string | null; refused: boolean }>();
@@ -2244,14 +2244,13 @@ export class LocalCopies {
     let reading = roomSkillsReading(until);
     // Once House stays busy or the time is up, the Rooms left keep what they hold and are read at a later pass.
     let stopped: string | null = null;
-    let gaveUp = false;
+    let answered = 0;
     const kept = (cause: string, ref: string, root: string) => {
       this.instructedFrom.delete(ref);
       unread.set(cause, [...(unread.get(cause) ?? []), root]);
     };
-    // Rooms with no mark go first, so what one pass ran out of time for is read by the next, and Rooms that got no answer go last, so they hold back none of the others.
-    const turn = (ref: string) => (this.unheard.has(ref) ? 2 : Number(this.instructedFrom.has(ref)));
-    due.sort((left, right) => turn(left.ref) - turn(right.ref));
+    // Rooms with no mark go first, so what one pass ran out of time for is read by the next. Rooms that got no answer go last, the longest unanswered first, so they hold back none of the others.
+    due.sort((left, right) => (this.unheard.get(left.ref) ?? 0) - (this.unheard.get(right.ref) ?? 0) || Number(this.instructedFrom.has(left.ref)) - Number(this.instructedFrom.has(right.ref)));
     await eachAtOnce(due, async ({ ref, root, folder, key }) => {
       if (stopped === null && Date.now() >= deadline) stopped = READ_TOO_LONG;
       if (stopped !== null) return kept(stopped, ref, root);
@@ -2265,24 +2264,24 @@ export class LocalCopies {
           return write();
         });
         this.unheard.delete(ref);
+        answered++;
         if (unwritable !== null) unskilled.push(unwritable);
       } catch (error) {
         // The Room's instructions were written, and its skills were not answered for.
         const skills = error instanceof SkillsUnanswered;
         const cause = houseCause(skills ? error.cause : error);
         if (skills || unanswered(error)) {
-          this.unheard.add(ref);
+          this.unheard.set(ref, Date.now());
           stopped = cause;
-          gaveUp = true;
-        }
+        } else answered++;
         if (skills) unskilled.push(error.message);
         else kept(cause, ref, root);
       }
     }, INSTRUCTIONS_AT_ONCE);
-    if (gaveUp) this.retryAt = this.retryLater();
+    // Only a Room that was answered ends the spell, and a pass that got an answer about none of those it asked for waits longer.
+    if (due.length > 0 && answered === 0) this.retryAt = this.retryLater();
     else {
-      // A pass House did not turn away ends the spell.
-      this.busySince = null;
+      if (answered > 0) this.busySince = null;
       this.retryAt = stopped === null ? 0 : Date.now() + RETRY_FIRST_MS;
     }
     await this.savedFolders();
