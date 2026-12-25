@@ -610,6 +610,30 @@ function processesOf(account: string): number[] {
   });
 }
 
+it('tells House of no turn that failed where its AI processes end while the signal sent to it first still waits to be read', async () => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }]);
+  for (const at of [1, 2]) {
+    await opened(hosted, `agent-session-${at}`, `agent-${at}`);
+    hosted.call({ kind: 'message', session_id: `agent-session-${at}`, agent_id: `agent-${at}`, text: '@gate never', first: true });
+  }
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 2);
+  const others = () => processesOf(accountOf(hosted.home)).filter((pid) => pid !== hosted.kit.pid);
+  const signalled = others();
+
+  process.kill(hosted.kit.pid, 'SIGSTOP');
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  for (const pid of signalled) process.kill(pid, 'SIGTERM');
+  await until(() => others().length === 0);
+  process.kill(hosted.kit.pid, 'SIGCONT');
+  await hosted.kit.exited;
+  await started(hosted);
+
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toEqual([]);
+  const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(-1);
+  expect(report!.body).toEqual({ planned: true });
+  await noneHeld(hosted.home);
+});
+
 it.each([
   ['no work', false],
   ['work', true],
