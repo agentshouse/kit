@@ -649,8 +649,8 @@ export interface Rooms {
   refusesBatches: Answer[];
   refusesUploads: Answer[];
   refusesReads: Answer[];
-  refusesDiscoveries: Answer[];
-  refusesEnumerates: Answer[];
+  refusesDiscoveries: (Answer | undefined)[];
+  refusesEnumerates: (Answer | undefined)[];
   reads: boolean[];
   pass: number;
   prepared: unknown[];

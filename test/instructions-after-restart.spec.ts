@@ -1,10 +1,12 @@
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
-import { hostKit, lastCall, type Hosted } from './environment.ts';
+import { hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
+import { next } from './holders.ts';
 import { roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const FIRST = 'Water on Monday.';
@@ -34,11 +36,12 @@ async function instructed(room: Room): Promise<string> {
 // Holds every read of one Room's instructions, each with the answer House had when it was asked, until released.
 function held(hosted: Hosted, room: Room): { asked: () => Promise<true>; release: () => void } {
   const info = hosted.tools.info!;
+  const { root } = room;
   const gate = Promise.withResolvers<void>();
   let reached = false;
   hosted.tools.info = async (args, request) => {
     const answer = await info(args, request);
-    if (args.path !== room.root) return answer;
+    if (args.path !== root) return answer;
     reached = true;
     await gate.promise;
     return answer;
@@ -73,8 +76,12 @@ async function chat(hosted: Hosted, room: Room, session: string): Promise<void> 
   await hosted.result(lastCall());
 }
 
+async function prompts(hosted: Hosted, text: string): Promise<number> {
+  return (await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt' && JSON.stringify(entry).includes(text)).length;
+}
+
 async function prompted(hosted: Hosted, text: string): Promise<boolean> {
-  return (await hosted.adapterLog()).some((entry) => entry.method === 'session/prompt' && JSON.stringify(entry).includes(text));
+  return (await prompts(hosted, text)) > 0;
 }
 
 it.each([
@@ -86,7 +93,7 @@ it.each([
   if (before) await chat(hosted, room, 'agent-session-1');
   room.instructions = `${SECOND}\n`;
   const reading = held(hosted, room);
-  await hosted.restart();
+  await next(hosted);
   await reading.asked();
 
   if (!before) hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: room.ref, name: 'Plan' });
@@ -129,3 +136,166 @@ it('keeps the instructions a notice brought while an older read of them was stil
 
   expect(await instructed(room)).toContain(SECOND);
 }, 40_000);
+
+it("runs the turn of a chat whose AI ended while the turn waited for its Room's instructions", async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  hosted.call({ kind: 'message', text: '@say sown', first: true });
+  await hosted.result(lastCall());
+  const reading = held(hosted, room);
+  await next(hosted);
+  await reading.asked();
+  const { pid } = (await hosted.adapterLog()).findLast((entry) => typeof entry.pid === 'number') as { pid: number };
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  const sent = lastCall();
+  // A second is ample for the turn to reach its wait.
+  await delay(1_000);
+
+  process.kill(pid, 'SIGKILL');
+  // The Kit gives an AI that ended by itself five seconds to tell what it still had.
+  await delay(6_000);
+  reading.release();
+
+  expect(await hosted.result(sent)).toEqual({});
+  expect(await prompts(hosted, '@say watered')).toBe(1);
+}, 60_000);
+
+it("starts a chat in its Room's new folder where the Room is renamed while the chat waits for its instructions", async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  const old = room.repository;
+  const reading = held(hosted, room);
+  await hosted.restart();
+  await reading.asked();
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: room.ref, name: 'Plan' });
+  const opening = lastCall();
+  // A second is ample for the opening to reach its wait.
+  await delay(1_000);
+
+  room.rehandle('renamed');
+  noticed(hosted, room);
+  await until(() => !existsSync(old) || undefined);
+  reading.release();
+
+  expect(await hosted.result(opening)).toEqual({ harness_session_id: expect.any(String) });
+  const opened = (await hosted.adapterLog()).findLast((entry) => entry.method === 'session/new')!.params as { cwd: string };
+  expect(opened.cwd).toBe(room.repository);
+}, 60_000);
+
+it("starts no turn on the instructions from before a restart where a rename discards the read it waits for", async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  room.instructions = `${SECOND}\n`;
+  const old = room.repository;
+  const former = held(hosted, room);
+  await next(hosted);
+  await former.asked();
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  await delay(1_000);
+  room.rehandle('renamed');
+  const current = held(hosted, room);
+  noticed(hosted, room);
+  await until(() => !existsSync(old) || undefined);
+  await current.asked();
+
+  former.release();
+  // Two seconds are ample for a turn whose wait ended to reach its AI.
+  await delay(2_000);
+  expect(await prompted(hosted, '@say watered')).toBe(false);
+  current.release();
+
+  await until(() => prompted(hosted, '@say watered'));
+  expect(await instructed(room)).toContain(SECOND);
+}, 60_000);
+
+function busy(hosted: Hosted, room: Room, seconds: number, refuses: (asked: number) => boolean): number[] {
+  const info = hosted.tools.info!;
+  const asked: number[] = [];
+  hosted.tools.info = (args, request) => {
+    if (args.path !== room.root) return info(args, request);
+    asked.push(Date.now());
+    if (!refuses(asked.length)) return info(args, request);
+    throw new ProtocolRefusal(503, { code: -32000, message: 'house_overloaded: House is busy', data: { code: 'house_overloaded', retryable: true, retry_after: seconds } });
+  };
+  return asked;
+}
+
+it('starts a turn on the new instructions where House was too busy for the first read of them', async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  room.instructions = `${SECOND}\n`;
+  const asked = busy(hosted, room, 5, (count) => count === 1);
+  await next(hosted);
+  await until(() => asked.length > 0 || undefined);
+
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  // Two seconds are ample for a turn that waited for nothing to reach its AI.
+  await delay(2_000);
+  expect(await prompted(hosted, '@say watered')).toBe(false);
+
+  await until(() => prompted(hosted, '@say watered'), 15_000);
+  expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(5_000);
+  expect(await instructed(room)).toContain(SECOND);
+}, 60_000);
+
+it.each([
+  ['goes on refusing them', 5, 25_000, 45_000],
+  ['names a time past the wait', 120, 0, 10_000],
+])("starts a turn, and says on which instructions, where House %s", async (_house, seconds, after, within) => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  const asked = busy(hosted, room, seconds, () => true);
+  await next(hosted);
+  await until(() => asked.length > 0 || undefined);
+
+  const sent = Date.now();
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  await until(() => prompted(hosted, '@say watered'), within);
+
+  expect(Date.now() - sent).toBeGreaterThanOrEqual(after);
+  expect(hosted.kit.stderr()).toContain(`${room.root}: a turn starts on instructions Kit could not read again: house_overloaded`);
+}, 90_000);
+
+it('reads each Room once after a restart, however many notices of another Room arrive meanwhile', async () => {
+  const { hosted, made } = await staged(4);
+  const info = hosted.tools.info!;
+  hosted.tools.info = async (args, request) => {
+    await delay(500);
+    return info(args, request);
+  };
+  const before = roomRootReads(hosted).length;
+  await hosted.restart();
+  for (let sent = 0; sent < 20; sent++) {
+    noticed(hosted, made[0]!);
+    await delay(300);
+  }
+
+  const reads = roomRootReads(hosted).slice(before);
+  for (const room of made.slice(1)) expect(reads.filter((path) => path === room.root)).toHaveLength(1);
+}, 60_000);
+
+it("keeps the AGENTS.md it wrote for a Room it holds no copy of where it ends while another Room is still read", async () => {
+  const hosted = await hostKit([{}], { tools: { guide: catalogue([], () => ({})) } });
+  const rooms = serveRooms(hosted);
+  const [open, slow] = ['open', 'slow'].map((handle) => {
+    const room = rooms.room(handle);
+    room.instructions = `${FIRST}\n`;
+    return room;
+  }) as [Room, Room];
+  rooms.open = [open];
+  expect((await rooms.download([slow])).status).toBe(0);
+  open.instructions = `${SECOND}\n`;
+  held(hosted, slow);
+  await hosted.restart();
+  await until(async () => (await instructed(open)).includes(SECOND) || undefined);
+
+  await hosted.restart();
+  // Two seconds are ample for the Kit to look at the folder it finds.
+  await delay(2_000);
+
+  expect(await readdir(join(hosted.workspace, 'set-aside'), { recursive: true }).catch(() => [])).toEqual([]);
+}, 60_000);

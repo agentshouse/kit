@@ -39,7 +39,7 @@ const UNCONFIRMED = 'with no result; a write may or may not have taken effect, s
 export const UNSENT = 'House is unreachable, so this call was not sent and nothing was written; send it again once House answers';
 export const UNANSWERED = `the call to House ended ${UNCONFIRMED}`;
 
-const BUSY = new Set(['house_overloaded', 'reading_paused']);
+export const BUSY: ReadonlySet<string> = new Set(['house_overloaded', 'reading_paused']);
 // A read House ran out of time for: it was not answered, and asking it again at once would take as long.
 const RAN_OUT = 'read_deadline_exceeded';
 
