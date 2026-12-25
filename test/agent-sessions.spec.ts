@@ -2457,6 +2457,27 @@ it.each([
   expect(reported(hosted)).toEqual(taken);
 });
 
+it('sends House no question its harness withdrew while it waited behind an earlier report', async () => {
+  const hosted = await hostKit();
+  const start = Promise.withResolvers<void>();
+  hosted.house.route('POST', '/kit/turns/start', async () => {
+    await start.promise;
+    return { body: {} };
+  });
+  let asked = 0;
+  hosted.house.route('POST', '/kit/agent_update.session_ask', () => {
+    asked++;
+    return { body: {} };
+  });
+
+  hosted.call({ kind: 'message', text: '@say one\n@abandon 200\n@say two', first: true });
+  await until(async () => (await hosted.adapterLog()).some((entry) => entry.abandoned === 'cancelled'));
+  start.resolve();
+
+  expect(await ends(hosted, 1)).toEqual([{ text: 'onetwo' }]);
+  expect(asked).toBe(0);
+});
+
 it("sends House no second time a question its harness withdrew after House failed on it, and the turn's end at once", async () => {
   const hosted = await hostKit();
   let asked = 0;

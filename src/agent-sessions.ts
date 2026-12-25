@@ -842,6 +842,7 @@ export class AgentSessions {
     const asked = async () => {
       await before;
       try {
+        withdrawn?.throwIfAborted();
         return await this.kit.house.deliver(act, await request(), kept, failed, withdrawn);
       } catch (error) {
         if (unserved()) return never<KitActAnswer<Act>>();

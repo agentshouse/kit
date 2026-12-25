@@ -83,11 +83,16 @@ function searched(hosted: Hosted): string[][] {
     .map((received) => [String((received.body as McpCall).params.arguments!.query), received.headers.authorization!]);
 }
 
+function gone(error: NodeJS.ErrnoException): string {
+  if (error.code !== 'ENOENT') throw error;
+  return '';
+}
+
 async function keepsNothing(hosted: Hosted, texts: string[]): Promise<void> {
   const files = await filesUnder(hosted.home);
   for (const text of texts) {
     expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(text);
-    for (const file of files) expect(await readFile(file, 'utf8').catch(() => '')).not.toContain(text);
+    for (const file of files) expect(await readFile(file, 'utf8').catch(gone)).not.toContain(text);
   }
 }
 
