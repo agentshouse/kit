@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { downloaded, fetched, type Address } from './files.ts';
 
 const SENT_AT_ONCE = 10;
 
-// A store that stops sending would otherwise hold the command, and a Room where a pass fetches, for good.
-export const ATTACHMENT_MS = 1_200_000;
+// A store silent this long has stopped, and would otherwise hold the command, and a Room where a pass fetches, for good.
+export const ATTACHMENT_SILENCE_MS = 150_000;
 
 const MARKDOWN = /\.md$/i;
 
@@ -24,14 +25,29 @@ export async function eachAtOnce<T>(items: readonly T[], work: (item: T) => Prom
 export async function receivedBinary(staging: string, name: string, address: () => Promise<Address>): Promise<string> {
   const file = `${staging}${randomUUID()}`;
   const givenUp = new AbortController();
-  const limit = setTimeout(() => givenUp.abort(new Error('the download did not end in twenty minutes; download the file again')), ATTACHMENT_MS);
+  let silence: NodeJS.Timeout | undefined;
+  const heard = () => {
+    clearTimeout(silence);
+    silence = setTimeout(() => givenUp.abort(new Error('the store went silent; download the file again')), ATTACHMENT_SILENCE_MS);
+  };
+  const listened = async (url: string) => {
+    heard();
+    const { status, body } = await fetched(url, givenUp.signal);
+    const passed = async function* () {
+      for await (const chunk of body) {
+        heard();
+        yield chunk;
+      }
+    };
+    return { status, body: Readable.from(passed(), { objectMode: false }) };
+  };
   try {
-    await downloaded(address, (url) => fetched(url, givenUp.signal), file, name);
+    await downloaded(address, listened, file, name);
     return file;
   } catch (error) {
     await rm(file, { force: true });
     throw givenUp.signal.aborted ? givenUp.signal.reason : error;
   } finally {
-    clearTimeout(limit);
+    clearTimeout(silence);
   }
 }

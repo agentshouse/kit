@@ -97,7 +97,7 @@ it('gives up an attachment the store sends nothing of, and names it', async () =
   const refused = await house(hosted, '/', 'download', '--with-attachments', 'rooms/design');
 
   expect(refused.status).toBe(1);
-  expect(refused.stderr).toContain('rooms/design/logo.jpg: the download did not end in twenty minutes');
+  expect(refused.stderr).toContain('rooms/design/logo.jpg: the store went silent');
   expect(here(design, 'logo.jpg')).toEqual([false]);
 });
 
@@ -124,4 +124,28 @@ it('fetches each attachment once where the download is asked for twice at once',
   expect(await first).toMatchObject({ status: 0 });
   expect(await second).toMatchObject({ status: 0 });
   expect(reads(hosted)).toBe(4);
+});
+
+it('stops asking the store after twenty failures in a row, and names the first ten with a count', async () => {
+  const { hosted, rooms, notes, design } = await staged();
+  for (let at = 0; at < 60; at++) notes.upload(`many/${at}.jpg`, JPEG);
+  expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+  hosted.store.refuseReads(1_000);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments');
+
+  expect(refused.status).toBe(1);
+  expect(reads(hosted)).toBeLessThan(40);
+  const lines = refused.stderr.trim().split('\n');
+  expect(lines.filter((line) => line.includes('the download answered 500'))).toHaveLength(10);
+  expect(refused.stderr).toMatch(/and \d+ more failed/);
+  expect(refused.stderr).toContain('Kit stopped after 20 failures in a row');
+});
+
+it('brings an attachment the store sends slowly, however long the whole of it takes', async () => {
+  const { hosted, design } = await staged({ node: ['--import', FAST_ATTACHMENTS] });
+  hosted.store.dripReads(700);
+
+  expect(await house(hosted, '/', 'download', '--with-attachments', 'rooms/design')).toMatchObject({ status: 0, stderr: '' });
+  expect(here(design, 'logo.jpg')).toEqual([true]);
 });

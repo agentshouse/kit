@@ -295,6 +295,24 @@ export interface Fetching {
   under?: string;
 }
 
+interface Failures {
+  lines: string[];
+  inARow: number;
+}
+
+function stopped({ inARow }: Failures): boolean {
+  return inARow >= FAILURES_IN_A_ROW;
+}
+
+function named({ lines }: Failures, again: boolean): string[] {
+  const more = lines.length - FAILURES_NAMED;
+  return [
+    ...lines.slice(0, FAILURES_NAMED),
+    ...(more > 0 ? [`and ${more} more failed`] : []),
+    ...(again ? [`Kit stopped after ${FAILURES_IN_A_ROW} failures in a row; download the attachments again`] : []),
+  ];
+}
+
 interface Fetched {
   path: string;
   revision: string;
@@ -338,6 +356,10 @@ export interface Answered {
 
 // How many fetched files take the Room's lock, and write its record, together.
 const PLACED_TOGETHER = 50;
+// A store that refuses one file after another is out of order, and asking it for every other file would take hours.
+const FAILURES_IN_A_ROW = 20;
+// The answer goes to an AI, which needs a few names and the count, not every one.
+const FAILURES_NAMED = 10;
 
 const HELD: Fetching = { attachments: false, maxSize: DEFAULT_MAX_SIZE };
 
@@ -1119,39 +1141,42 @@ export class LocalCopies {
   private async withAttachments(passing: Promise<Answered>, caller: Caller, fetching: Fetching, room: string | null): Promise<Answered> {
     const passed = await passing;
     if (!fetching.attachments) return passed;
-    const named = fetching.under === undefined ? null : parseRoomPath(fetching.under)!;
+    const within = fetching.under === undefined ? null : parseRoomPath(fetching.under)!;
     const asked = (copy: Held) =>
-      (room === null || copy.room_ref === room) && (named === null || copy.room_handle === named.handle || copy.room_ref === named.handle);
+      (room === null || copy.room_ref === room) && (within === null || copy.room_handle === within.handle || copy.room_ref === within.handle);
     const copies = this.roomCopies().filter((copy) => this.keeps(copy.key) && !earlier(copy) && asked(copy));
     const brought: string[] = [];
-    const failed: string[] = room === null && named !== null && copies.length === 0 ? [`${fetching.under}: Kit keeps no copy of it here`] : [];
+    const failed: Failures = { lines: room === null && within !== null && copies.length === 0 ? [`${fetching.under}: Kit keeps no copy of it here`] : [], inARow: 0 };
     for (const { key, room_handle: handle } of copies) {
+      if (stopped(failed)) break;
       if (key === this.checking) {
         this.owe(key, fetching);
         continue;
       }
       try {
         // One fetch of a Room at a time, so that a download asked for again brings only what the one before it left.
-        const count = await this.exclusive(`attachments ${key}`, () => this.attachmentsInto(key, caller, fetching.maxSize, named?.path ?? '', failed));
+        const count = await this.exclusive(`attachments ${key}`, () => this.attachmentsInto(key, caller, fetching.maxSize, within?.path ?? '', failed));
         if (count > 0) brought.push(`${rootOf(handle)}: ${counted(count, 'file')} updated from House`);
       } catch (error) {
-        failed.push(`${rootOf(handle)}: ${causeOf(error)}`);
+        failed.lines.push(`${rootOf(handle)}: ${causeOf(error)}`);
       }
     }
-    const lines = [...(passed.text === NOTHING_NEW ? [] : [passed.text]), ...brought, ...failed];
-    return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
+    const lines = [...(passed.text === NOTHING_NEW ? [] : [passed.text]), ...brought, ...named(failed, stopped(failed))];
+    return { refused: passed.refused || failed.lines.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
   }
 
-  private async attachmentsInto(key: string, caller: Caller, most: number, under: string, failed: string[]): Promise<number> {
+  private async attachmentsInto(key: string, caller: Caller, most: number, under: string, failed: Failures): Promise<number> {
     const { copy, wanted } = await this.exclusive(key, async () => {
       const copy = this.copies.get(key) as Copy;
       return { copy, wanted: await this.attached(copy, most, under) };
     });
     let count = 0;
     for (const group of grouped(wanted, PLACED_TOGETHER)) {
+      if (stopped(failed)) break;
       const work = await staging(copy.repository);
       const files: Fetched[] = [];
       await eachAtOnce(group, async ([path, { revision }]) => {
+        if (stopped(failed)) return;
         const name = `${rootOf(copy.room_handle)}/${path}`;
         try {
           const file = await receivedBinary(work, name, async () => {
@@ -1160,8 +1185,10 @@ export class LocalCopies {
             return held;
           });
           files.push({ path, revision, file });
+          failed.inARow = 0;
         } catch (error) {
-          failed.push(`${name}: ${causeOf(error)}`);
+          failed.inARow++;
+          failed.lines.push(`${name}: ${causeOf(error)}`);
         }
       });
       count += await this.exclusive(key, () => this.fetchedInto(key, files));

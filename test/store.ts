@@ -38,6 +38,7 @@ export interface Store {
   writing: number;
   failing: Set<number>;
   holdReads(): () => void;
+  dripReads(every: number): void;
   holdWrites(): () => void;
   refuseReads(count: number): void;
   dropReads(count: number): void;
@@ -75,6 +76,7 @@ export async function startStore(tls?: Certificate): Promise<Store> {
   let heldWrites: Promise<void> | null = null;
   let writing = 0;
   let reading = 0;
+  let drip = 0;
   let refused = 0;
   let dropped = 0;
   const signature = (method: string, address: URL, checksum: string) =>
@@ -110,7 +112,16 @@ export async function startStore(tls?: Certificate): Promise<Store> {
       reading++;
       await held;
       reading--;
-      return answer(200, object.length, object);
+      if (drip === 0) return answer(200, object.length, object);
+      requests.push({ method: 'GET', key, part, checksum, status: 200, bytes: 0, relayed, port });
+      response.writeHead(200, { 'content-length': object.length });
+      for (const byte of object) {
+        if (response.destroyed) return;
+        await new Promise((resolve) => setTimeout(resolve, drip));
+        response.write(Buffer.from([byte]));
+      }
+      response.end();
+      return;
     }
     const upload = uploads.get(address.searchParams.get('upload') ?? '');
     if (upload === undefined || part === null) return answer(404);
@@ -178,6 +189,9 @@ export async function startStore(tls?: Certificate): Promise<Store> {
     },
     dropReads: (count) => {
       dropped = count;
+    },
+    dripReads: (every) => {
+      drip = every;
     },
     holdReads: () => {
       let release = () => {};
