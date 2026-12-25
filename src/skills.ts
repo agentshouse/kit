@@ -7,7 +7,7 @@ import { HOUSE_SKILLS, listSkills, readSkill } from '@agentshouse/skills';
 import { KIT_RELEASE } from './harnesses.ts';
 import { fetched } from './files.ts';
 import { kitHome, readConfiguration, readEnrolment, readHome, SKILLS_RECORD, writeHome } from './home.ts';
-import { answerDocument, environmentTool } from './mcp.ts';
+import { environmentTool, pagesOf, type Page } from './mcp.ts';
 import { dropped, emptyDropped, put } from './read-only.ts';
 
 interface Installed {
@@ -30,11 +30,7 @@ interface Catalogued {
   own?: true;
 }
 
-interface Paged {
-  next_cursor?: string;
-}
-
-interface Catalogue extends Paged {
+interface Catalogue extends Page {
   catalogue: Catalogued[];
 }
 
@@ -47,7 +43,7 @@ interface SkillAnswer {
   attachments?: Values;
 }
 
-interface SkillsAnswer extends Paged {
+interface SkillsAnswer extends Page {
   skills?: SkillAnswer[];
 }
 
@@ -138,15 +134,8 @@ function ownSkill(name: string, files: Readonly<Record<string, SkillFile>>): Ski
   return { name, files, place };
 }
 
-async function paged<T extends Paged>(args: Record<string, unknown>): Promise<T[]> {
-  const pages: T[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = answerDocument<T>(await environmentTool('guide', { op: 'skill', ...args, ...(cursor === undefined ? {} : { cursor }) }));
-    pages.push(page);
-    cursor = page.next_cursor;
-  } while (cursor !== undefined);
-  return pages;
+function paged<T extends Page>(args: Record<string, unknown>): Promise<T[]> {
+  return pagesOf<T>((from) => environmentTool('guide', { op: 'skill', ...args, ...from }));
 }
 
 async function attached(name: string, path: string, download: string): Promise<Buffer> {

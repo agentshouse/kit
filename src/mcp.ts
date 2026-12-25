@@ -152,3 +152,18 @@ export function answerDocument<T>(answer: string): T {
   if (document.errors.length > 0) throw new Error("House's answer could not be read");
   return document.toJS() as T;
 }
+
+export interface Page {
+  next_cursor?: string;
+}
+
+export async function pagesOf<T extends Page>(read: (from: { cursor?: string }) => Promise<string>): Promise<T[]> {
+  const pages: T[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = answerDocument<T>(await read(cursor === undefined ? {} : { cursor }));
+    pages.push(page);
+    cursor = page.next_cursor;
+  } while (cursor !== undefined);
+  return pages;
+}

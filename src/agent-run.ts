@@ -4,7 +4,7 @@ import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
 import { text as textOf } from 'node:stream/consumers';
 import { KIT_BACK_MS } from './bridge-wait.ts';
-import { answerDocument } from './mcp.ts';
+import { answerDocument, pagesOf, type Page } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 
 export const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', "room" left out for a Run with no Room, whose document goes into your User's Private Room, each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
@@ -99,9 +99,8 @@ interface RoomAgents extends AgentFunctions {
   ports?: { kind: string; function_id: string; name: string }[];
 }
 
-interface AgentsPage {
+interface AgentsPage extends Page {
   agents?: { id: string }[];
-  next_cursor?: string;
 }
 
 type Names = ReadonlyMap<string, string>;
@@ -210,15 +209,11 @@ async function namesIn(room: string, asking: Asking): Promise<Names> {
 }
 
 async function namesOfAgents(asking: Asking): Promise<Names> {
+  const pages = await pagesOf<AgentsPage>((from) => asking.call('agent', { op: 'list', long: true, ...from }));
   const names = new Map<string, string>();
-  let cursor: string | undefined;
-  do {
-    const page = answerDocument<AgentsPage>(await asking.call('agent', { op: 'list', long: true, ...(cursor === undefined ? {} : { cursor }) }));
-    for (const { id: path } of page.agents ?? []) {
-      for (const [id, name] of namesOf(answerDocument<AgentFunctions>(await asking.call('info', { path, long: true })))) names.set(id, name);
-    }
-    cursor = page.next_cursor;
-  } while (cursor !== undefined);
+  for (const { id: path } of pages.flatMap(({ agents = [] }) => agents)) {
+    for (const [id, name] of namesOf(answerDocument<AgentFunctions>(await asking.call('info', { path, long: true })))) names.set(id, name);
+  }
   return names;
 }
 
