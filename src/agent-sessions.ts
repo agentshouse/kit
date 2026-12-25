@@ -184,6 +184,8 @@ const ACTIVITY_REPORT_MS = 60_000;
 const UNSTORED_ANSWERS = 10;
 // Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
 export const STOPPED_MS = 61_000;
+// A Kit signalled with its AI processes can read their end before its own signal, so an end it did not cause is told only this long after.
+export const ENDING_MS = 1_250;
 // House gives up on the stop of one job after twenty seconds, so a harness that says nothing for fifteen is told of while House still listens.
 const JOB_STOP_MS = 15_000;
 
@@ -406,6 +408,12 @@ interface Running {
   route: LaunchRoute;
   directory: string;
   setBefore?: Map<string, Promise<void>>;
+  ending?: Ending;
+}
+
+interface Ending {
+  waited: Promise<void>;
+  now(): void;
 }
 
 type Fields = Record<string, any>;
@@ -559,8 +567,11 @@ export class AgentSessions {
     if (this.leaving) return;
     const agentSession = this.agentSession(call.session_id);
     const returned = this.kit.calls.carry(call.input_id, () => {
-      if (call.kind === 'stop_job') return this.stopJob(agentSession, call.job).then((result) => ({ result }));
-      if (call.kind === 'change_engine') return this.leaveEngine(agentSession, [...agentSession.returning]).then(() => ({ result: {} }));
+      if (call.kind === 'stop_job') return this.afterEnd(agentSession, () => this.stopJob(agentSession, call.job).then((result) => ({ result })));
+      if (call.kind === 'change_engine') {
+        const returning = [...agentSession.returning];
+        return this.afterEnd(agentSession, () => this.leaveEngine(agentSession, returning).then(() => ({ result: {} })));
+      }
       if (call.kind === 'kill') {
         this.cease(agentSession, new Error(KILLED));
         this.halt(agentSession);
@@ -576,7 +587,8 @@ export class AgentSessions {
           this.note(agentSession, { stopped: turn.id });
         }
       }
-      const handled = agentSession.queue.then(() => (this.leaving ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call)));
+      const carried = () => (this.leaving ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call));
+      const handled = agentSession.queue.then(() => this.afterEnd(agentSession, carried));
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));
     }, agentSession.adopted);
@@ -1267,6 +1279,7 @@ export class AgentSessions {
     let started = false;
     let prompt: ContentBlock[];
     try {
+      if (agentSession.running?.adapter.gone() === true) await this.afterEnd(agentSession, async () => undefined);
       if (agentSession.running === null) {
         this.starts(agentSession, 'harness_session');
         await this.launched(agentSession);
@@ -1616,8 +1629,39 @@ export class AgentSessions {
     return options;
   }
 
-  private exited(agentSession: AgentSession, running: Running, cause: string): void {
+  private ending(agentSession: AgentSession, running: Running): Ending {
+    if (running.ending === undefined) {
+      const { promise: waited, resolve } = Promise.withResolvers<void>();
+      const untold = agentSession.turn !== null || this.kit.waits.holds(agentSession.id);
+      const timer = running.killed || running.adapter.killed() || !untold ? undefined : setTimeout(resolve, ENDING_MS);
+      if (timer === undefined) resolve();
+      running.ending = {
+        waited,
+        now: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+      };
+    }
+    return running.ending;
+  }
+
+  private afterEnd<T>(agentSession: AgentSession, work: () => Promise<T>): Promise<T> {
+    const { running } = agentSession;
+    if (running === null || !running.adapter.gone()) return work();
+    return running.adapter.exited
+      .then(() => {
+        const ending = this.ending(agentSession, running);
+        ending.now();
+        return ending.waited;
+      })
+      .then(work);
+  }
+
+  private async exited(agentSession: AgentSession, running: Running, cause: string): Promise<void> {
     if (this.leaving) return;
+    await this.ending(agentSession, running).waited;
+    if (this.leaving || agentSession.running !== running) return;
     this.kit.waits.leave(agentSession.id, !running.killed).catch(logged);
     this.detach(agentSession, running);
     if (agentSession.turn !== null) {
@@ -1864,6 +1908,7 @@ export class AgentSessions {
       async (error: unknown) => {
         if (running.adapter.connection.signal.aborted) {
           const cause = await running.adapter.exited;
+          await this.ending(agentSession, running).waited;
           if (!this.leaving) this.endExited(agentSession, turn, running, cause);
           return;
         }

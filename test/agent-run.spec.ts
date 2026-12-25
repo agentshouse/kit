@@ -610,6 +610,30 @@ function processesOf(account: string): number[] {
   });
 }
 
+it('tells House of no turn that failed, and keeps a wait once, where its AI processes end just before it is signalled', async () => {
+  const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }]);
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  hosted.call({ kind: 'message', session_id: 'agent-session-2', agent_id: 'agent-2', text: '@gate never', first: true });
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 2);
+  const others = () => processesOf(accountOf(hosted.home)).filter((pid) => pid !== hosted.kit.pid);
+
+  for (const pid of others()) process.kill(pid, 'SIGTERM');
+  await until(() => others().length === 0);
+  await settle();
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  await hosted.kit.exited;
+  await started(hosted);
+
+  await until(() => hosted.keeps[0]);
+  await settle();
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/end')).toHaveLength(1);
+  await noneHeld(hosted.home);
+});
+
 it('tells House of no turn that failed where its AI processes end while the signal sent to it first still waits to be read', async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }, { harness: 'codex-acp' }]);
   for (const at of [1, 2]) {
@@ -742,6 +766,30 @@ async function waitingInForeground(hosted: Hosted): Promise<void> {
   hosted.call({ kind: 'message', text: '@runs\n@gate never', first: true });
   await named(hosted, [run(9)]);
 }
+
+it('keeps a wait once where the Kit leaves while House still takes it', async () => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
+  await settle();
+  const release = Promise.withResolvers<void>();
+  const keeps: unknown[] = [];
+  hosted.house.route('POST', '/kit/waits/keep', async ({ body }) => {
+    keeps.push(body);
+    await release.promise;
+    return { body: {} };
+  });
+  hosted.call({ kind: 'change_engine' });
+  await until(() => keeps[0]);
+
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  await settle();
+  release.resolve();
+  await hosted.kit.exited;
+
+  expect(keeps).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+});
 
 async function changed(hosted: Hosted): Promise<void> {
   hosted.call({ kind: 'change_engine' });

@@ -23,6 +23,8 @@ export interface Adapter {
   lost: Promise<string>;
   kill(): void;
   retire(): void;
+  gone(): boolean;
+  killed(): boolean;
 }
 
 export interface HarnessProcess {
@@ -83,9 +85,12 @@ export type Connected = Omit<Adapter, 'initialized' | 'held'>;
 export function connected(process: HarnessProcess, app: ClientApp, events: Events): Connected {
   let owned = true;
   let retired = false;
+  let killed = false;
+  let gone = false;
   const connection = app.connect(process.stream((message) => (owned ? events(message) : null)));
   const { promise: lost, resolve: lose } = Promise.withResolvers<string>();
   const exited = process.ended.then((cause) => {
+    gone = true;
     if (owned) lose(cause);
     owned = false;
     connection.close(new Error(cause));
@@ -98,7 +103,11 @@ export function connected(process: HarnessProcess, app: ClientApp, events: Event
     process.kill();
     connection.close(new Error(RETIRED));
   };
-  return { connection, exited, lost, kill: () => process.kill(), retire };
+  const kill = () => {
+    killed = true;
+    process.kill();
+  };
+  return { connection, exited, lost, kill, retire, gone: () => gone, killed: () => killed };
 }
 
 export async function startAdapter(
