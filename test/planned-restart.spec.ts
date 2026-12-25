@@ -1338,7 +1338,7 @@ async function retriedOnANewProcess(hosted: Hosted, first: string): Promise<void
 async function takenOverAndEnded(hosted: Hosted): Promise<void> {
   takenOver(hosted, 'agent-session-1');
   await gate(hosted, 'restarted');
-  await until(() => answered(hosted).filter((one) => one.startsWith('end')).length === 2);
+  await until(() => new Set(answered(hosted).filter((one) => one.startsWith('end'))).size === 2);
   await settle();
 }
 

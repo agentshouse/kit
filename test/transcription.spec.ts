@@ -214,6 +214,7 @@ it('ends its wait on House on an interrupt, refuses its message and writes no pr
   hosted.call({ kind: 'message', text: `@say heard ${link(NOTE)}`, first: false });
   const message = lastCall();
   await until(() => hosted.transcripts[0]);
+  await until(async () => (await prompts(hosted))[0]);
 
   hosted.call({ kind: 'interrupt', turn_id: turn });
 
