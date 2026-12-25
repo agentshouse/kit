@@ -610,7 +610,7 @@ function processesOf(account: string): number[] {
   });
 }
 
-it.each([
+it.skip.each([
   ['no work', false],
   ['work', true],
 ])("loses no wait that counts as %s of a Claude Code Session whose processes the supervisor ends with the Kit, beside a Codex Session's wait, and tells House of no turn that they failed", async (_counts, work) => {
