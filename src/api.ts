@@ -103,7 +103,7 @@ function routed(act: KitActName, request: object): { path: string; body: object 
 export interface House {
   act<Name extends KitActName>(act: Name, request: KitActRequest<Name>, signal?: AbortSignal): Promise<KitActAnswer<Name>>;
   door<T>(act: KitDoorAct, body: object, signal?: AbortSignal): Promise<T>;
-  deliver<Name extends KitActName>(act: Name, request: KitActRequest<Name>, current?: () => boolean): Promise<KitActAnswer<Name>>;
+  deliver<Name extends KitActName>(act: Name, request: KitActRequest<Name>, current?: () => boolean, failed?: (error: unknown) => void, withdrawn?: AbortSignal): Promise<KitActAnswer<Name>>;
   once<Name extends KitActName>(act: Name, request: KitActRequest<Name>, signal?: AbortSignal): Promise<KitActAnswer<Name>>;
 }
 
@@ -127,7 +127,7 @@ export const house: House = {
     return answeredPost(path, body, signal);
   },
   door: (act, body, signal) => answeredPost(`/kit/door/${act}`, body, signal),
-  deliver: async (act, request, current = () => true) => {
+  deliver: async (act, request, current = () => true, failed, withdrawn) => {
     const { path, body } = routed(act, request);
     for (let attempt = 0; ; attempt++) {
       try {
@@ -135,8 +135,9 @@ export const house: House = {
       } catch (error) {
         if (finalRefusal(error) || error instanceof Superseded) throw error;
         process.stderr.write(`kit: ${path} did not reach House: ${(error as Error).message}\n`);
+        failed?.(error);
         // A delivery House did not take is sent again after the wait House names, else on the jittered curve, for as long as it is still current.
-        await new Promise((resolve) => setTimeout(resolve, resendDelay(error, attempt)));
+        await delay(resendDelay(error, attempt), undefined, { signal: withdrawn }).catch(() => undefined);
         if (!current()) throw error;
       }
     }

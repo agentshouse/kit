@@ -427,6 +427,21 @@ export function outcome(body: unknown): { text: string } | { failed: string } {
   return { text: ended.content.parts.flatMap((part) => (part.type === 'text' ? [part.text!] : [])).join('') };
 }
 
+export function askedAgain(code: string, status: number, seconds = 0.01): Answer {
+  return { status, body: { error: { code, message: `${code}: House did not take it`, retry_after: seconds, retryable: true } } };
+}
+
+export const UNSTORED = askedAgain('internal_error', 500);
+
+export function answersEnds(hosted: Hosted, refused: (request: Received) => Answer | undefined): void {
+  hosted.house.route('POST', '/kit/turns/end', (request) => {
+    const answer = refused(request);
+    if (answer !== undefined) return answer;
+    (isTurnBackground((request.body as { content: unknown }).content) ? hosted.background : hosted.turns).push(request);
+    return { body: {} };
+  });
+}
+
 export function textPart(text: string | RegExp): PartOf<'text'> {
   return {
     type: 'text',

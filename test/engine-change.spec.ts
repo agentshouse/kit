@@ -1,9 +1,10 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { expect, it, onTestFinished } from 'vitest';
 import { ATTACHMENTS, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
-import { headOf, hostKit, lastCall, lastMessage, signIn, textPart, type Hosted, type Hosting } from './environment.ts';
+import { answersEnds, headOf, hostKit, lastCall, lastMessage, outcome, signIn, textPart, UNSTORED, type Hosted, type Hosting } from './environment.ts';
 import { CLAUDE, claude, CODEX, ended, gate, GROK, holdersOf, next, noneHeld } from './holders.ts';
 import { accountOf, alive } from './kit.ts';
 
@@ -359,6 +360,35 @@ it('answers a change made while House was out of reach only after the end of the
   expect(answered(hosted, held)).toBeLessThan(answered(hosted, change));
   await silentSince(hosted, change);
 }, 90_000);
+
+it.each([
+  ['the last its chat ran', []],
+  ['followed by another', ['later']],
+])('answers a change of the Engine only once House has stored the end it failed on, of a turn that was %s', async (_which, followed) => {
+  const { hosted } = await opened(CLAUDE);
+  let stores = false;
+  let asked = 0;
+  answersEnds(hosted, (request) => {
+    if (stores || !isDeepStrictEqual(outcome(request.body), { text: 'whole' })) return undefined;
+    asked++;
+    return UNSTORED;
+  });
+  await says(hosted, '@say whole');
+  await until(() => asked > 10);
+  for (const text of followed) await says(hosted, `@say ${text}`);
+  await until(() => ended(hosted).length === followed.length);
+
+  const change = changes(hosted);
+
+  await noneHeld(hosted.home);
+  await settle();
+  expect(answered(hosted, change)).toBe(-1);
+  stores = true;
+  expect(await hosted.result(change)).toEqual({});
+  expect(ended(hosted).map(({ body }) => outcome(body))).toEqual([...followed, 'whole'].map((text) => ({ text })));
+  await silentSince(hosted, change);
+  await endsAll(hosted);
+});
 
 it('ends a turn it is about to ask again after an error as one the change ended, and asks nothing again', async () => {
   const { hosted } = await opened(CLAUDE);

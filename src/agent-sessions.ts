@@ -180,6 +180,8 @@ const QUIET: SessionState = {
 
 // A reader tells a working run from a stopped one by the minute, and House keeps no finer figure, so a run reports no oftener.
 const ACTIVITY_REPORT_MS = 60_000;
+// Ten internal errors on one report take over a minute of the resend curve, longer than a passing fault lasts: then a turn's end is asked for beside the chat's later reports, and any other report is given up.
+const UNSTORED_ANSWERS = 10;
 // Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
 export const STOPPED_MS = 61_000;
 // House gives up on the stop of one job after twenty seconds, so a harness that says nothing for fifteen is told of while House still listens.
@@ -208,6 +210,11 @@ function unopened(error: unknown): string {
 type Starting = NonNullable<KitOneWayCallOf<'starting'>['step']>;
 
 type TurnAct = 'processes/end' | 'turns/start' | 'turns/activity/report' | 'turns/end' | 'turns/images/declare' | 'agent_update.session_ask';
+
+interface Reported<Act extends TurnAct> {
+  readonly delivered: Promise<KitActAnswer<Act>>;
+  readonly passed: Promise<void>;
+}
 
 // A start-up step is shown only once it has lasted a second, so a quick start shows none of them.
 const STARTING_SHOWN_AFTER_MS = 1_000;
@@ -481,6 +488,7 @@ class AgentSession {
   readonly turns = new Set<Turn>();
   queue: Promise<unknown> = Promise.resolve();
   reports: Promise<unknown> = Promise.resolve();
+  readonly unstored = new Map<string, Promise<unknown>>();
   starting: Starting | null = null;
   preparing: Starting | null = null;
   told: Starting | null = null;
@@ -803,16 +811,57 @@ export class AgentSessions {
   private async sendLeft(agentSession: AgentSession, left: readonly [string, object][]): Promise<void> {
     for (const [name, body] of left) {
       const act = name.slice(0, name.indexOf(' ')) as TurnAct;
-      try {
-        const answer = await this.kit.house.deliver(act, body as KitActRequest<TurnAct>);
-        const turn = [...agentSession.turns].find(({ id }) => name === `turns/start ${id}`);
-        if (turn !== undefined && (answer as KitActAnswer<'turns/start'>).run === true) this.reportsRun(agentSession, turn);
-      } catch (error) {
-        if (unserved()) return never();
-        logged(error as Error);
-      }
-      this.answeredFor(agentSession, name);
+      const { delivered, passed } = this.report(agentSession, act, name, () => body as KitActRequest<TurnAct>);
+      void delivered
+        .then((answer) => {
+          const turn = [...agentSession.turns].find(({ id }) => name === `turns/start ${id}`);
+          if (turn !== undefined && (answer as KitActAnswer<'turns/start'>).run === true) this.reportsRun(agentSession, turn);
+        })
+        .catch(logged);
+      await passed;
     }
+  }
+
+  private report<Act extends TurnAct>(
+    agentSession: AgentSession,
+    act: Act,
+    named: string | null,
+    request: () => KitActRequest<Act> | Promise<KitActRequest<Act>>,
+    current?: () => boolean,
+    withdrawn?: AbortSignal,
+  ): Reported<Act> {
+    const { unstored } = agentSession;
+    const ended = act === 'turns/end' ? named!.split(' ')[1]! : null;
+    const before = ended === null ? undefined : unstored.get(ended);
+    const { promise: passed, resolve: pass } = Promise.withResolvers<void>();
+    let failures = 0;
+    const failed = (error: unknown) => {
+      if (error instanceof HouseRefusal && refusalOf(error.text)?.code === 'internal_error' && ++failures === UNSTORED_ANSWERS && ended !== null) letPass();
+    };
+    const kept = () => (ended !== null || failures < UNSTORED_ANSWERS) && current?.() !== false;
+    const asked = async () => {
+      await before;
+      try {
+        return await this.kit.house.deliver(act, await request(), kept, failed, withdrawn);
+      } catch (error) {
+        if (unserved()) return never<KitActAnswer<Act>>();
+        throw error;
+      }
+    };
+    const delivered = asked();
+    const answered = delivered
+      .catch(() => undefined)
+      .finally(() => {
+        if (ended !== null && unstored.get(ended) === answered) unstored.delete(ended);
+        this.answeredFor(agentSession, named);
+        pass();
+      });
+    const letPass = () => {
+      unstored.set(ended!, answered);
+      pass();
+    };
+    if (before !== undefined) letPass();
+    return { delivered, passed };
   }
 
   private answeredFor(agentSession: AgentSession, name: string | null): void {
@@ -1016,6 +1065,7 @@ export class AgentSessions {
     for (const turn of agentSession.turns) this.cut(agentSession, turn);
     await Promise.all([waitsLeft, ...returning]);
     for (let reports: unknown = null; reports !== agentSession.reports; ) await (reports = agentSession.reports);
+    while (agentSession.unstored.size > 0) await Promise.all(agentSession.unstored.values());
     this.agentSessions.set(agentSession.id, new AgentSession(agentSession.id, agentSession.jobs));
   }
 
@@ -1666,6 +1716,7 @@ export class AgentSessions {
     request: () => KitActRequest<Act> | Promise<KitActRequest<Act>>,
     current?: () => boolean,
     said?: () => object,
+    withdrawn?: AbortSignal,
   ): Promise<KitActAnswer<Act>> {
     const { repeating, unconfirmed } = agentSession;
     const named = subject === null ? null : `${act} ${subject}`;
@@ -1677,19 +1728,9 @@ export class AgentSessions {
     if (named !== null) unconfirmed.push(named);
     if (named !== null && said !== undefined) agentSession.saying.set(named, said);
     agentSession.reporting++;
-    const asked = request();
-    const delivered = agentSession.reports.then(async () => {
-      try {
-        return await this.kit.house.deliver(act, await asked, current);
-      } catch (error) {
-        if (unserved()) return never<KitActAnswer<Act>>();
-        throw error;
-      }
-    });
-    agentSession.reports = delivered
-      .catch(() => undefined)
-      .finally(() => this.answeredFor(agentSession, named));
-    return delivered;
+    const reported = agentSession.reports.then(() => this.report(agentSession, act, named, request, current, withdrawn));
+    agentSession.reports = reported.then(({ passed }) => passed);
+    return reported.then(({ delivered }) => delivered);
   }
 
   private write(agentSession: AgentSession, turn: Turn, operation: Operation): void {
@@ -1788,12 +1829,10 @@ export class AgentSessions {
       return;
     }
     turn.backgroundQueued = true;
-    const reports = agentSession.reports;
-    const body = () =>
-      reports.then(() => {
-        turn.backgroundQueued = false;
-        return { ...turnOf(agentSession, turn), content: turn.background.taken() };
-      });
+    const body = () => {
+      turn.backgroundQueued = false;
+      return { ...turnOf(agentSession, turn), content: turn.background.taken() };
+    };
     const said = () => ({ ...turnOf(agentSession, turn), content: filled(turn.background.all()) });
     void this.deliver(agentSession, 'turns/end', subject, body, undefined, said).catch(logged);
   }
@@ -1925,7 +1964,7 @@ export class AgentSessions {
         interaction_id: interactionId,
         request: { method, params } as KitQuestion['request'],
         secret,
-      })).then(() => {
+      }), () => !signal.aborted && this.questions.has(interactionId), undefined, signal).then(() => {
         if (secret) void this.holdSecret(interactionId, params as CreateElicitationRequest, agentSession.released.signal);
       }, fail);
     });

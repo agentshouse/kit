@@ -13,6 +13,7 @@ import { processNaming } from '../src/kill.ts';
 import type { HandedOver } from '../src/planned-restart.ts';
 import { idOf, settle, until, type Received } from './double.ts';
 import {
+  answersEnds,
   appRemote,
   clocked,
   directed,
@@ -24,6 +25,7 @@ import {
   restartReports,
   runs,
   textPart,
+  UNSTORED,
   type Hosted,
 } from './environment.ts';
 import { CLAUDE, claude, CODEX, ended, gate, GROK, held, hostedOn, holdersOf, killed, next, noneHeld, record, started, stopped, streamsOf } from './holders.ts';
@@ -401,6 +403,36 @@ it.each([
   expect(idOf(unconfirmed[0]!, 'turn')).toBe(idOf(end, 'turn'));
   const order = hosted.house.requests.map(({ path: requested }) => requested);
   expect(order.lastIndexOf('/kit/kits/report-restart')).toBeLessThan(order.lastIndexOf(path));
+  await killed(hosted);
+});
+
+it("tells House in the next Kit what followed a turn's end House had not confirmed at the restart, though House fails on that end each time", async () => {
+  const hosted = await claude();
+  let stores = false;
+  let asked = 0;
+  hosted.house.route('POST', '/kit/turns/end', () => ({ drop: true }));
+  directed(hosted, '@say one');
+  await until(() => hosted.house.requests.find((request) => request.path === '/kit/turns/end'));
+  directed(hosted, '@say two');
+  await until(async () => (await prompts(hosted)).length === 2);
+  await settle();
+
+  await next(hosted, () => {
+    expect(record(hosted.home)[0]!.unconfirmed.map((name) => name.split(' ')[0])).toEqual(['turns/end', 'turns/start', 'turns/end']);
+    answersEnds(hosted, (request) => {
+      if (stores || !isDeepStrictEqual(outcome(request.body), { text: 'one' })) return undefined;
+      asked++;
+      return UNSTORED;
+    });
+  });
+
+  await until(() => ended(hosted).length === 1);
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'two' }]);
+  expect(starts(hosted)).toHaveLength(2);
+  expect(asked).toBeGreaterThanOrEqual(10);
+  stores = true;
+  await until(() => ended(hosted).length === 2);
+  expect(outcome(ended(hosted)[1]!.body)).toEqual({ text: 'one' });
   await killed(hosted);
 });
 

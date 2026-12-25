@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import type { DesiredAgentRoute, KitCall } from '@agentshouse/kit-wire';
 import { isState, isTurn, withSubagents, type Operation, type Part, type SessionState, type Turn, type TurnBackground } from '@agentshouse/session-content';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
-import { idOf, settle, until, without, type Received } from './double.ts';
-import { emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, releasePrefix, shelled, textPart, userBin, type Hosted } from './environment.ts';
+import { idOf, settle, until, without, type Answer, type Received } from './double.ts';
+import { answersEnds, askedAgain, emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, releasePrefix, shelled, textPart, UNSTORED, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
@@ -2400,6 +2401,74 @@ it('lets a question behind a report House does not take reach House while the tu
 
   await until(() => hosted.interactions[0]);
   expect(reported(hosted)).toEqual(['start', 'report']);
+});
+
+it.each([
+  ['at once', []],
+  ['after answers that it is busy and one that never came', [{ drop: true }, ...Array<Answer>(20).fill(askedAgain('house_unavailable', 503))]],
+])('goes on with a chat’s later reports once House failed ten times on one turn’s end, %s, and asks for that end until House has stored it', async (_, uncounted: Answer[]) => {
+  const hosted = await hostKit();
+  const before = [...uncounted];
+  let stores = false;
+  let asked = 0;
+  answersEnds(hosted, (request) => {
+    if (stores || !isDeepStrictEqual(outcome(request.body), { text: 'one' })) return undefined;
+    asked++;
+    return before.shift() ?? UNSTORED;
+  });
+  let askedBefore = 0;
+  hosted.house.route('POST', '/kit/turns/start', (request) => {
+    hosted.turns.push(request);
+    askedBefore = asked;
+    return { body: {} };
+  });
+
+  hosted.call({ kind: 'message', text: '@say one', first: true });
+  await until(() => asked > 0);
+  hosted.call({ kind: 'message', text: '@say two', first: false });
+
+  expect(await ends(hosted, 1)).toEqual([{ text: 'two' }]);
+  expect(askedBefore).toBeGreaterThanOrEqual(uncounted.length + 10);
+  expect(reported(hosted)).toEqual(['start', 'start', 'end']);
+  const still = asked;
+  await until(() => asked > still);
+  stores = true;
+  expect(await ends(hosted, 2)).toEqual([{ text: 'two' }, { text: 'one' }]);
+  await settle();
+  expect(reported(hosted)).toEqual(['start', 'start', 'end', 'end']);
+});
+
+it.each([
+  ['the start', '/kit/turns/start', '@say one', ['end']],
+  ['a question', '/kit/agent_update.session_ask', '@say one\n@ask', ['start', 'end']],
+])('asks House ten times for %s it fails on, and then reports the turn’s end', async (_what, path, text, taken) => {
+  const hosted = await hostKit();
+  let asked = 0;
+  hosted.house.route('POST', path, () => {
+    asked++;
+    return UNSTORED;
+  });
+
+  hosted.call({ kind: 'message', text, first: true });
+
+  const end = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+  expect(partsOf(end)[0]).toEqual(textPart('one'));
+  expect(asked).toBe(10);
+  expect(reported(hosted)).toEqual(taken);
+});
+
+it("sends House no second time a question its harness withdrew after House failed on it, and the turn's end at once", async () => {
+  const hosted = await hostKit();
+  let asked = 0;
+  hosted.house.route('POST', '/kit/agent_update.session_ask', () => {
+    asked++;
+    return askedAgain('internal_error', 500, 20);
+  });
+
+  hosted.call({ kind: 'message', text: '@say one\n@abandon 500\n@say two', first: true });
+
+  expect(await ends(hosted, 1)).toEqual([{ text: 'onetwo' }]);
+  expect(asked).toBe(1);
 });
 
 it.each([

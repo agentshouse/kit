@@ -2,6 +2,7 @@ import {
   appliedBackground,
   isBackgroundOperation,
   isOperation,
+  isTurnBackground,
   NO_BACKGROUND,
   withJobs,
   withSubagents,
@@ -18,7 +19,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Answer, type Received } from './double.ts';
-import { clocked, emit, hostKit, lastCall, textPart, type Hosted, type Hosting } from './environment.ts';
+import { answersEnds, clocked, emit, hostKit, lastCall, outcome, textPart, UNSTORED, type Hosted, type Hosting } from './environment.ts';
 import { ended, gate, held, killed, next } from './holders.ts';
 import { ALONE, AT, contentOf, ends, everythingSent, grokNotified, job, jobEnds, jobsAfter, shell, spawned, update } from './jobs.ts';
 
@@ -285,6 +286,34 @@ it.each([
   expect(said()).toEqual([over(HELPER, ['One found.']), over(SECOND, ['Two specs fail'])]);
   expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(first!, 'turn')]));
   await killed(hosted);
+});
+
+it("tells House what a sub-agent went on to say after its turn only once House has stored that turn's end, though the chat's later reports go before it", async () => {
+  const hosted = await opened(CLAUDE);
+  let first: string | null = null;
+  let stores = false;
+  let asked = 0;
+  answersEnds(hosted, (request) => {
+    first ??= idOf(request, 'turn');
+    if (stores || idOf(request, 'turn') !== first || isTurnBackground((request.body as { content: unknown }).content)) return undefined;
+    asked++;
+    return UNSTORED;
+  });
+  hosted.call({ kind: 'message', text: [begins(HELPER), '@say launched'].join('\n'), first: false });
+  await until(() => asked > 0);
+  hosted.call({ kind: 'message', text: [words('One found.'), '@say one'].join('\n'), first: false });
+  await until(() => ended(hosted).length === 1);
+  hosted.call({ kind: 'message', text: [finishes(HELPER), '@say two'].join('\n'), first: false });
+
+  await until(() => ended(hosted).length === 2);
+  await settle();
+  expect(ended(hosted).map(({ body }) => outcome(body))).toEqual([{ text: 'one' }, { text: 'two' }]);
+  expect(hosted.background).toEqual([]);
+  stores = true;
+  await until(() => hosted.background.flatMap(after).some(({ state }) => state === 'ended'));
+  const [stored, ...told] = hosted.house.requests.filter((request) => request.path === '/kit/turns/end' && idOf(request, 'turn') === first).slice(asked);
+  expect(contentOf(stored!).subagents).toEqual([running(HELPER)]);
+  expect(told.map(after).reduce(withSubagents, [])).toEqual([over(HELPER, ['One found.'])]);
 });
 
 it("keeps a turn's count of a failed Claude Code sub-agent when its Agent resumes it in that turn and it completes", async () => {
