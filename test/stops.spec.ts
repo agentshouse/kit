@@ -68,3 +68,13 @@ it.each([CODEX, CLAUDE])('stops every turn %s holds open when a Stop names one o
   await settle();
   expect((await prompted(hosted)).map(({ text }) => text)).toEqual(['@ended\n@started\n@gate go\n@ended\n@fail Overloaded']);
 });
+
+it.each([CODEX, CLAUDE])('leaves a stopped %s turn whose process ends by itself the failure it is', async (kind) => {
+  const hosted = await hostedOn(kind);
+  await stopping(hosted);
+  const [first] = await prompted(hosted);
+
+  process.kill(first!.pid as number, 'SIGKILL');
+
+  expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: 'exited' }]);
+});

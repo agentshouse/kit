@@ -380,6 +380,7 @@ interface Running {
   bridge: Bridge;
   sessionId: string;
   killed: boolean;
+  forced?: true;
   reader: Reader;
   work: Work;
   route: LaunchRoute;
@@ -1286,7 +1287,9 @@ export class AgentSessions {
     const open = [...agentSession.turns].filter((turn) => turn.stopped);
     if (running === null || open.length === 0) return;
     setTimeout(() => {
-      if (!this.leaving && agentSession.running === running && open.some((turn) => !turn.ended)) running.adapter.kill();
+      if (this.leaving || agentSession.running !== running || open.every((turn) => turn.ended)) return;
+      running.forced = true;
+      running.adapter.kill();
     }, STOPPED_MS).unref();
   }
 
@@ -1694,9 +1697,9 @@ export class AgentSessions {
     for (const event of agentSession.early.splice(0)) this.event(agentSession, event);
   }
 
-  private endExited(agentSession: AgentSession, turn: Turn, { killed }: Running, cause: string): void {
+  private endExited(agentSession: AgentSession, turn: Turn, { killed, forced }: Running, cause: string): void {
     if (killed) this.cut(agentSession, turn);
-    else this.end(agentSession, turn, turn.stopped ? null : { failure: 'exited', cause });
+    else this.end(agentSession, turn, forced && turn.stopped ? null : { failure: 'exited', cause });
   }
 
   private cut(agentSession: AgentSession, turn: Turn): void {
