@@ -1022,6 +1022,7 @@ export class LocalCopies {
       const report = blankReport();
       const read = await this.save(await this.reread(copy, this.owner, report));
       await this.caughtUp([read], true, this.owner, new Map([[key, report]]));
+      this.fetchAfter(Promise.resolve(), copy.room_ref);
       return true;
     } catch (error) {
       this.uncompared.add(key);
@@ -1266,13 +1267,17 @@ export class LocalCopies {
       if (copied.refused) logged(copied.text);
       return copied;
     });
-    // The pass's own refusal is logged where it is asked, so only what the fetching after it adds is logged here.
-    const quiet = () => ({ refused: false, text: NOTHING_NEW });
-    void this.afterPass(asked.then(quiet, quiet), this.owner, HELD, notice).then(({ refused, text }) => {
-      if (refused) logged(text);
-    }, logged);
+    this.fetchAfter(asked, notice);
     if (notice !== null) this.asking.set(notice, asked);
     return asked;
+  }
+
+  // Fetches what a Room waits for, waited for by nobody; a refusal of the pass before it is logged where that pass is asked.
+  private fetchAfter(passing: Promise<unknown>, room: string | null): void {
+    const quiet = () => ({ refused: false, text: NOTHING_NEW });
+    void this.afterPass(passing.then(quiet, quiet), this.owner, HELD, room).then(({ refused, text }) => {
+      if (refused) logged(text);
+    }, logged);
   }
 
   private async selection(): Promise<LocalCopyRoom[]> {

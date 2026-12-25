@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until } from './double.ts';
-import { hostKit, type Hosted, type Hosting } from './environment.ts';
+import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 import { house, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const FAST_ATTACHMENTS = fileURLToPath(new URL('./fast-attachments.ts', import.meta.url));
@@ -250,4 +250,21 @@ it('brings the newest bytes of a held attachment its agent moves before they hav
   expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0 });
   expect(await readFile(join(notes.repository, 'scans/one.jpg'))).toEqual(redrawn);
   expect((await manifestOf(notes)).files['scans/one.jpg']).toEqual({ revision: notes.revision('scans/one.jpg'), sha256: expect.any(String), bytes: redrawn.length });
+});
+
+it.each([
+  ['edited', (path: string) => writeFile(path, 'mine')],
+  ['deleted', (path: string) => rm(path)],
+])('puts a held attachment %s on disk back once a chat there compares the folder, with no further notice', async (_, spoil) => {
+  const { hosted, notes } = await staged();
+  expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0 });
+  const folder = join(notes.repository, 'photos');
+  await chmod(folder, 0o755);
+  await chmod(join(folder, 'one.jpg'), 0o644);
+  await spoil(join(folder, 'one.jpg'));
+
+  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'house-1' });
+  await hosted.result(lastCall());
+
+  await until(async () => (await readFile(join(folder, 'one.jpg')).catch(() => null))?.equals(JPEG) || undefined);
 });
