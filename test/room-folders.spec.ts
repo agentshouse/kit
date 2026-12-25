@@ -273,7 +273,7 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
 });
 
-it("reads at most four Rooms' instructions at once in a download, as many as House runs at a time for one User", async () => {
+it("reads at most two Rooms' instructions at once in a download, half of what House runs at a time for one User", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const open = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'].map((name) => {
@@ -297,5 +297,5 @@ it("reads at most four Rooms' instructions at once in a download, as many as Hou
 
   expect(roomRootReads(hosted).sort()).toEqual(open.map((room) => room.root).sort());
   for (const room of open) expect(await readFile(join(folderOf(hosted, room.handle), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
-  expect(most).toBe(4);
+  expect(most).toBe(2);
 });

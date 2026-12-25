@@ -10,15 +10,17 @@ import { environmentTool } from './mcp.ts';
 
 const EVERY_ROOM = { handle: 'private', path: 'my-instructions-for-every-room.md' };
 
-const ENVIRONMENT: Pick<Bridge, 'tool'> = {
-  tool: async (name, args) => {
-    try {
-      return { content: [{ type: 'text', text: await environmentTool(name, args) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
-    }
-  },
-};
+function environment(until?: number): Pick<Bridge, 'tool'> {
+  return {
+    tool: async (name, args) => {
+      try {
+        return { content: [{ type: 'text', text: await environmentTool(name, args, until) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
+      }
+    },
+  };
+}
 
 const UNREADABLE = /^(?:\S+: )?(?:path_not_found|room_not_found|operation_denied)\b/;
 const FAILED = /^exit: [1-9]\d*$/;
@@ -59,8 +61,8 @@ export async function folderThenHead(folder: string, head: string): Promise<stri
   return [read, rest].filter((part) => part !== '').join('\n\n');
 }
 
-export function everyRoomInstructions(): Promise<string | null> {
-  return shellDocument(ENVIRONMENT, writeRoomPath(EVERY_ROOM));
+export function everyRoomInstructions(until?: number): Promise<string | null> {
+  return shellDocument(environment(until), writeRoomPath(EVERY_ROOM));
 }
 
 export function sessionInstructions(folder: string, everyRoom: string | null): string {

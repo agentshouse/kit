@@ -95,6 +95,12 @@ export function namedWait(text: string): number | null {
   return typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : null;
 }
 
+// The wait a busy refusal names: its retry_after where it carries one, else the seconds its words ask for.
+export function busyWait({ text, detail }: Refusal): number | null {
+  const named = typeof detail.retry_after === 'number' ? detail.retry_after : Number(/^[a-z_]+: [^\n]*\bcall again in (\d+) s\b/.exec(text)?.[1]);
+  return named > 0 ? named * 1000 : null;
+}
+
 export function refusalOf(text: string): Refusal | null {
   const answer = parsed(text);
   if (answer === null) return spoken(text);

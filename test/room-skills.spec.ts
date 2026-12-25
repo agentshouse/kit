@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -6,7 +6,7 @@ import { agentInstructions, listSkills } from '@agentshouse/skills';
 import { beforeEach, expect, it } from 'vitest';
 import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
-import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
+import { clocked, hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit, unmarked } from './kit.ts';
 import { house, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
 
@@ -356,4 +356,60 @@ it("reads the Room's skills whole where House cuts their files across the pages 
     { op: 'skill', room: notes.ref, long: true },
     ...['1', '2', '3', '4'].map((cursor) => ({ op: 'skill', room: notes.ref, cursor, long: true })),
   ]);
+});
+
+it('writes a skill file back at a later pass after the read that should have restored it failed', async () => {
+  const { hosted, rooms, notes } = await staged({}, [owned()]);
+  const plans = rooms.room('plans');
+  plans.put('p.md', 'p\n');
+  await rooms.download([notes, plans]);
+  const skill = join(notes.repository, '.agents', 'skills', OWNED, 'SKILL.md');
+  await unmarked(notes.repository);
+  await rm(skill);
+  const info = hosted.tools.info!;
+  let refused = 0;
+  hosted.tools.info = (args, request) => {
+    if (args.path !== notes.root) return info(args, request);
+    refused++;
+    return { isError: true, content: [{ type: 'text', text: 'path_not_found: the Room is not there\n' }] };
+  };
+  await opened(hosted, 1, notes, 'Chat');
+  expect(refused).toBeGreaterThan(0);
+  await absent(skill);
+  hosted.tools.info = info;
+
+  noticed(hosted, plans);
+
+  await holds(notes.repository, OWNED, OWNED_FILES);
+});
+
+it('asks for skills no longer than the pass reads instructions', async () => {
+  const clock = await clocked();
+  const { hosted, rooms, notes } = await staged(clock.hosting, [owned()]);
+  await rooms.download([notes]);
+  notes.approved = 2;
+  const info = hosted.tools.info!;
+  const released = Promise.withResolvers<void>();
+  let reading = false;
+  hosted.tools.info = async (args, request) => {
+    reading = true;
+    await released.promise;
+    return info(args, request);
+  };
+  const guide = hosted.tools.guide!;
+  let asked = 0;
+  hosted.tools.guide = (args, request) => {
+    if (args.op !== 'skill') return guide(args, request);
+    asked++;
+    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 1 s\n' }] };
+  };
+
+  const downloading = rooms.download([notes]);
+  await until(() => reading || undefined);
+  await clock.shift(120_000);
+  await settle();
+  released.resolve();
+
+  expect(await downloading).toMatchObject({ status: 0 });
+  expect(asked).toBe(1);
 });

@@ -134,8 +134,8 @@ function ownSkill(name: string, files: Readonly<Record<string, SkillFile>>): Ski
   return { name, files, place };
 }
 
-function paged<T extends Page>(args: Record<string, unknown>): Promise<T[]> {
-  return pagesOf<T>((from) => environmentTool('guide', { op: 'skill', ...args, ...from }));
+function paged<T extends Page>(args: Record<string, unknown>, until?: number): Promise<T[]> {
+  return pagesOf<T>((from) => environmentTool('guide', { op: 'skill', ...args, ...from }, until));
 }
 
 async function attached(name: string, path: string, download: string): Promise<Buffer> {
@@ -146,8 +146,8 @@ async function attached(name: string, path: string, download: string): Promise<B
   return Buffer.concat(chunks);
 }
 
-async function catalogueOf(): Promise<Catalogued[]> {
-  return (await paged<Catalogue>({})).flatMap((page) => page.catalogue);
+async function catalogueOf(until?: number): Promise<Catalogued[]> {
+  return (await paged<Catalogue>({}, until)).flatMap((page) => page.catalogue);
 }
 
 function chosenOf(setting: KitSkills, catalogue: readonly Catalogued[]): readonly Catalogued[] {
@@ -178,10 +178,10 @@ function cutField(values: Values | undefined): string | undefined {
   return typeof cut?.field === 'string' ? cut.field : undefined;
 }
 
-async function answeredSkills(args: Record<string, unknown>): Promise<AnsweredSkill[]> {
+async function answeredSkills(args: Record<string, unknown>, until?: number): Promise<AnsweredSkill[]> {
   const listed: AnsweredSkill[] = [];
   const open: CutValue[] = [];
-  for (const page of await paged<SkillsAnswer>(args)) {
+  for (const page of await paged<SkillsAnswer>(args, until)) {
     if (typeof page !== 'object' || page === null) throw new Error(UNREAD);
     const answered = page.skills ?? [];
     const value = open[0];
@@ -229,7 +229,8 @@ function remembered<T>(held: Map<string, Promise<T>>, key: string, read: () => P
   return reading;
 }
 
-export function roomSkillsReading(): RoomSkillsReading {
+// Reads House answers busy are asked again no later than the time given.
+export function roomSkillsReading(until?: number): RoomSkillsReading {
   let environment: Promise<{ origin: string; theirs: Set<string>; house: Map<string, Skill> }> | undefined;
   const rooms = new Map<string, Promise<RoomSkillSet>>();
   const environmentSkills = async () => {
@@ -237,7 +238,7 @@ export function roomSkillsReading(): RoomSkillsReading {
     if (enrolment === null) throw new Error('this Environment is not connected; run house login');
     return {
       origin: enrolment.house,
-      theirs: new Set(chosenOf((await readConfiguration()).skills, await catalogueOf()).map(({ name }) => name)),
+      theirs: new Set(chosenOf((await readConfiguration()).skills, await catalogueOf(until)).map(({ name }) => name)),
       house: houseSkills(enrolment.house),
     };
   };
@@ -256,7 +257,7 @@ export function roomSkillsReading(): RoomSkillsReading {
     return found;
   };
   const set = async (room: string): Promise<RoomSkillSet> => {
-    const listed = (await answeredSkills({ room })).sort((left, right) => (left.name < right.name ? -1 : 1));
+    const listed = (await answeredSkills({ room }, until)).sort((left, right) => (left.name < right.name ? -1 : 1));
     if (listed.length === 0) return NO_ROOM_SKILLS;
     const { origin, theirs, house } = await (environment ??= environmentSkills());
     const skills: Skill[] = [];
