@@ -1,0 +1,102 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, it, onTestFinished } from 'vitest';
+import { until } from './double.ts';
+import { hostKit, type Hosted, type Hosting } from './environment.ts';
+import { house, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
+
+const FAST_ATTACHMENTS = fileURLToPath(new URL('./fast-attachments.ts', import.meta.url));
+
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+
+async function staged(hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room; design: Room }> {
+  const hosted = await hostKit([{}], hosting);
+  const rooms = serveRooms(hosted);
+  const notes = rooms.room('notebook');
+  notes.upload('photos/one.jpg', JPEG);
+  notes.upload('photos/two.jpg', JPEG);
+  notes.upload('scans/three.jpg', JPEG);
+  const design = rooms.room('design');
+  design.put('brief.md', 'Brief\n');
+  design.upload('logo.jpg', JPEG);
+  expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+  return { hosted, rooms, notes, design };
+}
+
+function here(room: Room, ...paths: string[]): boolean[] {
+  return paths.map((path) => existsSync(join(room.repository, path)));
+}
+
+function holding(hosted: Hosted): () => void {
+  const release = hosted.store.holdReads();
+  onTestFinished(release);
+  return release;
+}
+
+it('brings the attachments of the one Room, or of the one folder, that house download names', async () => {
+  const { hosted, notes, design } = await staged();
+
+  expect(await house(hosted, '/', 'download', '--with-attachments', 'rooms/notebook/photos')).toMatchObject({ status: 0, stdout: `${notes.root}: 2 files updated from House\n` });
+  expect(here(notes, 'photos/one.jpg', 'photos/two.jpg', 'scans/three.jpg')).toEqual([true, true, false]);
+  expect((await manifestOf(notes)).files['scans/three.jpg']).toMatchObject({ skipped: true });
+  expect(here(design, 'logo.jpg')).toEqual([false]);
+
+  expect(await house(hosted, '/', 'download', '--with-attachments', 'rooms/notebook')).toMatchObject({ status: 0, stdout: `${notes.root}: 1 file updated from House\n` });
+  expect(here(notes, 'scans/three.jpg')).toEqual([true]);
+  expect(here(design, 'logo.jpg')).toEqual([false]);
+});
+
+it('refuses a house download that names no Room it keeps', async () => {
+  const { hosted } = await staged();
+
+  expect(await house(hosted, '/', 'download', '--with-attachments', 'rooms/elsewhere')).toMatchObject({ status: 1, stderr: 'house: rooms/elsewhere: Kit keeps no copy of it here\n' });
+  const odd = await house(hosted, '/', 'download', '--with-attachments', 'photos');
+  expect(odd.status).toBe(1);
+  expect(odd.stderr).toContain('photos names no Room or folder');
+});
+
+it('writes into a Room, and brings its documents, while attachments are still being fetched', async () => {
+  const { hosted, rooms, notes, design } = await staged();
+  const release = holding(hosted);
+  const downloading = house(hosted, '/', 'download', '--with-attachments');
+  await until(() => hosted.store.reading > 0 || undefined);
+
+  const change = { op: 'write', path: 'rooms/notebook/plan.md', content: 'Mine\n' };
+  expect(await house(hosted, '/', 'update', JSON.stringify({ changes: [change] }))).toMatchObject({ status: 0, stderr: '' });
+  expect(here(notes, 'plan.md', 'photos/one.jpg')).toEqual([true, false]);
+  design.put('later.md', 'Later\n');
+  expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+  expect(here(design, 'later.md', 'logo.jpg')).toEqual([true, false]);
+
+  release();
+  expect(await downloading).toMatchObject({ status: 0 });
+  expect(here(notes, 'plan.md', 'photos/one.jpg', 'photos/two.jpg', 'scans/three.jpg')).toEqual([true, true, true, true]);
+  expect(here(design, 'logo.jpg')).toEqual([true]);
+  const { files } = await manifestOf(notes);
+  expect(files['photos/one.jpg']).not.toHaveProperty('skipped');
+  expect(files['plan.md']).toMatchObject({ revision: notes.revision('plan.md') });
+});
+
+it('brings every other attachment where one is refused, and names the one that was', async () => {
+  const { hosted, notes, design } = await staged();
+  hosted.store.refuseReads(1);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments');
+
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toMatch(/(notebook|design)\/\S+\.jpg: the download answered \d+/);
+  const all = [...here(notes, 'photos/one.jpg', 'photos/two.jpg', 'scans/three.jpg'), ...here(design, 'logo.jpg')];
+  expect(all.filter((found) => !found)).toHaveLength(1);
+});
+
+it('gives up an attachment the store sends nothing of, and names it', async () => {
+  const { hosted, design } = await staged({ node: ['--import', FAST_ATTACHMENTS] });
+  holding(hosted);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments', 'rooms/design');
+
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain('rooms/design/logo.jpg: the download did not end in twenty minutes');
+  expect(here(design, 'logo.jpg')).toEqual([false]);
+});

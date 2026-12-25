@@ -277,8 +277,8 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, a
 
   const local = async (path: string, text: string): Promise<Forwarded> => {
     if (path === '/copy/download') {
-      const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE } = JSON.parse(text) as { attachments?: boolean; max_size?: number };
-      return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize })) };
+      const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, under } = JSON.parse(text) as { attachments?: boolean; max_size?: number; under?: string };
+      return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize, under })) };
     }
     if (path === ASIDE_PATH) return { status: 200, text: JSON.stringify({ line: await copies.asideTold(JSON.parse(text)) }) };
     if (path === UPDATE_PATH) return written(label, copies, JSON.parse(text) as Updating);

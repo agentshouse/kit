@@ -4,6 +4,7 @@ import { request } from 'node:http';
 import { resolve } from 'node:path';
 import { text as textOf } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
+import { parseRoomPath } from '@agentshouse/mdmodel';
 import {
   downloaded,
   fileInfo,
@@ -85,8 +86,8 @@ const UPLOAD_USAGE = `usage: house upload '{"file":"<local file>","path":"rooms/
 const UPLOAD =
   'upload: sends one local file to the Room path it names, or with no "file" prints the link where your User picks the files for that folder';
 const DOWNLOAD_FORM = `house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}'`;
-const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or ${DOWNLOAD_FORM}, with "path" "rooms/<handle>/<reference>" for a revision`;
-const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
+const DOWNLOAD_USAGE = `usage: house download [--with-attachments [rooms/<handle>[/<folder>]]] [--max-size <MB>], or ${DOWNLOAD_FORM}, with "path" "rooms/<handle>/<reference>" for a revision`;
+const DOWNLOAD = `download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks, in the Room or folder named or else in every Room, up to --max-size megabytes, ${DEFAULT_MAX_SIZE} by default; with JSON, writes one attachment of a Room to the local file named by file`;
 const AGENT_RUN =
   'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, stopped, not started, declined, withdrawn, deleted or no longer readable, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs", each a Run document, it writes nothing and waits again, printing House\'s refusal of a ref beside the rest';
 const MAX_SIZE = `--max-size takes a number of megabytes; ${DOWNLOAD_USAGE}`;
@@ -188,12 +189,14 @@ async function download(args: string[]): Promise<string> {
   const rest = valued === -1 ? args : args.filter((_arg, index) => index !== valued && index !== valued + 1);
   const { flags, positionals: [argument] } = accepted(rest, ['--help', '--with-attachments'], 1, DOWNLOAD_USAGE);
   if (flags.has('--help')) return `${DOWNLOAD_USAGE}\n${DOWNLOAD}`;
-  if (argument === undefined) {
+  const attachments = flags.has('--with-attachments');
+  if (argument === undefined || attachments) {
+    if (argument !== undefined && parseRoomPath(argument) === null) throw new Error(`${argument} names no Room or folder; ${DOWNLOAD_USAGE}`);
     if (valued !== -1 && !MEGABYTES.test(size ?? '')) throw new Error(MAX_SIZE);
     const maxSize = size === undefined ? DEFAULT_MAX_SIZE : Number(size);
-    return copyVerb('/copy/download', { attachments: flags.has('--with-attachments'), max_size: maxSize });
+    return copyVerb('/copy/download', { attachments, max_size: maxSize, ...(argument === undefined ? {} : { under: argument }) });
   }
-  if (valued !== -1 || flags.has('--with-attachments')) throw unexpected(valued !== -1 ? '--max-size' : '--with-attachments', DOWNLOAD_USAGE);
+  if (valued !== -1) throw unexpected('--max-size', DOWNLOAD_USAGE);
   const { file, ...selected } = await argumentsOf(argument, async () => DOWNLOAD_FORM);
   if (typeof file !== 'string' || file === '') throw new Error('download needs "file", the local file to write');
   const written = resolve(file);

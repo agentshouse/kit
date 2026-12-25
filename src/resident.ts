@@ -72,8 +72,8 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         return;
       }
       if (request.url === '/copy/download') {
-        const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE } = JSON.parse(text) as { attachments?: boolean; max_size?: number };
-        answered = await copies.download(copies.owner, { attachments, maxSize });
+        const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, under } = JSON.parse(text) as { attachments?: boolean; max_size?: number; under?: string };
+        answered = await copies.download(copies.owner, { attachments, maxSize, under });
       } else if (request.url === UPDATE_PATH) {
         const written = await environmentWrite(copies, JSON.parse(text) as Updating);
         response.writeHead(written.status, { 'content-type': 'application/json' }).end(written.text);

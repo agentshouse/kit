@@ -30,7 +30,7 @@ const WRITE =
   'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
 const UPLOAD_USAGE = `usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const DOWNLOAD =
-  "download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
+  "download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks, in the Room or folder named or else in every Room, up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
 const KIT_VERBS = [
   'login: connects this computer to House as an Environment, by a link you confirm or a login code',
   'logout: disconnects this computer and stops the Kit process',
@@ -42,7 +42,7 @@ const KIT_VERBS = [
 const AGENT_RUN_USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
 const AGENT_RUN =
   'agent run: writes each of "runs" as a Run document through update, prints the document and then its Session\'s name, and waits until every Run is idle, failed, stopped, not started, declined, withdrawn, deleted or no longer readable, printing each one\'s state and never its message; exits 0 only when every Run is idle; with "refs", each a Run document, it writes nothing and waits again, printing House\'s refusal of a ref beside the rest';
-const DOWNLOAD_USAGE = `usage: house download [--with-attachments] [--max-size <MB>], or house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}', with "path" "rooms/<handle>/<reference>" for a revision`;
+const DOWNLOAD_USAGE = `usage: house download [--with-attachments [rooms/<handle>[/<folder>]]] [--max-size <MB>], or house download '{"path":"rooms/<handle>/<path>","file":"<local file>"}', with "path" "rooms/<handle>/<reference>" for a revision`;
 
 function runHouse(
   home: string,

@@ -292,6 +292,13 @@ interface Report {
 export interface Fetching {
   attachments: boolean;
   maxSize: number;
+  under?: string;
+}
+
+interface Fetched {
+  path: string;
+  revision: string;
+  file: string;
 }
 
 class NotReady extends Error {
@@ -328,6 +335,9 @@ export interface Answered {
   refused: boolean;
   text: string;
 }
+
+// How many fetched files take the Room's lock, and write its record, together.
+const PLACED_TOGETHER = 50;
 
 const HELD: Fetching = { attachments: false, maxSize: DEFAULT_MAX_SIZE };
 
@@ -621,7 +631,6 @@ class Applying {
   private readonly scope: Scope;
   private readonly staging: string;
   private readonly report: Report;
-  private readonly fetching: Fetching;
   private readonly bytesOf: (change: KitBinaryChange) => Promise<string>;
   private readonly located: (revision: string) => Promise<string | null>;
   private readonly aside: (name: string) => Promise<boolean>;
@@ -632,7 +641,6 @@ class Applying {
     scope: Scope,
     staging: string,
     report: Report,
-    fetching: Fetching,
     bytesOf: (change: KitBinaryChange) => Promise<string>,
     located: (revision: string) => Promise<string | null>,
     aside: (name: string) => Promise<boolean>,
@@ -642,7 +650,6 @@ class Applying {
     this.scope = scope;
     this.staging = staging;
     this.report = report;
-    this.fetching = fetching;
     this.bytesOf = bytesOf;
     this.located = located;
     this.aside = aside;
@@ -791,7 +798,7 @@ class Applying {
       this.report.kept.add(path);
       return;
     }
-    if (!holds && !(this.fetching.attachments && bytes <= this.fetching.maxSize * MEGABYTE)) {
+    if (!holds) {
       this.manifest.files[path] = { ...held, skipped: true };
       return;
     }
@@ -987,8 +994,8 @@ export class LocalCopies {
     const copy = this.copies.get(key) as Copy;
     try {
       const report = blankReport();
-      const read = await this.save(await this.reread(copy, this.owner, HELD, report));
-      await this.caughtUp([read], true, this.owner, HELD, new Map([[key, report]]));
+      const read = await this.save(await this.reread(copy, this.owner, report));
+      await this.caughtUp([read], true, this.owner, new Map([[key, report]]));
       return true;
     } catch (error) {
       this.uncompared.add(key);
@@ -1044,7 +1051,7 @@ export class LocalCopies {
     if (fetching === undefined) return;
     this.owed.delete(key);
     const room = key.slice(ROOMS.length);
-    this.answered(room, () => this.fetched(false, this.owner, fetching, room)).then(({ refused, text }) => {
+    this.withAttachments(this.answered(room, () => this.fetched(false, this.owner, fetching, room)), this.owner, fetching, room).then(({ refused, text }) => {
       if (refused) logged(text);
     }, logged);
   }
@@ -1105,7 +1112,80 @@ export class LocalCopies {
   }
 
   download(caller: Caller, fetching: Fetching): Promise<Answered> {
-    return this.answered(null, () => this.fetched(true, caller, fetching, null));
+    return this.withAttachments(this.answered(null, () => this.fetched(true, caller, fetching, null)), caller, fetching, null);
+  }
+
+  // Outside the chain of passes and a Room's lock, so a long fetch holds back no update, write or chat.
+  private async withAttachments(passing: Promise<Answered>, caller: Caller, fetching: Fetching, room: string | null): Promise<Answered> {
+    const passed = await passing;
+    if (!fetching.attachments) return passed;
+    const named = fetching.under === undefined ? null : parseRoomPath(fetching.under)!;
+    const asked = (copy: Held) =>
+      (room === null || copy.room_ref === room) && (named === null || copy.room_handle === named.handle || copy.room_ref === named.handle);
+    const copies = this.roomCopies().filter((copy) => this.keeps(copy.key) && !earlier(copy) && asked(copy));
+    const brought: string[] = [];
+    const failed: string[] = room === null && named !== null && copies.length === 0 ? [`${fetching.under}: Kit keeps no copy of it here`] : [];
+    for (const { key, room_handle: handle } of copies) {
+      if (key === this.checking) {
+        this.owe(key, fetching);
+        continue;
+      }
+      try {
+        const count = await this.attachmentsInto(key, caller, fetching.maxSize, named?.path ?? '', failed);
+        if (count > 0) brought.push(`${rootOf(handle)}: ${counted(count, 'file')} updated from House`);
+      } catch (error) {
+        failed.push(`${rootOf(handle)}: ${causeOf(error)}`);
+      }
+    }
+    const lines = [...(passed.text === NOTHING_NEW ? [] : [passed.text]), ...brought, ...failed];
+    return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
+  }
+
+  private async attachmentsInto(key: string, caller: Caller, most: number, under: string, failed: string[]): Promise<number> {
+    const { copy, wanted } = await this.exclusive(key, async () => {
+      const copy = this.copies.get(key) as Copy;
+      return { copy, wanted: await this.attached(copy, most, under) };
+    });
+    let count = 0;
+    for (const group of grouped(wanted, PLACED_TOGETHER)) {
+      const work = await staging(copy.repository);
+      const files: Fetched[] = [];
+      await eachAtOnce(group, async ([path, { revision }]) => {
+        const name = `${rootOf(copy.room_handle)}/${path}`;
+        try {
+          const file = await receivedBinary(work, name, async () => {
+            const held = await caller.revision(copy.room_handle, revision);
+            if (held === null) throw new Error(`House holds no attachment at ${name}`);
+            return held;
+          });
+          files.push({ path, revision, file });
+        } catch (error) {
+          failed.push(`${name}: ${causeOf(error)}`);
+        }
+      });
+      count += await this.exclusive(key, () => this.fetchedInto(key, files));
+    }
+    return count;
+  }
+
+  // The Room went on while its files were fetched, so only a file it still lacks at the same revision is put in place.
+  private async fetchedInto(key: string, files: readonly Fetched[]): Promise<number> {
+    const copy = this.copies.get(key);
+    const manifest = copy !== undefined && this.keeps(key) ? await readManifest(manifestOf(key)) : null;
+    let count = 0;
+    for (const { path, revision, file } of files) {
+      const entry = manifest?.files[path];
+      if (!entry?.skipped || entry.revision !== revision || (await found(join(copy!.repository, path))) !== null) {
+        await rm(file, { force: true });
+        continue;
+      }
+      const { skipped: _skipped, ...held } = entry;
+      await put(file, join(copy!.repository, path));
+      manifest!.files[path] = held;
+      count++;
+    }
+    if (count > 0) await writeManifest(manifestOf(key), manifest!);
+    return count;
   }
 
   private selected(notice: string | null): Promise<Answered> {
@@ -1196,7 +1276,7 @@ export class LocalCopies {
           try {
             if (authority === undefined) throw new Error('House serves nothing of it to copy');
             const wanted = { key, handle, authority };
-            const copy = await this.copied(wanted, fetching, this.owner, (whole) => this.materialized(wanted, whole));
+            const copy = await this.copied(wanted, this.owner, (whole) => this.materialized(wanted, whole));
             said.push(`${rootOf(handle)}: copied to ${shownAt(copy.repository)}`);
             made.add(authority.room_ref);
           } catch (error) {
@@ -1215,7 +1295,7 @@ export class LocalCopies {
       if (reading.length > 0) {
         const reports = new Map<string, Report>(reading.map((copy) => [copy.key, blankReport()]));
         const unconverted = new Map<string, string>();
-        const failed = await this.refreshed(reading, unready, unconverted, caller, fetching, reports).then(() => null, houseCause);
+        const failed = await this.refreshed(reading, unready, unconverted, caller, reports).then(() => null, houseCause);
         for (const copy of reading) {
           const cause = unconverted.get(copy.key);
           if (cause !== undefined) {
@@ -1255,7 +1335,9 @@ export class LocalCopies {
 
   private owe(key: string, fetching: Fetching): void {
     const held = this.owed.get(key);
+    const under = !held?.attachments ? fetching.under : !fetching.attachments || held.under === fetching.under ? held.under : undefined;
     this.owed.set(key, {
+      ...(under === undefined ? {} : { under }),
       attachments: fetching.attachments || held?.attachments === true,
       maxSize: held?.attachments === true ? Math.max(held.maxSize, fetching.maxSize) : fetching.maxSize,
     });
@@ -1357,7 +1439,7 @@ export class LocalCopies {
 
   private async broughtBack(copy: Copy): Promise<string[]> {
     const report = blankReport();
-    const [current] = await this.caughtUp([copy], true, this.owner, HELD, new Map([[copy.key, report]]));
+    const [current] = await this.caughtUp([copy], true, this.owner, new Map([[copy.key, report]]));
     return this.reported(current!, { ...report, touched: new Map() });
   }
 
@@ -2025,7 +2107,6 @@ export class LocalCopies {
 
   private async copied(
     wanted: Wanted,
-    fetching: Fetching,
     caller: Caller,
     made: (whole: (directory: string) => Promise<Whole>) => Promise<Copy>,
   ): Promise<Copy> {
@@ -2049,17 +2130,17 @@ export class LocalCopies {
     if (view !== undefined && view.next === undefined) {
       const entries = view.changes.filter((change): change is Entered => !('removed' in change));
       const copy = await made(async () => ({ position: view.position, log_epoch: view.log_epoch, entries }));
-      await this.attached(copy, caller, fetching, blankReport());
+      await this.attached(copy, null);
       return copy;
     }
     const copy = await made((directory) => this.chunked(root, authority.room_ref, directory));
     const report = blankReport();
-    const [caught] = await this.caughtUp([copy], true, caller, fetching, new Map([[copy.key, report]]));
-    await this.attached(caught!, caller, fetching, report);
+    const [caught] = await this.caughtUp([copy], true, caller, new Map([[copy.key, report]]));
+    await this.attached(caught!, null);
     return caught!;
   }
 
-  private applying(copy: Copy, manifest: Manifest, scope: Scope, work: string, report: Report, fetching: Fetching, caller: Caller): Applying {
+  private applying(copy: Copy, manifest: Manifest, scope: Scope, work: string, report: Report, caller: Caller): Applying {
     const root = rootOf(copy.room_handle);
     return new Applying(
       copy.repository,
@@ -2067,7 +2148,6 @@ export class LocalCopies {
       scope,
       work,
       report,
-      fetching,
       (change) =>
         receivedBinary(work, `${root}/${change.path}`, async () => {
           const file = await caller.revision(copy.room_handle, change.revision);
@@ -2082,7 +2162,7 @@ export class LocalCopies {
     );
   }
 
-  private async received(copy: Copy, authority: Authority, caller: Caller, fetching: Fetching, report: Report): Promise<Copy> {
+  private async received(copy: Copy, authority: Authority, caller: Caller, report: Report): Promise<Copy> {
     const root = rootOf(copy.room_handle);
     const directory = this.chunksFolder();
     const scope = { write: authority.operations.write, protected: authority.protected_paths };
@@ -2090,7 +2170,7 @@ export class LocalCopies {
       const read = await this.chunked(root, copy.room_ref, directory);
       const manifest = await readManifest(manifestOf(copy.key));
       const work = await staging(copy.repository);
-      const applying = this.applying(copy, manifest, scope, work, report, fetching, caller);
+      const applying = this.applying(copy, manifest, scope, work, report, caller);
       await applying.start();
       try {
         const whole = new Set<string>();
@@ -2114,11 +2194,11 @@ export class LocalCopies {
     }
   }
 
-  private async reread(copy: Copy, caller: Caller, fetching: Fetching, report: Report): Promise<Copy> {
+  private async reread(copy: Copy, caller: Caller, report: Report): Promise<Copy> {
     const { authorities } = await this.discovered([copy.room_handle]);
     const authority = authorities.find((entry) => entry.room_ref === copy.room_ref);
     if (authority === undefined) throw new NotReady([copy.room_ref]);
-    return this.received(copy, authority, caller, fetching, report);
+    return this.received(copy, authority, caller, report);
   }
 
   private async refreshed(
@@ -2126,7 +2206,6 @@ export class LocalCopies {
     unready: string[],
     unconverted: Map<string, string>,
     caller: Caller,
-    fetching: Fetching,
     reports: Map<string, Report>,
   ): Promise<void> {
     const copies: Copy[] = [];
@@ -2150,21 +2229,21 @@ export class LocalCopies {
         continue;
       }
       try {
-        read.push(await this.save(await this.received(copy, authority, caller, fetching, reports.get(copy.key)!)));
+        read.push(await this.save(await this.received(copy, authority, caller, reports.get(copy.key)!)));
       } catch (error) {
         if (!(error instanceof NotReady)) throw error;
         if (regranted) unready.push(...error.rooms);
         else unchanged.push(copy);
       }
     }
-    for (const group of grouped(unchanged, bounds.max_prefixes)) await this.caughtUp(group, false, caller, fetching, reports, unready);
-    for (const group of grouped(read, bounds.max_prefixes)) await this.caughtUp(group, true, caller, fetching, reports, unready);
+    for (const group of grouped(unchanged, bounds.max_prefixes)) await this.caughtUp(group, false, caller, reports, unready);
+    for (const group of grouped(read, bounds.max_prefixes)) await this.caughtUp(group, true, caller, reports, unready);
     for (const { key, room_ref: ref } of copies) {
       if (this.uncompared.has(key) && !unready.includes(ref)) this.due.add(key);
     }
     void this.compareDue();
     for (const copy of copies) {
-      if (!unready.includes(copy.room_ref)) await this.attached(this.copies.get(copy.key) as Copy, caller, fetching, reports.get(copy.key)!);
+      if (!unready.includes(copy.room_ref)) await this.attached(this.copies.get(copy.key) as Copy, null);
     }
   }
 
@@ -2178,12 +2257,13 @@ export class LocalCopies {
     }
   }
 
-  private async attached(copy: Copy, caller: Caller, fetching: Fetching, report: Report): Promise<void> {
+  private async attached(copy: Copy, most: number | null, under = ''): Promise<[string, Entry][]> {
     const manifest = await readManifest(manifestOf(copy.key));
     const held = Object.entries(manifest.files).filter(([, entry]) => entry.skipped);
     const left = held.length === 0 ? [] : await leftIn(copy.repository);
     const skipped = held.filter(([path]) => !leaves(left, path));
-    if (fetching.attachments && skipped.length > 0) await this.unblocked(copy, skipped.map(([path]) => path));
+    const asked = most === null ? [] : skipped.filter(([path]) => under === '' || path === under || path.startsWith(`${under}/`));
+    if (asked.length > 0) await this.unblocked(copy, asked.map(([path]) => path));
     const present = new Map<string, Present>();
     for (const [path] of skipped) {
       const file = await hashed(join(copy.repository, path));
@@ -2191,28 +2271,14 @@ export class LocalCopies {
     }
     const { adopted } = changeSet(manifest, { present, left });
     adopt(manifest, adopted);
-    const wanted = fetching.attachments ? skipped.filter(([path, entry]) => !present.has(path) && entry.bytes <= fetching.maxSize * MEGABYTE) : [];
-    if (adopted.length + wanted.length === 0) return;
-    const root = rootOf(copy.room_handle);
-    const work = await staging(copy.repository);
-    for (const [path, { skipped: _skipped, ...entry }] of wanted) {
-      const file = await receivedBinary(work, `${root}/${path}`, async () => {
-        const held = await caller.revision(copy.room_handle, entry.revision);
-        if (held === null) throw new Error(`House holds no attachment at ${root}/${path}`);
-        return held;
-      });
-      await put(file, join(copy.repository, path));
-      if (!report.touched.has(path)) report.touched.set(path, null);
-      manifest.files[path] = entry;
-    }
-    await writeManifest(manifestOf(copy.key), manifest);
+    if (adopted.length > 0) await writeManifest(manifestOf(copy.key), manifest);
+    return asked.filter(([path, entry]) => !present.has(path) && entry.bytes <= most! * MEGABYTE);
   }
 
   private async caughtUp(
     copies: readonly Copy[],
     whole: boolean,
     caller: Caller,
-    fetching: Fetching,
     reports: Map<string, Report>,
     unready?: string[],
   ): Promise<Copy[]> {
@@ -2237,7 +2303,7 @@ export class LocalCopies {
         }
         read.add(expired.key);
         try {
-          const next = await this.save(await this.reread(expired, caller, fetching, reports.get(expired.key)!));
+          const next = await this.save(await this.reread(expired, caller, reports.get(expired.key)!));
           caught.set(expired.key, next);
           asking.push(next);
         } catch (refused) {
@@ -2250,7 +2316,7 @@ export class LocalCopies {
       for (const copy of asking) {
         const view = answer.authorities.find((entry) => entry.authority === copy.room_ref);
         if (view === undefined || (view.position === copy.position && view.log_epoch === copy.log_epoch)) continue;
-        const next = await this.save(await this.incorporated(copy, view, caller, fetching, reports.get(copy.key)!));
+        const next = await this.save(await this.incorporated(copy, view, caller, reports.get(copy.key)!));
         caught.set(copy.key, next);
         advanced.push(next);
       }
@@ -2260,10 +2326,10 @@ export class LocalCopies {
     return copies.map((copy) => caught.get(copy.key)!);
   }
 
-  private async incorporated(copy: Copy, view: Enumerated, caller: Caller, fetching: Fetching, report: Report): Promise<Copy> {
+  private async incorporated(copy: Copy, view: Enumerated, caller: Caller, report: Report): Promise<Copy> {
     const manifest = await readManifest(manifestOf(copy.key));
     const work = await staging(copy.repository);
-    const applying = this.applying(copy, manifest, copy, work, report, fetching, caller);
+    const applying = this.applying(copy, manifest, copy, work, report, caller);
     await applying.start(view.changes.map((change) => change.path));
     try {
       for (const change of view.changes) {
