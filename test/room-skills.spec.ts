@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -449,8 +450,10 @@ it("follows a change of the Environment's skills in a Room's folder after House 
 
   busy = false;
 
-  await until(async () => !(await readdir(join(notes.repository, '.agents', 'skills'))).includes(SECOND) || undefined, 25_000);
-  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+  await until(() => FOLDERS.every((skills) => !existsSync(join(notes.repository, skills, SECOND))) || undefined, 25_000);
+  await holds(notes.repository, OWNED, OWNED_FILES);
+  await recordedWhole(notes);
+  for (const skills of FOLDERS) expect(await readdir(join(notes.repository, skills))).toEqual([OWNED]);
 }, 60_000);
 
 it("writes a Room's skills at a download one of whose skill reads got no answer", async () => {
