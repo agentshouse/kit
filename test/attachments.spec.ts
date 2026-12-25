@@ -287,3 +287,17 @@ it('counts an attachment House no longer holds toward no limit, and brings every
   expect(refused.stderr).not.toContain('Kit left it');
   expect(refused.stderr).not.toContain('Kit stopped');
 });
+
+it('counts an answer about an attachment that it cannot read toward the limits', async () => {
+  const { hosted, rooms, notes, design } = await staged();
+  const unreadable = new Set(Array.from({ length: 45 }, (_, at) => notes.upload(`many/${at}.jpg`, JPEG)));
+  expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+  const info = hosted.tools.info!;
+  hosted.tools.info = (args, request) =>
+    unreadable.has(String(args.path).split('/').at(-1)!) ? { content: [{ type: 'text', text: 'path: rooms/notebook/many\n' }] } : info(args, request);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments');
+
+  expect(refused.status).toBe(1);
+  expect(refused.stderr).toContain('rooms/notebook: Kit left it after 20 failures in a row');
+});

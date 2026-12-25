@@ -1207,10 +1207,10 @@ export class LocalCopies {
         try {
           const file = await receivedBinary(work, name, async () => {
             const held = await caller.revision(copy.room_handle, revision).catch((error: unknown) => {
-              if (refusalOf(error instanceof HouseRefusal ? error.text : causeOf(error))?.code === 'not_found') return null;
+              if (refusalOf(error instanceof HouseRefusal ? error.text : causeOf(error))?.code === 'not_found') throw new NotHeld(`House holds no attachment at ${name}`);
               throw error;
             });
-            if (held === null) throw new NotHeld(`House holds no attachment at ${name}`);
+            if (held === null) throw new Error(`House holds no attachment at ${name}`);
             return held;
           });
           files.push({ path, revision, file });
