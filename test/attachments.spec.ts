@@ -167,6 +167,23 @@ it('asks no further Room once two Rooms in a row failed that way', async () => {
   expect(refused.stderr).toContain('Kit stopped, as 2 Rooms in a row failed that way');
 });
 
+it('stops after forty failures in a row over all Rooms, where no one Room has twenty', async () => {
+  const { hosted, rooms, notes, design } = await staged();
+  const more = ['first', 'second', 'third', 'fourth'].map((handle) => {
+    const room = rooms.room(handle);
+    for (let at = 0; at < 15; at++) room.upload(`many/${at}.jpg`, JPEG);
+    return room;
+  });
+  expect(await rooms.download([notes, design, ...more])).toMatchObject({ status: 0 });
+  hosted.store.refuseReads(1_000);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments');
+
+  expect(refused.status).toBe(1);
+  expect(hosted.store.requests.filter((request) => request.key.startsWith(`binary/${more[3]!.ref}/`))).toEqual([]);
+  expect(refused.stderr).toContain('Kit stopped after 40 failures in a row; download the attachments again');
+});
+
 it('brings an attachment the store sends slowly, however long the whole of it takes', async () => {
   const { hosted, design } = await staged({ node: ['--import', FAST_ATTACHMENTS] });
   hosted.store.dripReads(700);

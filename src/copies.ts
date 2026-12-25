@@ -297,10 +297,15 @@ export interface Fetching {
 interface Failures {
   lines: string[];
   inARow: number;
+  across: { inARow: number };
 }
 
-function stopped({ inARow }: Failures): boolean {
-  return inARow >= FAILURES_IN_A_ROW;
+function spent({ across }: Failures): boolean {
+  return across.inARow >= FAILURES_IN_A_ROW_IN_ALL;
+}
+
+function stopped(failures: Failures): boolean {
+  return failures.inARow >= FAILURES_IN_A_ROW || spent(failures);
 }
 
 function listed(lines: readonly string[]): string[] {
@@ -365,6 +370,8 @@ const PLACED_TOGETHER = 50;
 // So many failed files in a row end a Room's fetching, and so many Rooms in a row that end so end it all, as a store out of order would take hours.
 const FAILURES_IN_A_ROW = 20;
 const ROOMS_IN_A_ROW = 2;
+// Over all Rooms too, since a store out of order fails in Rooms that each hold too few files to end one.
+const FAILURES_IN_A_ROW_IN_ALL = 40;
 // The answer goes to an AI, which needs a few names and the count, not every one.
 const FAILURES_NAMED = 10;
 
@@ -1144,9 +1151,10 @@ export class LocalCopies {
     const failed = room === null && within !== null && !copies.some(named) ? [`${fetching.under}: Kit keeps no copy of it here`] : [];
     const left: string[] = [];
     let leftInARow = 0;
+    const across = { inARow: 0 };
     for (const copy of copies) {
       const { key, room_handle: handle } = copy;
-      if (leftInARow === ROOMS_IN_A_ROW) break;
+      if (leftInARow === ROOMS_IN_A_ROW || across.inARow >= FAILURES_IN_A_ROW_IN_ALL) break;
       const lacking = fetching.attachments && named(copy) ? { most: fetching.maxSize, under: within?.path ?? '' } : null;
       // Read without the Room's lock, so that a Room that waits for nothing is not queued on.
       if (lacking === null && !(await owedIn(key))) continue;
@@ -1154,7 +1162,7 @@ export class LocalCopies {
         this.owe(key, fetching);
         continue;
       }
-      const failures: Failures = { lines: failed, inARow: 0 };
+      const failures: Failures = { lines: failed, inARow: 0, across };
       let count = 0;
       try {
         // One fetch of a Room at a time, so that a download asked for again brings only what the one before it left.
@@ -1165,12 +1173,13 @@ export class LocalCopies {
       } catch (error) {
         failed.push(`${rootOf(handle)}: ${causeOf(error)}`);
       }
-      if (stopped(failures)) {
+      if (failures.inARow >= FAILURES_IN_A_ROW) {
         leftInARow++;
         left.push(`${rootOf(handle)}: Kit left it after ${FAILURES_IN_A_ROW} failures in a row; download its attachments again`);
       } else if (count > 0) leftInARow = 0;
     }
     if (leftInARow === ROOMS_IN_A_ROW) left.push(`Kit stopped, as ${ROOMS_IN_A_ROW} Rooms in a row failed that way`);
+    else if (across.inARow >= FAILURES_IN_A_ROW_IN_ALL) left.push(`Kit stopped after ${FAILURES_IN_A_ROW_IN_ALL} failures in a row; download the attachments again`);
     const lines = [...(passed.text === NOTHING_NEW ? [] : [passed.text]), ...brought, ...listed(failed), ...left];
     return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
   }
@@ -1199,9 +1208,10 @@ export class LocalCopies {
             return held;
           });
           files.push({ path, revision, file });
-          failed.inARow = 0;
+          failed.inARow = failed.across.inARow = 0;
         } catch (error) {
           failed.inARow++;
+          failed.across.inARow++;
           const cause = causeOf(error);
           failed.lines.push(cause.includes(name) ? cause : `${name}: ${cause}`);
         }
