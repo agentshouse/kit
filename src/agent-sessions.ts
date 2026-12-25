@@ -110,6 +110,7 @@ interface Failed {
 interface Errored extends Failed {
   notice: string;
   again: boolean;
+  unheard?: ContentBlock[];
 }
 
 const KILLED = 'the chat was killed';
@@ -123,6 +124,7 @@ const REFUSED = 'the harness refused the prompt';
 const CONTINUE = 'The AI answered with an error. Continue where you stopped.';
 
 const TRIES = 3;
+const SESSION_UNKNOWN = -32002;
 
 const NO_CONNECTION = 'the Agent’s server could not open this chat; try again';
 
@@ -275,6 +277,11 @@ function causeOf(error: unknown): string {
 
 function answeredWith(error: unknown): Failed {
   return { failure: signedOut(error) ? 'signed_out' : 'error', cause: causeOf(error) };
+}
+
+// How an adapter refuses a prompt for a session it no longer holds, before its AI has seen it.
+function lostSession(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === SESSION_UNKNOWN || causeOf(error).includes('session has ended');
 }
 
 function errorOf(error: unknown): Errored {
@@ -1762,7 +1769,7 @@ export class AgentSessions {
           running.adapter.retire();
           this.detach(agentSession, running, false);
         }
-        this.errored(agentSession, turn, errorOf(error), alone ? running : null);
+        this.errored(agentSession, turn, { ...errorOf(error), ...(turn.unheard && lostSession(error) ? { unheard: prompt } : {}) }, alone ? running : null);
       },
     );
   }
@@ -1796,7 +1803,7 @@ export class AgentSessions {
       this.note(agentSession, { continues: id, parts: content.parts, ...filled(background.all()), tries, images, stopped, run: quietUntil !== Infinity, tokens: agentSession.tokens });
     }
     this.runs(agentSession, agentSession.turn ?? turn);
-    this.prompted(agentSession, turn, [{ type: 'text', text: CONTINUE }]);
+    this.prompted(agentSession, turn, errored.unheard ?? [{ type: 'text', text: CONTINUE }]);
     this.goesOn(agentSession);
   }
 

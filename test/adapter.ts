@@ -98,6 +98,7 @@ let collaboration = existsSync(collaborating) ? readFileSync(collaborating, 'utf
 const options = () => SESSION_OPTIONS[kind]!(models, model, effort, mode, collaboration);
 const cancelled = new Map<string, () => void>();
 const prompting = new Set<string>();
+const lost = new Map<string, RequestError>();
 const turning = new Set<string>();
 const woken = new Set<string>();
 const WAKE_PROMPT = 'task-completed-1';
@@ -416,6 +417,10 @@ async function directive(
   if (name === 'started') await turnStarted(client, sessionId);
   if (name === 'ended') await turnEnded(client, sessionId);
   if (name === 'fail') throw new RequestError(-32603, argument);
+  if (name === 'drop-session') {
+    const ended = 'Internal error: The Claude Agent session has ended. Please start a new session.';
+    lost.set(sessionId, argument === 'ended' ? new RequestError(-32603, ended) : new RequestError(-32002, 'Resource not found', { sessionId }));
+  }
   if (name === 'signedout') throw RequestError.authRequired();
   if (name === 'sessionfailure') {
     const [failure, ...title] = rest;
@@ -813,6 +818,8 @@ const app = agent({ name: 'adapter-double' })
   .onRequest('session/prompt', async ({ params, client }) => {
     // A fifth of a second keeps the prompt out of what a steer finds running, as Claude Code's adapter queues a prompt only after awaits of its own.
     if (existsSync(join(home, 'queue-late'))) await new Promise((resolve) => setTimeout(resolve, 200));
+    const refusal = lost.get(params.sessionId);
+    if (refusal !== undefined) throw refusal;
     prompting.add(params.sessionId);
     const [first] = params.prompt;
     const planning = appServer !== null && first?.type === 'text' && first.text.trim() === '/plan';

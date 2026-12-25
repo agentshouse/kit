@@ -147,6 +147,33 @@ it.each([CLAUDE, CODEX, GROK])('continues a turn whose prompt %s rejects naming 
   expect(log.filter((entry) => entry.method === 'session/resume' && entry.pid === asked[1]!.pid).map((entry) => (entry.params as { sessionId: string }).sessionId)).toEqual([session]);
 });
 
+it.each([
+  ['after a turn that ended well', '@drop-session\n@say first', undefined, 'Resource not found'],
+  ['inside a turn it failed', '@say first\n@drop-session\n@sessionfailure transport_lost Connection to Claude was lost.', 'error', 'Resource not found'],
+  ['with its stream to Claude', '@drop-session ended\n@say first', undefined, 'Internal error: The Claude Agent session has ended. Please start a new session.'],
+])('sends a message its harness refused, having lost the session %s, to a process it starts again, and not an order to continue', async (_, first, failed, said) => {
+  const hosted = await opened(CLAUDE);
+  hosted.call({ kind: 'message', text: first, first: false });
+  const [before] = await ends(hosted, 1);
+  expect(saved(before!).failed).toBe(failed);
+
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+
+  const [, end] = await ends(hosted, 2);
+  expect(saved(end!)).toEqual({ parts: [retry(`${said} (try 1 of 3)`), textPart('second')] });
+  expect((await prompts(hosted)).map(({ text }) => text)).toEqual([first, '@say second']);
+});
+
+it('orders a harness that refused a message for what it says, with nothing heard, to continue, and does not send that message again', async () => {
+  const hosted = await opened(CLAUDE);
+  await failing(hosted, '@fail Overloaded', 1);
+
+  hosted.call({ kind: 'message', text: 'no script', first: false });
+
+  await ends(hosted, 1);
+  expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['no script', CONTINUE]);
+});
+
 it('ends a turn whose rejected prompt it cannot continue, since the harness refuses to resume the session, failed as an error with that prompt\'s error notice', async () => {
   const hosted = await opened(CLAUDE);
   await failing(hosted, '@fail Overloaded', 1);
