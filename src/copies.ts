@@ -304,13 +304,9 @@ function stopped({ inARow }: Failures): boolean {
   return inARow >= FAILURES_IN_A_ROW;
 }
 
-function named({ lines }: Failures, again: boolean): string[] {
+function named(lines: readonly string[]): string[] {
   const more = lines.length - FAILURES_NAMED;
-  return [
-    ...lines.slice(0, FAILURES_NAMED),
-    ...(more > 0 ? [`and ${more} more failed`] : []),
-    ...(again ? [`Kit stopped after ${FAILURES_IN_A_ROW} failures in a row; download the attachments again`] : []),
-  ];
+  return [...lines.slice(0, FAILURES_NAMED), ...(more > 0 ? [`and ${more} more failed`] : [])];
 }
 
 interface Fetched {
@@ -356,8 +352,9 @@ export interface Answered {
 
 // How many fetched files take the Room's lock, and write its record, together.
 const PLACED_TOGETHER = 50;
-// A store that refuses one file after another is out of order, and asking it for every other file would take hours.
+// So many failed files in a row end a Room's fetching, and so many Rooms in a row that end so end it all, as a store out of order would take hours.
 const FAILURES_IN_A_ROW = 20;
+const ROOMS_IN_A_ROW = 2;
 // The answer goes to an AI, which needs a few names and the count, not every one.
 const FAILURES_NAMED = 10;
 
@@ -1146,23 +1143,32 @@ export class LocalCopies {
       (room === null || copy.room_ref === room) && (within === null || copy.room_handle === within.handle || copy.room_ref === within.handle);
     const copies = this.roomCopies().filter((copy) => this.keeps(copy.key) && !earlier(copy) && asked(copy));
     const brought: string[] = [];
-    const failed: Failures = { lines: room === null && within !== null && copies.length === 0 ? [`${fetching.under}: Kit keeps no copy of it here`] : [], inARow: 0 };
+    const failed = room === null && within !== null && copies.length === 0 ? [`${fetching.under}: Kit keeps no copy of it here`] : [];
+    const left: string[] = [];
+    let leftInARow = 0;
     for (const { key, room_handle: handle } of copies) {
-      if (stopped(failed)) break;
+      if (leftInARow === ROOMS_IN_A_ROW) break;
       if (key === this.checking) {
         this.owe(key, fetching);
         continue;
       }
+      const failures: Failures = { lines: failed, inARow: 0 };
+      let count = 0;
       try {
         // One fetch of a Room at a time, so that a download asked for again brings only what the one before it left.
-        const count = await this.exclusive(`attachments ${key}`, () => this.attachmentsInto(key, caller, fetching.maxSize, within?.path ?? '', failed));
+        count = await this.exclusive(`attachments ${key}`, () => this.attachmentsInto(key, caller, fetching.maxSize, within?.path ?? '', failures));
         if (count > 0) brought.push(`${rootOf(handle)}: ${counted(count, 'file')} updated from House`);
       } catch (error) {
-        failed.lines.push(`${rootOf(handle)}: ${causeOf(error)}`);
+        failed.push(`${rootOf(handle)}: ${causeOf(error)}`);
       }
+      if (stopped(failures)) {
+        leftInARow++;
+        left.push(`${rootOf(handle)}: Kit left it after ${FAILURES_IN_A_ROW} failures in a row; download its attachments again`);
+      } else if (count > 0) leftInARow = 0;
     }
-    const lines = [...(passed.text === NOTHING_NEW ? [] : [passed.text]), ...brought, ...named(failed, stopped(failed))];
-    return { refused: passed.refused || failed.lines.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
+    if (leftInARow === ROOMS_IN_A_ROW) left.push(`Kit stopped, as ${ROOMS_IN_A_ROW} Rooms in a row failed that way`);
+    const lines = [...(passed.text === NOTHING_NEW ? [] : [passed.text]), ...brought, ...named(failed), ...left];
+    return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
   }
 
   private async attachmentsInto(key: string, caller: Caller, most: number, under: string, failed: Failures): Promise<number> {

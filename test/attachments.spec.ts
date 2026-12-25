@@ -126,20 +126,44 @@ it('fetches each attachment once where the download is asked for twice at once',
   expect(reads(hosted)).toBe(4);
 });
 
-it('stops asking the store after twenty failures in a row, and names the first ten with a count', async () => {
-  const { hosted, rooms, notes, design } = await staged();
-  for (let at = 0; at < 60; at++) notes.upload(`many/${at}.jpg`, JPEG);
+async function broken(): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room; design: Room }> {
+  const stage = await staged();
+  const { hosted, rooms, notes, design } = stage;
+  for (let at = 0; at < 17; at++) notes.upload(`many/${at}.jpg`, JPEG);
   expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+  return { hosted, rooms, notes, design };
+}
+
+it('leaves a Room after twenty failures in a row, and goes on to the Rooms after it', async () => {
+  const { hosted, design } = await broken();
+  hosted.store.refuseReads(20);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments');
+
+  expect(refused.status).toBe(1);
+  expect(here(design, 'logo.jpg')).toEqual([true]);
+  expect(refused.stderr).toContain('rooms/notebook: Kit left it after 20 failures in a row');
+  expect(refused.stderr).not.toContain('Kit stopped');
+  const lines = refused.stderr.trim().split('\n');
+  expect(lines.filter((line) => line.includes('the download answered 500'))).toHaveLength(10);
+  expect(refused.stderr).toContain('and 10 more failed');
+});
+
+it('asks no further Room once two Rooms in a row failed that way', async () => {
+  const { hosted, rooms, notes, design } = await broken();
+  const second = rooms.room('second');
+  for (let at = 0; at < 20; at++) second.upload(`many/${at}.jpg`, JPEG);
+  const third = rooms.room('third');
+  third.upload('last.jpg', JPEG);
+  expect(await rooms.download([notes, second, third, design])).toMatchObject({ status: 0 });
   hosted.store.refuseReads(1_000);
 
   const refused = await house(hosted, '/', 'download', '--with-attachments');
 
   expect(refused.status).toBe(1);
-  expect(reads(hosted)).toBeLessThan(40);
-  const lines = refused.stderr.trim().split('\n');
-  expect(lines.filter((line) => line.includes('the download answered 500'))).toHaveLength(10);
-  expect(refused.stderr).toMatch(/and \d+ more failed/);
-  expect(refused.stderr).toContain('Kit stopped after 20 failures in a row');
+  expect(hosted.store.requests.filter((request) => request.key.startsWith(`binary/${third.ref}/`))).toEqual([]);
+  expect(refused.stderr).toContain('rooms/second: Kit left it after 20 failures in a row');
+  expect(refused.stderr).toContain('Kit stopped, as 2 Rooms in a row failed that way');
 });
 
 it('brings an attachment the store sends slowly, however long the whole of it takes', async () => {
