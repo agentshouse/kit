@@ -169,6 +169,8 @@ const QUIET: SessionState = {
 
 // A reader tells a working run from a stopped one by the minute, and House keeps no finer figure, so a run reports no oftener.
 const ACTIVITY_REPORT_MS = 60_000;
+// Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
+export const STOPPED_MS = 61_000;
 
 class NotStarted extends Error {}
 
@@ -763,6 +765,7 @@ export class AgentSessions {
     for (const { upload } of repeating.images.values()) upload();
     await taken.goOn();
     void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
+    this.endStopped(agentSession);
   }
 
   private leftBehind(agentSession: AgentSession, unreached: readonly string[], unanswered: Record<string, object>, left: [string, object][]): void {
@@ -1273,9 +1276,19 @@ export class AgentSessions {
     const turn = [...agentSession.turns].find((held) => held.id === turnId);
     if (turn === undefined) return;
     await this.cancel(agentSession);
-    if (turn.prompted || agentSession.running?.work.runsTurn() !== false) return;
+    if (turn.prompted || agentSession.running?.work.runsTurn() !== false) return this.endStopped(agentSession);
     this.note(agentSession, { ended: turn.id });
     this.end(agentSession, turn, null);
+  }
+
+  // Ends the process of a stopped turn still open after the time given it, not as a kill: the turn ends stopped and the chat resumes.
+  private endStopped(agentSession: AgentSession): void {
+    const running = agentSession.running;
+    const open = [...agentSession.turns].filter((turn) => turn.stopped);
+    if (running === null || open.length === 0) return;
+    setTimeout(() => {
+      if (!this.leaving && agentSession.running === running && open.some((turn) => !turn.ended)) running.adapter.kill();
+    }, STOPPED_MS).unref();
   }
 
   private async cancel(agentSession: AgentSession): Promise<void> {
@@ -1684,7 +1697,7 @@ export class AgentSessions {
 
   private endExited(agentSession: AgentSession, turn: Turn, { killed }: Running, cause: string): void {
     if (killed) this.cut(agentSession, turn);
-    else this.end(agentSession, turn, { failure: 'exited', cause });
+    else this.end(agentSession, turn, turn.stopped ? null : { failure: 'exited', cause });
   }
 
   private cut(agentSession: AgentSession, turn: Turn): void {
