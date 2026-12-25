@@ -268,3 +268,22 @@ it.each([
 
   await until(async () => (await readFile(join(folder, 'one.jpg')).catch(() => null))?.equals(JPEG) || undefined);
 });
+
+it('counts an attachment House no longer holds toward no limit, and brings every one listed after many of them', async () => {
+  const { hosted, rooms, notes, design } = await staged();
+  const gone = Array.from({ length: 45 }, (_, at) => notes.upload(`many/${at}.jpg`, JPEG));
+  notes.upload('zz/last.jpg', JPEG);
+  expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+  for (const revision of gone) notes.binaryHistory.delete(revision);
+  for (let at = 0; at < 45; at++) notes.binaries.delete(`many/${at}.jpg`);
+
+  const refused = await house(hosted, '/', 'download', '--with-attachments');
+
+  expect(refused.status).toBe(1);
+  expect(here(notes, 'zz/last.jpg')).toEqual([true]);
+  expect(here(design, 'logo.jpg')).toEqual([true]);
+  expect(refused.stderr).toContain('House holds no attachment at rooms/notebook/many/');
+  expect(refused.stderr).toContain('and 35 more failed');
+  expect(refused.stderr).not.toContain('Kit left it');
+  expect(refused.stderr).not.toContain('Kit stopped');
+});

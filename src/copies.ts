@@ -294,6 +294,8 @@ export interface Fetching {
   under?: string;
 }
 
+class NotHeld extends Error {}
+
 interface Failures {
   lines: string[];
   inARow: number;
@@ -1204,15 +1206,21 @@ export class LocalCopies {
         const name = `${rootOf(copy.room_handle)}/${path}`;
         try {
           const file = await receivedBinary(work, name, async () => {
-            const held = await caller.revision(copy.room_handle, revision);
-            if (held === null) throw new Error(`House holds no attachment at ${name}`);
+            const held = await caller.revision(copy.room_handle, revision).catch((error: unknown) => {
+              if (refusalOf(error instanceof HouseRefusal ? error.text : causeOf(error))?.code === 'not_found') return null;
+              throw error;
+            });
+            if (held === null) throw new NotHeld(`House holds no attachment at ${name}`);
             return held;
           });
           files.push({ path, revision, file });
           failed.inARow = failed.across.inARow = 0;
         } catch (error) {
-          failed.inARow++;
-          failed.across.inARow++;
+          // Only the store's trouble counts toward a limit: what House no longer holds says nothing of the other files.
+          if (!(error instanceof NotHeld)) {
+            failed.inARow++;
+            failed.across.inARow++;
+          }
           const cause = causeOf(error);
           failed.lines.push(cause.includes(name) ? cause : `${name}: ${cause}`);
         }
