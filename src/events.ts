@@ -906,11 +906,19 @@ class GrokReader extends Reader {
   private readonly settled = new Map<string, Status>();
   private models: Fields[] = [];
   private model: string | null = null;
+  private unreadEnds = 0;
 
-  // The line names no task that can be trusted, so none is left open.
   override skipped(message: Message): Event[] {
     if (message.method !== '_x.ai/task_completed') return [];
-    return [...this.jobs].flatMap(([key, { told, status }]) => (status === 'running' && (told.kind === 'shell' || told.kind === 'monitor') ? this.over(key, 'done') : []));
+    this.unreadEnds++;
+    return this.closeUnread();
+  }
+
+  private closeUnread(): Event[] {
+    const open = [...this.jobs].filter(([, { told, status }]) => status === 'running' && (told.kind === 'shell' || told.kind === 'monitor'));
+    if (this.unreadEnds === 0 || this.unreadEnds < open.length) return [];
+    this.unreadEnds = 0;
+    return open.flatMap(([key]) => this.over(key, 'done'));
   }
 
   protected override answered(result: Fields | undefined): Event[] {
@@ -979,7 +987,8 @@ class GrokReader extends Reader {
         return this.reported(update!.task_id);
       case '_x.ai/task_completed': {
         const snapshot = update!.task_snapshot as Fields;
-        return this.over(snapshot.task_id, snapshot.explicitly_killed === true ? 'stopped' : snapshot.exit_code === 0 ? 'done' : 'failed');
+        const ended = this.over(snapshot.task_id, snapshot.explicitly_killed === true ? 'stopped' : snapshot.exit_code === 0 ? 'done' : 'failed');
+        return [...ended, ...this.closeUnread()];
       }
       case '_x.ai/scheduled_task_created':
       case '_x.ai/scheduled_task_fired':

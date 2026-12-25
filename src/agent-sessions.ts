@@ -1896,19 +1896,22 @@ export class AgentSessions {
   private heard(agentSession: AgentSession, reader: Reader, work: Work, unread: Unread, message: Message): Promise<void> | null {
     const skipped = (error: unknown) => {
       unread(message, error);
-      work.skipped(message);
-      for (const event of reader.skipped(message)) this.event(agentSession, event);
       this.changed(agentSession);
+    };
+    const unreadByReader = (error: unknown) => {
+      for (const event of reader.skipped(message)) this.event(agentSession, event);
+      skipped(error);
     };
     try {
       work.read(message);
     } catch (error) {
+      work.skipped(message);
       skipped(error);
     }
     try {
       return this.read(agentSession, reader, work, message)?.catch(skipped) ?? null;
     } catch (error) {
-      skipped(error);
+      unreadByReader(error);
       return null;
     }
   }

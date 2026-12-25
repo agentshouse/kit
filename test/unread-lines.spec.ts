@@ -1,6 +1,6 @@
 import type { Turn } from '@agentshouse/session-content';
 import { expect, it } from 'vitest';
-import { until } from './double.ts';
+import { settle, until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
 
 async function opened(kind: string): Promise<Hosted> {
@@ -94,4 +94,31 @@ it('rests a Grok Build chat after the end of a task that does not say which task
   const backgrounded = sent('_x.ai/task_backgrounded', { update: { sessionUpdate: 'task_backgrounded', task_id: 'task-1', command: 'sleep 9' } });
 
   await rests(hosted, `${backgrounded}\n${sent('_x.ai/task_completed', { update: {} })}`);
+});
+
+async function grok(tasks: string[]): Promise<{ hosted: Hosted; say(lines: string[], count: number): Promise<void> }> {
+  const hosted = await hostKit([{ harness: 'grok-build' }]);
+  hosted.call({ kind: 'open' });
+  await hosted.result(lastCall());
+  await until(() => hosted.idles[1]);
+  const backgrounded = tasks.map((task) => sent('_x.ai/task_backgrounded', { update: { sessionUpdate: 'task_backgrounded', task_id: task, command: 'sleep 9' } }));
+  const say = async (lines: string[], count: number) => void expect(await answered(hosted, [...(count === 1 ? backgrounded : []), ...lines, '@say ok'].join('\n'), count)).toMatchObject({ failed: undefined });
+  return { hosted, say };
+}
+
+const UNSAID_END = sent('_x.ai/task_completed', { update: {} });
+
+it.each([
+  ['the end of the other', sent('_x.ai/task_completed', { update: { sessionUpdate: 'task_completed', task_snapshot: { task_id: 'task-2' } } })],
+  ['a second end that says no task', UNSAID_END],
+])('keeps a Grok Build chat at work after one end that says no task while two tasks are open, until %s', async (_, second) => {
+  const { hosted, say } = await grok(['task-1', 'task-2']);
+  const idles = hosted.idles.length;
+
+  await say([UNSAID_END], 1);
+  await settle();
+  expect(hosted.idles).toHaveLength(idles);
+
+  await say([second], 2);
+  await until(() => hosted.idles[idles]);
 });

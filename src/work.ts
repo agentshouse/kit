@@ -443,10 +443,19 @@ class GrokWork extends Work {
   private readonly schedules = new Set<string>();
   private readonly goals = new Set<string>();
   private readonly reports = new Map<string, Report>();
+  private unreadEnds = 0;
 
-  // The line names no task that can be trusted, so none is left open.
   override skipped(message: Message): void {
-    if (message.method === '_x.ai/task_completed') this.tasks.clear();
+    if (message.method !== '_x.ai/task_completed') return;
+    this.unreadEnds++;
+    this.closeUnread();
+  }
+
+  // An end that cannot be read names no task, so tasks close only once there are as many such ends as tasks open.
+  private closeUnread(): void {
+    if (this.unreadEnds === 0 || this.unreadEnds < this.tasks.size) return;
+    this.tasks.clear();
+    this.unreadEnds = 0;
   }
 
   override read(message: Message): void {
@@ -466,6 +475,7 @@ class GrokWork extends Work {
         return;
       case '_x.ai/task_completed':
         this.tasks.delete(update!.task_snapshot.task_id);
+        this.closeUnread();
         return this.reported(params!.sessionId, update!, `task-completed-${update!.task_snapshot.task_id}`, false);
       case '_x.ai/scheduled_task_created':
         this.schedules.add(update!.task_id);
