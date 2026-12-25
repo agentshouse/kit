@@ -1,105 +1,218 @@
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { until } from './double.ts';
-import { hostKit, type Hosted } from './environment.ts';
-import { unmarked } from './kit.ts';
+import { settle, until } from './double.ts';
+import { clocked, hostKit, type Hosted } from './environment.ts';
 import { roomRootReads, serveRooms, type Room } from './rooms.ts';
 
 const FIRST = 'Write dates as YYYY-MM-DD.\n';
 const SECOND = 'Put new tasks on the map.\n';
-const HANDLES = ['garden', 'notebook', 'orchard', 'studio'];
 
-async function four(open: readonly string[] = []) {
-  const hosted = await hostKit();
-  const rooms = serveRooms(hosted);
-  const all = HANDLES.map((handle) => {
-    const room = rooms.room(handle);
-    room.put('a.md', 'a\n');
-    room.instructions = FIRST;
-    return room;
-  });
-  const kept = all.filter((room) => !open.includes(room.handle));
-  rooms.open = all.filter((room) => open.includes(room.handle));
-  expect((await rooms.download(kept)).status).toBe(0);
-  return { hosted, rooms, all, kept };
+function told(hosted: Hosted, room: Room): void {
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
 }
 
 function readSince(hosted: Hosted, before: number): string[] {
   return roomRootReads(hosted).slice(before).sort();
 }
 
-function told(hosted: Hosted, room: Room): void {
-  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+async function text(room: Room): Promise<string> {
+  return readFile(join(room.repository, 'AGENTS.md'), 'utf8').catch(() => '');
 }
 
-async function shows(room: Room, text: string): Promise<void> {
-  await until(async () => ((await readFile(join(room.repository, 'AGENTS.md'), 'utf8').catch(() => '')).includes(text) ? true : undefined));
+async function shows(room: Room, expected: string, within?: number): Promise<void> {
+  await until(async () => ((await text(room)).includes(expected) ? true : undefined), within);
 }
 
-it("reads no Room's instructions at a download that finds nothing they are made from changed", async () => {
-  const { hosted, rooms, kept } = await four(['studio']);
-  const before = roomRootReads(hosted).length;
+// Holds the next read of one Room's instructions after House has worked out what it answers.
+function held(hosted: Hosted, room: Room): { reached: () => Promise<true>; release: () => void } {
+  const info = hosted.tools.info!;
+  const released = Promise.withResolvers<void>();
+  let holding = false;
+  let reached = false;
+  hosted.tools.info = async (args, request) => {
+    const answer = await info(args, request);
+    if (args.path !== room.root || holding) return answer;
+    holding = true;
+    reached = true;
+    await released.promise;
+    return answer;
+  };
+  return { reached: () => until(() => reached || undefined), release: () => released.resolve() };
+}
 
-  expect((await rooms.download(kept)).status).toBe(0);
-
-  expect(readSince(hosted, before)).toEqual([]);
-});
-
-it('reads the instructions of the one Room House tells of, a Room held at the Open level too, and no other then or at the download after', async () => {
-  const { hosted, rooms, all, kept } = await four(['studio']);
-  const studio = all[3]!;
-  const before = roomRootReads(hosted).length;
-  studio.instructions = SECOND;
-
-  told(hosted, studio);
-  await until(async () => ((await readFile(join(studio.repository, 'AGENTS.md'), 'utf8')).includes(SECOND) ? true : undefined));
-  expect((await rooms.download(kept)).status).toBe(0);
-
-  expect(readSince(hosted, before)).toEqual([studio.root]);
-});
-
-it("reads a Room's instructions at a download that brings a new version of their document", async () => {
-  const { hosted, rooms, all, kept } = await four();
-  const before = roomRootReads(hosted).length;
-  all[1]!.put('settings/instructions.md', SECOND);
-  all[1]!.instructions = SECOND;
-
-  expect((await rooms.download(kept)).status).toBe(0);
-
-  expect(readSince(hosted, before)).toEqual([all[1]!.root]);
-  await shows(all[1]!, SECOND);
-});
-
-it("reads again the one Room whose instructions in the private Room changed, and every Room after the instructions for every Room changed", async () => {
-  const hosted = await hostKit();
+async function staged(hosting: Parameters<typeof hostKit>[1] = {}) {
+  const hosted = await hostKit([{}], hosting);
   const rooms = serveRooms(hosted);
-  const own = rooms.room('private');
+  const [garden, notes, own] = ['garden', 'notebook', 'private'].map((handle) => {
+    const room = rooms.room(handle);
+    room.put('a.md', 'a\n');
+    room.instructions = FIRST;
+    return room;
+  }) as [Room, Room, Room];
+  return { hosted, rooms, garden, notes, own };
+}
+
+it("reads every Room's instructions again at a download a person asks for, so it mends what no notice told of", async () => {
+  const { hosted, rooms, garden, notes } = await staged();
+  await rooms.download([garden, notes]);
+  const before = roomRootReads(hosted).length;
+  notes.instructions = SECOND;
+
+  expect(await rooms.download([garden, notes])).toMatchObject({ status: 0 });
+
+  expect(readSince(hosted, before)).toEqual([garden.root, notes.root]);
+  expect(await text(notes)).toContain(SECOND);
+});
+
+it('reads only the Room a notice names while the private Room is kept and nothing in it changed for another', async () => {
+  const { hosted, rooms, garden, notes, own } = await staged();
+  await rooms.download([garden, notes, own]);
+  const before = roomRootReads(hosted).length;
+  notes.instructions = SECOND;
+
+  told(hosted, notes);
+  await shows(notes, SECOND);
+  await settle();
+
+  expect(readSince(hosted, before)).toEqual([notes.root]);
+});
+
+it("reads again the one Room whose instructions in a kept private Room changed, and every Room after the instructions for every Room changed", async () => {
+  const { hosted, rooms, garden, notes, own } = await staged();
   own.put('my-instructions-for-every-room.md', FIRST);
   own.put('rooms/garden/AGENTS.md', FIRST);
-  const all = [own, ...['garden', 'notebook'].map((handle) => rooms.room(handle))];
-  expect((await rooms.download(all)).status).toBe(0);
+  await rooms.download([garden, notes, own]);
   let before = roomRootReads(hosted).length;
 
   own.put('rooms/garden/AGENTS.md', SECOND);
-  expect((await rooms.download(all)).status).toBe(0);
-  expect(readSince(hosted, before)).toEqual(['rooms/garden']);
+  told(hosted, own);
+  await until(() => roomRootReads(hosted).length >= before + 2 || undefined);
+  await settle();
+  expect(readSince(hosted, before)).toEqual([garden.root, own.root]);
 
   before = roomRootReads(hosted).length;
   own.put('my-instructions-for-every-room.md', SECOND);
-  expect((await rooms.download(all)).status).toBe(0);
-  expect(readSince(hosted, before)).toEqual(['rooms/garden', 'rooms/notebook', 'rooms/private']);
+  told(hosted, own);
+  await until(() => roomRootReads(hosted).length >= before + 3 || undefined);
+  await settle();
+  expect(readSince(hosted, before)).toEqual([garden.root, notes.root, own.root]);
 });
 
-it("writes a Room's AGENTS.md again at a download once it no longer stands as Kit wrote it", async () => {
-  const { hosted, rooms, all, kept } = await four();
-  const garden = all[0]!;
+it("reads the other Rooms again at a notice of a private Room lowered from kept to open", async () => {
+  const { hosted, rooms, garden, own } = await staged();
+  await rooms.download([garden, own]);
+  rooms.answered = [garden];
+  rooms.open = [own];
+  told(hosted, own);
+  await settle();
+  garden.instructions = SECOND;
+
+  told(hosted, own);
+
+  await shows(garden, SECOND);
+});
+
+it('reads the other Rooms again at a notice of a private Room newly reached without being kept', async () => {
+  const { hosted, rooms, garden, own } = await staged();
+  await rooms.download([garden]);
+  rooms.open = [own];
+  garden.instructions = SECOND;
+
+  told(hosted, own);
+
+  await shows(garden, SECOND);
+});
+
+it.each([
+  ['a notice of a private Room that is not kept', (hosted: Hosted, own: Room) => told(hosted, own)],
+  ['a new connection', (hosted: Hosted) => hosted.connection.close(1012, 'deploy')],
+])("reads a Room again whose answer was on its way while %s arrived", async (_arrived, arrives) => {
+  const { hosted, rooms, garden, own } = await staged();
+  rooms.open = [own];
+  await rooms.download([garden]);
+  const connections = hosted.house.connections.length;
+  const reading = held(hosted, garden);
+  told(hosted, garden);
+  await reading.reached();
+  garden.instructions = SECOND;
+
+  arrives(hosted, own);
+  if (_arrived === 'a new connection') await until(() => hosted.house.connections.length > connections);
+  await settle();
+  reading.release();
+
+  await shows(garden, SECOND);
+});
+
+it('reads a Room once more after the ten seconds House may answer from before the change it told of', async () => {
+  const { hosted, rooms, garden } = await staged();
+  await rooms.download([garden]);
+  const info = hosted.tools.info!;
+  let behind = true;
+  hosted.tools.info = async (args, request) => {
+    if (args.path !== garden.root || !behind) return info(args, request);
+    behind = false;
+    const answer = await info(args, request);
+    garden.instructions = SECOND;
+    return answer;
+  };
+
+  told(hosted, garden);
+  await until(() => !behind || undefined);
+
+  await shows(garden, SECOND, 20_000);
+}, 40_000);
+
+async function refusing(hosted: Hosted, rooms: readonly Room[]): Promise<void> {
+  const info = hosted.tools.info!;
+  hosted.tools.info = (args, request) =>
+    rooms.some((room) => room.root === args.path) ? { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 61 s\n' }] } : info(args, request);
+}
+
+const OPEN = ['garden', 'notebook', 'orchard', 'studio', 'cellar', 'meadow'];
+
+async function open(hosting: Parameters<typeof hostKit>[1] = {}) {
+  const hosted = await hostKit([{}], hosting);
+  const rooms = serveRooms(hosted);
+  rooms.open = OPEN.map((handle) => rooms.room(handle));
+  expect((await rooms.download([])).status).toBe(0);
+  return { hosted, rooms };
+}
+
+it('asks House for no more instructions once a Room gives up on a busy House, and says which Rooms kept theirs', async () => {
+  const { hosted, rooms } = await open();
+  await refusing(hosted, rooms.open);
   const before = roomRootReads(hosted).length;
-  await unmarked(garden.repository);
-  await rm(join(garden.repository, 'AGENTS.md'));
 
-  expect((await rooms.download(kept)).status).toBe(0);
+  const downloaded = await rooms.download([]);
 
-  await shows(garden, FIRST);
-  expect(readSince(hosted, before)).toEqual([garden.root]);
+  expect(downloaded).toMatchObject({ status: 0 });
+  for (const room of rooms.open) expect(downloaded.stdout).toContain(room.root);
+  expect(roomRootReads(hosted).length - before).toBe(2);
+});
+
+it('starts reading no further Room once a download has read instructions for a minute, and says which Rooms kept theirs', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const before = roomRootReads(hosted).length;
+  const info = hosted.tools.info!;
+  const released = Promise.withResolvers<void>();
+  let reading = 0;
+  hosted.tools.info = async (args, request) => {
+    reading++;
+    await released.promise;
+    return info(args, request);
+  };
+
+  const downloading = rooms.download([]);
+  await until(() => reading === 2);
+  await clock.shift(120_000);
+  await settle();
+  released.resolve();
+  const downloaded = await downloading;
+
+  expect(downloaded).toMatchObject({ status: 0 });
+  expect(roomRootReads(hosted).length - before).toBe(2);
+  expect(downloaded.stdout).toContain('kept as it was');
 });

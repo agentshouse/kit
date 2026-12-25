@@ -14,10 +14,6 @@ const IMPORTED = '@AGENTS.md\n';
 const LONG = 'Write dates as YYYY-MM-DD.\n'.repeat(1500);
 const HOUSE = `${agentInstructions().join('\n')}\n`;
 
-function noticed(hosted: Hosted, room: Room): void {
-  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
-}
-
 function agents(text: string): string {
   return text === '' ? HOUSE : `${HOUSE}\n${text}`;
 }
@@ -222,14 +218,10 @@ it("writes House's lines alone into AGENTS.md once House answers a Room's instru
   await rooms.download([notes]);
 
   const info = hosted.tools.info!;
-  let refused = 0;
   hosted.tools.info = () => {
-    refused++;
     throw new ProtocolRefusal(401, { code: -32000, message: 'token_rejected: sign in again', data: { code: 'token_rejected', retryable: false } });
   };
   notes.instructions = SECOND;
-  for (const room of [notes, garden]) noticed(hosted, room);
-  await until(() => refused >= 2);
   expect(await rooms.download([notes])).toMatchObject({
     status: 0,
     stdout: `${garden.root}, ${notes.root}: AGENTS.md kept as it was: House no longer accepts this computer; run house login\n`,
@@ -273,10 +265,6 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   };
   notes.instructions = SECOND;
   garden.instructions = SECOND;
-  for (const folder of [notes.repository, folderOf(hosted, 'garden')]) {
-    await unmarked(folder);
-    await rm(join(folder, 'AGENTS.md'));
-  }
 
   expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 

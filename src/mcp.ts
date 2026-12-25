@@ -44,6 +44,9 @@ const BUSY = new Set(['house_overloaded', 'reading_paused']);
 // A minute of busy answers outlasts a burst of reads, and past it the read fails rather than hold its caller.
 const BUSY_MS = 60_000;
 
+// A read House still answered busy when its time was up.
+export class StillBusy extends Error {}
+
 export class Unsettled extends Error {
   readonly after: number | null;
 
@@ -134,20 +137,21 @@ export function toolAnswer(forwarded: Forwarded): { text: string } | { refused: 
   return answer.result!.isError === true ? { refused: refusalIn(text, forwarded.status) } : { text };
 }
 
-export async function readAgainWhileBusy(sent: () => Promise<Forwarded>): Promise<string> {
-  const until = Date.now() + BUSY_MS;
+export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until = Date.now() + BUSY_MS): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     const read = toolAnswer(await sent());
     if (!('refused' in read)) return read.text;
-    const wait = busyWait(read.refused) ?? retryDelay(attempt);
-    if (!BUSY.has(read.refused.code) || Date.now() + wait > until) throw new Error(read.refused.text);
-    // A read House answered busy is sent again after the wait the answer names, else on the jittered curve, so it lands once House has room.
+    if (!BUSY.has(read.refused.code)) throw new Error(read.refused.text);
+    const named = busyWait(read.refused);
+    const wait = named === null ? retryDelay(attempt) : named * (1 + Math.random() / 4);
+    if (Date.now() + wait > until) throw new StillBusy(read.refused.text);
+    // A read House answered busy is sent again after the wait the answer names and up to a quarter more, else on the jittered curve, so the reads one busy moment refused do not return together.
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
 
-export async function environmentTool(name: string, args: Record<string, unknown>): Promise<string> {
-  return readAgainWhileBusy(async () => ({ status: 200, text: await environmentCall(ownCall(name, args)) }));
+export async function environmentTool(name: string, args: Record<string, unknown>, until?: number): Promise<string> {
+  return readAgainWhileBusy(async () => ({ status: 200, text: await environmentCall(ownCall(name, args)) }), until);
 }
 
 export function answerDocument<T>(answer: string): T {

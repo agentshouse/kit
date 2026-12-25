@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -159,9 +159,6 @@ it("writes each listed skill as House answers it for the Room, whatever the memb
   await rooms.download([notes]);
   notes.approved = 2;
   notes.skills = [owned(), { name: SECOND, files: {} }];
-  noticed(hosted, notes);
-  await until(async () => ((await recorded(notes)) as { approved: number }).approved === 2);
-  await recordedWhole(notes);
 
   expect(await house(hosted, notes.repository, 'download')).toMatchObject({ status: 0 });
 
@@ -183,7 +180,7 @@ it("writes none for a member at no version, asking House nothing of the Room's s
 });
 
 it("writes the skills of an approved version whose text compiles to nothing beside an AGENTS.md of House's lines alone, keeps them once the folder's text goes, and deletes them once the Environment no longer reaches the Room", async () => {
-  const { hosted, rooms, notes } = await staged({}, [owned()]);
+  const { rooms, notes } = await staged({}, [owned()]);
   const plans = rooms.room('plans');
   plans.put('p.md', 'p\n');
   plans.instructions = '';
@@ -196,8 +193,6 @@ it("writes the skills of an approved version whose text compiles to nothing besi
   expect(await recorded(plans)).toEqual(record([OWNED], [OWNED]));
 
   notes.instructions = '';
-  noticed(hosted, notes);
-  await until(async () => (await readFile(join(notes.repository, 'AGENTS.md'), 'utf8').catch(() => '')) === `${agentInstructions().join('\n')}\n`);
   expect(await rooms.download([notes, plans])).toMatchObject({ status: 0 });
 
   expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(`${agentInstructions().join('\n')}\n`);
@@ -361,4 +356,29 @@ it("reads the Room's skills whole where House cuts their files across the pages 
     { op: 'skill', room: notes.ref, long: true },
     ...['1', '2', '3', '4'].map((cursor) => ({ op: 'skill', room: notes.ref, cursor, long: true })),
   ]);
+});
+
+it('writes a skill file back at a later pass after the read that should have restored it failed', async () => {
+  const { hosted, rooms, notes } = await staged({}, [owned()]);
+  const plans = rooms.room('plans');
+  plans.put('p.md', 'p\n');
+  await rooms.download([notes, plans]);
+  const skill = join(notes.repository, '.agents', 'skills', OWNED, 'SKILL.md');
+  await unmarked(notes.repository);
+  await rm(skill);
+  const info = hosted.tools.info!;
+  let refused = 0;
+  hosted.tools.info = (args, request) => {
+    if (args.path !== notes.root) return info(args, request);
+    refused++;
+    return { isError: true, content: [{ type: 'text', text: 'path_not_found: the Room is not there\n' }] };
+  };
+  await opened(hosted, 1, notes, 'Chat');
+  expect(refused).toBeGreaterThan(0);
+  await absent(skill);
+  hosted.tools.info = info;
+
+  noticed(hosted, plans);
+
+  await holds(notes.repository, OWNED, OWNED_FILES);
 });

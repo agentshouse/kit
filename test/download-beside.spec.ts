@@ -1,8 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { until } from './double.ts';
-import { hostKit, type Hosted } from './environment.ts';
+import { settle, until } from './double.ts';
+import { hostKit, lastCall, type Hosted } from './environment.ts';
+import { asides } from './refused-writes.ts';
 import { house, manifestOf, serveRooms, type HouseRun, type Room } from './rooms.ts';
 
 async function copied(): Promise<{ hosted: Hosted; rooms: ReturnType<typeof serveRooms>; notes: Room }> {
@@ -66,4 +67,76 @@ it('lands a write while a download waits for the changes of that Room, and keeps
   expect(await downloading).toMatchObject({ status: 0 });
   expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('a, written here\n');
   expect(await manifestOf(notes)).toMatchObject({ files: { 'a.md': { revision: notes.revision('a.md') } } });
+});
+
+// Two kept Rooms and one held open, with the lock of the second kept Room held by a compare that waits for House.
+async function lockedBeside() {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const [garden, orchard, studio] = ['garden', 'orchard', 'studio'].map((handle) => {
+    const room = rooms.room(handle);
+    room.put('plan.md', `Plan of the ${handle}\n`);
+    room.put('week.md', 'Monday\n');
+    return room;
+  }) as [Room, Room, Room];
+  rooms.open = [studio];
+  expect((await rooms.download([garden, orchard])).status).toBe(0);
+  const chunks = held();
+  rooms.beforeChunks = async (prefixes) => {
+    if (prefixes.includes(orchard.root)) await chunks.wait();
+  };
+  const lock = async () => {
+    await chmod(orchard.repository, 0o755);
+    await chmod(join(orchard.repository, 'plan.md'), 0o644);
+    await writeFile(join(orchard.repository, 'plan.md'), 'mine\n');
+    const told = answered(house(hosted, hosted.workspace, 'info', JSON.stringify({ path: `${orchard.root}/plan.md` })));
+    await until(() => chunks.reached());
+    return told;
+  };
+  return { hosted, rooms, garden, orchard, studio, lock, release: chunks.release };
+}
+
+function noticed(hosted: Hosted, room: Room): void {
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+}
+
+it('answers info on a kept Room while a download looks at a Room held open and another Room is compared', async () => {
+  const { hosted, rooms, garden, lock, release } = await lockedBeside();
+  const compared = await lock();
+  noticed(hosted, garden);
+  await settle();
+
+  const info = answered(house(hosted, hosted.workspace, 'info', JSON.stringify({ path: `${garden.root}/week.md` })));
+
+  expect(await until(info)).toMatchObject({ status: 0, stderr: '' });
+  release();
+  await until(compared);
+});
+
+it('keeps one record of a Room raised from open to kept where a Session starts in it as the copy is made', async () => {
+  const { hosted, rooms, garden, orchard, studio, lock, release } = await lockedBeside();
+  // More text than one answer carries, so House serves the raised Room in chunks and the copy waits for House between finding the folder and placing into it.
+  studio.put('plan.md', 'a'.repeat(9 * 1024 * 1024));
+  const chunks = held();
+  const orchardChunks = rooms.beforeChunks!;
+  rooms.beforeChunks = async (prefixes) => {
+    if (prefixes.includes(studio.root)) await chunks.wait();
+    else await orchardChunks(prefixes);
+  };
+  const downloading = rooms.download([garden, orchard, studio]);
+  rooms.open = [];
+  await until(() => chunks.reached());
+  const compared = await lock();
+  chunks.release();
+  await settle();
+
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: studio.ref, name: 'Plan' });
+  await settle();
+  release();
+  await hosted.result(lastCall());
+  await until(compared);
+  expect(await downloading).toMatchObject({ status: 0 });
+
+  expect((await readdir(studio.repository)).filter((name) => name.endsWith('.md')).sort()).toEqual(['AGENTS.md', 'CLAUDE.md', 'plan.md', 'week.md']);
+  expect(await asides(hosted.workspace, 'studio')).toEqual([]);
 });

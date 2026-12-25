@@ -256,13 +256,13 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     return send(message, message.method === 'tools/call' ? operationId() : null);
   };
 
-  const info = (args: Record<string, unknown>): Promise<string> => readAgainWhileBusy(() => send(ownCall('info', args), operationId()));
+  const info = (args: Record<string, unknown>, until?: number): Promise<string> => readAgainWhileBusy(() => send(ownCall('info', args), operationId()), until);
 
   const caller: Caller = {
     key: holder.key,
     revision: (handle, revision) => revisionInfo(info, handle, revision),
     located: (handle, revision) => versionPath(info, handle, revision),
-    instructions: (root) => roomInstructions(info, root),
+    instructions: (root, until) => roomInstructions((args) => info(args, until), root),
   };
   return { caller, forward, write };
 }
