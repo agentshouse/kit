@@ -1330,7 +1330,7 @@ export class LocalCopies {
   }
 
   private recordedRoom(named: string): string | null {
-    const recordedIn = (copies: readonly Held[]) => copies.find((copy) => copy.room_handle === named || copy.room_ref === named)?.room_ref;
+    const recordedIn = (copies: readonly Held[]) => copies.find((copy) => copy.unfollowed === undefined && (copy.room_handle === named || copy.room_ref === named))?.room_ref;
     const unkept = [...this.folders].find(([ref, folder]) => folder.lost !== true && (folder.name === named || ref === named))?.[0];
     return recordedIn(this.roomCopies()) ?? unkept ?? recordedIn([...this.copies.values()]) ?? null;
   }

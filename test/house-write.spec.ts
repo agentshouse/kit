@@ -305,6 +305,29 @@ it("fills in no revision in a Room held at the Read level, prints House's refusa
   expect(await text(notes.repository, 'plan.md')).toBe('one\ntwo\nthree\n');
 });
 
+it('writes into the Room that has a name now, though an earlier Room of that name is still recorded', async () => {
+  const stage = await staged();
+  const { hosted, rooms, notes, design, drafts } = stage;
+  expect(await rooms.download([design])).toMatchObject({ status: 0 });
+  notes.handle = 'notebook-before';
+  const next = rooms.room('notebook');
+  next.put('plan.md', 'newer\n');
+  expect(await rooms.download([next, design])).toMatchObject({ status: 0 });
+  const plan = next.revision('plan.md');
+  await drafted(stage, 'new.md', 'New\n');
+  await drafted(stage, 'plan.md', 'newest\n');
+
+  expect(await house(hosted, drafts, 'write', 'rooms/notebook/new.md', 'new.md')).toMatchObject({ status: 0, stderr: '' });
+  expect(await text(next.repository, 'new.md')).toBe('New\n');
+  expect(await house(hosted, drafts, 'write', 'rooms/notebook/plan.md', 'plan.md')).toMatchObject({ status: 0, stderr: '' });
+  expect(await text(next.repository, 'plan.md')).toBe('newest\n');
+
+  expect(sent(rooms)).toEqual([
+    [{ op: 'write', path: 'rooms/notebook/new.md', content: 'New\n' }],
+    [{ op: 'write', path: 'rooms/notebook/plan.md', content: 'newest\n', base: plan }],
+  ]);
+});
+
 it("holds a document in the Room's folder when the room_update whose restore brings it back returns", async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;
