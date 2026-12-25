@@ -20,9 +20,10 @@ const WAITED_RUN = `rooms/${ROOM}/house/agent-runs/review/2026-12-03-090000.md`;
 const REVIEW_ID = '019a0000-0000-7000-8000-00000000000a';
 const PLAN_ID = '019a0000-0000-7000-8000-00000000000b';
 const REVIEW = { room: ROOM, agent_function_id: REVIEW_ID, payload: 'the diff' };
+const ALONE = { agent_function_id: REVIEW_ID, payload: 'the diff' };
 const PLANNED = { room: ROOM, agent_function_id: PLAN_ID, payload: 'the plan', repository: 'https://example.com/garden.git', code: 'existing', branch: 'plan-1', worktree_path: '/srv/garden.worktrees/plan-1' };
-const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
-const WRITTEN = (name: string) => new RegExp(`^rooms/${ROOM}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
+const USAGE = `usage: house agent run '{"runs":[{"room":"<handle>","agent_function_id":"<id>","payload":"<brief>"}]}', "room" left out for a Run with no Room, whose document goes into your User's Private Room, each Run also taking repository, code, branch and worktree_path, or house agent run '{"refs":["<Run document>"]}' to wait again, each by its d_ reference or Room path; - reads them from stdin`;
+const WRITTEN = (name: string, room = ROOM) => new RegExp(`^rooms/${room}/house/agent-runs/${name}/\\d{4}-\\d{2}-\\d{2}-\\d{6}(-\\d+)?\\.md$`, 'u');
 
 interface Command {
   pid: number;
@@ -222,6 +223,68 @@ it("writes each Run's document through update, naming its Agent Function by its 
   });
   expect(starts).toEqual([]);
   await until(() => waitings(hosted.house.connections.at(-1)!).find((waiting) => waiting.wait === wait && waiting.runs.length === 0));
+});
+
+it("writes a Run that names no Room into the Private Room, in its Agent Function's folder, saying it has no Room, which one started from the Private Room and one in another Room do not say, and ends once all are idle with exit 0", async () => {
+  const hosted = await hostKit();
+  const held = holding(hosted);
+  const bridge = await bridgeOf(hosted);
+
+  const command = agentRun(hosted, { runs: [ALONE, { ...REVIEW, room: 'private' }, REVIEW, { ...ALONE, repository: 'https://example.com/garden.git', code: 'main' }] }, bridge);
+
+  const documents = await written(held, 4);
+  const [alone, riding, review, placed] = documents;
+  for (const document of [alone, riding, placed]) expect(document).toMatch(WRITTEN('review', 'private'));
+  expect(review).toMatch(WRITTEN('review'));
+  expect(held.writes.map(({ content }) => content)).toEqual([
+    `---\n---\n- **Agent function**: ${REVIEW_ID}\n- [x] No Room\n\n---\nthe diff`,
+    `---\n---\n- **Agent function**: ${REVIEW_ID}\n\n---\nthe diff`,
+    `---\n---\n- **Agent function**: ${REVIEW_ID}\n\n---\nthe diff`,
+    `---\n---\n- **Agent function**: ${REVIEW_ID}\n- [x] No Room\n- **Repository**: https://example.com/garden.git\n- **Code**: main\n\n---\nthe diff`,
+  ]);
+  expect(held.asked).toEqual(['private', ROOM].map((room) => ({ op: 'room_agents', room, long: true })));
+  const ids = documents.map((_document, index) => run(index + 1));
+  await named(hosted, ids);
+  expect(held.finds).toEqual([{ refs: documents, session: 'agent-session-1' }]);
+  for (const [index, id] of ids.entries()) told(hosted, id, 'idle', { name: `rev-${index + 1}` });
+  const lines = (end: string) => documents.map((document, index) => `rev-${index + 1} ${document}${end}\n`).join('');
+  expect(await command.ended).toEqual({ status: 0, stdout: `${documents.join('\n')}\n${lines('')}${lines(' idle')}`, stderr: '' });
+});
+
+it("files a Run with no Room under the name of an Agent Function the Private Room does not list, as its Agent's details answer it, reading them once, and leaves an id no Agent holds to House's refusal", async () => {
+  const hosted = await hostKit();
+  const held = holding(hosted);
+  const [first, second, digest, tidy, unknown] = [run(31), run(32), run(33), run(34), run(35)];
+  const agents = new Map([[first, []], [second, [{ agent_function_id: digest, name: 'digest' }, { agent_function_id: tidy, name: 'Tidy up' }]]]);
+  const roomAgents = hosted.tools.agent!;
+  hosted.tools.agent = (args, request) => {
+    if (args.op !== 'list') return roomAgents(args, request);
+    held.asked.push(args);
+    const page = args.cursor === undefined ? { agents: [{ id: first, name: 'Helper' }], next_cursor: 'more' } : { agents: [{ id: second, name: 'Editor' }] };
+    return { content: [{ type: 'text', text: stringify(page) }] };
+  };
+  const details: unknown[] = [];
+  hosted.tools.info = (args) => {
+    details.push(args);
+    const functions = agents.get(args.path as string)!;
+    return { content: [{ type: 'text', text: stringify({ kind: 'agent', agent: args.path, ...(functions.length === 0 ? {} : { agent_functions: functions }) }) }] };
+  };
+  const refusal = `not_found: no Agent Function of yours is ${unknown}`;
+  held.refusing.set(2, refusal);
+  const bridge = await bridgeOf(hosted);
+
+  const command = agentRun(hosted, { runs: [digest, tidy, unknown].map((id) => ({ ...ALONE, agent_function_id: id })) }, bridge);
+
+  const [digested, tidied] = await written(held, 2);
+  expect(digested).toMatch(WRITTEN('digest', 'private'));
+  expect(tidied).toMatch(WRITTEN('Tidy up', 'private'));
+  await until(() => command.stdout() === `${digested}\n${tidied}\nruns[2] refused: ${refusal}\n`);
+  expect(held.asked).toEqual([
+    { op: 'room_agents', room: 'private', long: true },
+    { op: 'list', long: true },
+    { op: 'list', long: true, cursor: 'more' },
+  ]);
+  expect(details).toEqual([first, second].map((path) => ({ path, long: true })));
 });
 
 it("prints House's refusal of an id the Room lists no Agent Function by, and writes a Run of a renamed one into the folder of its new name", async () => {
@@ -933,7 +996,10 @@ it.each([
     [JSON.stringify({ runs: [REVIEW, { room: ROOM, agent_function: 'review', payload: 'the diff' }] })],
     `runs[1] takes no "agent_function": name its Agent Function by its id in "agent_function_id", which house agent '{"op":"room_agents","room":"<handle>"}' lists; ${USAGE}`,
   ],
-  [[JSON.stringify({ runs: [{ room: ROOM, payload: 'the diff' }] })], `runs[0] names its "room" and "agent_function_id", and its "payload" is text; ${USAGE}`],
+  ...[{ room: ROOM, payload: 'the diff' }, { payload: 'the diff' }, { ...REVIEW, room: '' }, { ...REVIEW, room: null }, { ...ALONE, payload: 1 }].map((entry) => [
+    [JSON.stringify({ runs: [entry] })],
+    `runs[0] names its "agent_function_id", its "room" is a Room or left out, and its "payload" is text; ${USAGE}`,
+  ]),
   [['{"refs":[""]}'], `each of "refs" is a Run document; ${USAGE}`],
   [[JSON.stringify({ refs: Array.from({ length: 1001 }, () => WAITED_RUN) })], 'house agent run waits on at most 1000 Runs at once'],
   [['{"refs":["rev-1"]}', '--wait'], USAGE],
