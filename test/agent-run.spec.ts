@@ -637,7 +637,7 @@ it.each([
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 4);
 
   connection.transport.pause();
-  for (const pid of processesOf(accountOf(hosted.home))) process.kill(pid, 'SIGTERM');
+  for (const pid of [hosted.kit.pid, ...processesOf(accountOf(hosted.home)).filter((pid) => pid !== hosted.kit.pid)]) process.kill(pid, 'SIGTERM');
   await until(() => processesOf(accountOf(hosted.home)).every((pid) => pid === hosted.kit.pid));
   await settle();
   connection.transport.resume();
