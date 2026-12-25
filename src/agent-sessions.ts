@@ -169,6 +169,8 @@ const QUIET: SessionState = {
 
 // A reader tells a working run from a stopped one by the minute, and House keeps no finer figure, so a run reports no oftener.
 const ACTIVITY_REPORT_MS = 60_000;
+// Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
+export const STOPPED_MS = 61_000;
 
 class NotStarted extends Error {}
 
@@ -378,6 +380,7 @@ interface Running {
   bridge: Bridge;
   sessionId: string;
   killed: boolean;
+  forced?: true;
   reader: Reader;
   work: Work;
   route: LaunchRoute;
@@ -539,8 +542,10 @@ export class AgentSessions {
       if (call.kind === 'interrupt') {
         agentSession.interrupts++;
         agentSession.interrupted.abort();
-        for (const turn of agentSession.turns) {
-          if (turn.id !== call.turn_id || turn.stopped) continue;
+        // The cancel ends every turn the harness holds, so a Stop that names one of them stops them all.
+        const named = [...agentSession.turns].some((turn) => turn.id === call.turn_id);
+        for (const turn of named ? agentSession.turns : []) {
+          if (turn.stopped) continue;
           turn.stopped = true;
           this.note(agentSession, { stopped: turn.id });
         }
@@ -763,6 +768,7 @@ export class AgentSessions {
     for (const { upload } of repeating.images.values()) upload();
     await taken.goOn();
     void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
+    this.endStopped(agentSession);
   }
 
   private leftBehind(agentSession: AgentSession, unreached: readonly string[], unanswered: Record<string, object>, left: [string, object][]): void {
@@ -1112,19 +1118,16 @@ export class AgentSessions {
     } catch (error) {
       outcome = error;
     }
-    const took = outcome === 'injected' || outcome === 'startedNewTurn';
+    const took = outcome === 'injected';
     const lost = !took && agentSession.kills === 0 && running.adapter.connection.signal.aborted;
     opened.resolve(took ? call.message_id : null);
-    if (agentSession.steering === steering && outcome === 'startedNewTurn' && agentSession.turn === null) this.begin(agentSession);
     const begun = agentSession.steering !== steering;
     if (!begun) agentSession.steering = null;
     if (outcome === 'promptRequired' || lost) {
       if (!lost) agentSession.unsteeredAt = moves;
       putBack();
     } else if (took) {
-      if (outcome === 'injected') {
-        for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
-      }
+      for (const turn of agentSession.turns) turn.steered ||= turn.prompted;
       const result: KitCallResult = call.first === true && running.sessionId !== call.harness_session_id ? { harness_session_id: running.sessionId } : {};
       if (agentSession.repeating === null) this.kit.calls.keepResult(call.input_id, result);
       if (begun) {
@@ -1273,9 +1276,21 @@ export class AgentSessions {
     const turn = [...agentSession.turns].find((held) => held.id === turnId);
     if (turn === undefined) return;
     await this.cancel(agentSession);
-    if (turn.prompted || agentSession.running?.work.runsTurn() !== false) return;
+    if (turn.prompted || agentSession.running?.work.runsTurn() !== false) return this.endStopped(agentSession);
     this.note(agentSession, { ended: turn.id });
     this.end(agentSession, turn, null);
+  }
+
+  // Ends the process of a stopped turn still open after the time given it, not as a kill: the turn ends stopped and the chat resumes.
+  private endStopped(agentSession: AgentSession): void {
+    const running = agentSession.running;
+    const open = [...agentSession.turns].filter((turn) => turn.stopped);
+    if (running === null || open.length === 0) return;
+    setTimeout(() => {
+      if (this.leaving || agentSession.running !== running || open.every((turn) => turn.ended)) return;
+      running.forced = true;
+      running.adapter.kill();
+    }, STOPPED_MS).unref();
   }
 
   private async cancel(agentSession: AgentSession): Promise<void> {
@@ -1682,9 +1697,9 @@ export class AgentSessions {
     for (const event of agentSession.early.splice(0)) this.event(agentSession, event);
   }
 
-  private endExited(agentSession: AgentSession, turn: Turn, { killed }: Running, cause: string): void {
+  private endExited(agentSession: AgentSession, turn: Turn, { killed, forced }: Running, cause: string): void {
     if (killed) this.cut(agentSession, turn);
-    else this.end(agentSession, turn, { failure: 'exited', cause });
+    else this.end(agentSession, turn, forced && turn.stopped ? null : { failure: 'exited', cause });
   }
 
   private cut(agentSession: AgentSession, turn: Turn): void {

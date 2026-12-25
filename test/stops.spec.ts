@@ -1,0 +1,80 @@
+import type { Turn } from '@agentshouse/session-content';
+import { fileURLToPath } from 'node:url';
+import { expect, it } from 'vitest';
+import { idOf, settle, until } from './double.ts';
+import { lastCall, type Hosted } from './environment.ts';
+import { CLAUDE, CODEX, ended, gate, hostedOn, started, stopped } from './holders.ts';
+
+const FAST_STOPS = ['--import', fileURLToPath(new URL('./fast-stops.ts', import.meta.url))];
+
+async function turns(hosted: Hosted, count: number): Promise<{ said: string; failed: string | undefined }[]> {
+  const ends = await until(() => (ended(hosted).length >= count ? ended(hosted) : undefined));
+  return ends.map((end) => {
+    const { content, failed } = end.body as { content: Turn; failed?: string };
+    return { said: content.parts.map((part) => (part.type === 'text' ? part.text : '')).join(''), failed };
+  });
+}
+
+async function prompted(hosted: Hosted): Promise<{ text: unknown; pid: unknown }[]> {
+  return (await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt').map(({ text, pid }) => ({ text, pid }));
+}
+
+async function stopping(hosted: Hosted): Promise<void> {
+  await gate(hosted, 'hold-stop');
+  hosted.call({ kind: 'message', text: '@say before\n@wait', first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/cancel'));
+}
+
+it.each([CODEX, CLAUDE])('ends the process of a %s turn still open a minute after its Stop, as a stopped turn, and sends the waiting message to the resumed session', async (kind) => {
+  const hosted = await hostedOn(kind, { node: FAST_STOPS });
+  await stopping(hosted);
+
+  hosted.call({ kind: 'message', text: '@say after', first: false });
+  const after = lastCall();
+
+  expect(await turns(hosted, 2)).toEqual([{ said: 'before', failed: undefined }, { said: 'after', failed: undefined }]);
+  expect(await hosted.result(after)).toEqual({});
+  const [first, second] = await prompted(hosted);
+  expect([first!.text, second!.text]).toEqual(['@say before\n@wait', '@say after']);
+  expect(second!.pid).not.toBe(first!.pid);
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/resume' && entry.pid === second!.pid)).toHaveLength(1);
+});
+
+it.each([CODEX, CLAUDE])('gives a %s turn stopped before a restart the same minute from the next Kit', async (kind) => {
+  const hosted = await hostedOn(kind);
+  await stopping(hosted);
+
+  await stopped(hosted);
+  hosted.node = FAST_STOPS;
+  await started(hosted);
+
+  expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: undefined }]);
+  hosted.call({ kind: 'message', text: '@say after', first: false });
+  expect(await turns(hosted, 2)).toEqual([{ said: 'before', failed: undefined }, { said: 'after', failed: undefined }]);
+});
+
+it.each([CODEX, CLAUDE])('stops every turn %s holds open when a Stop names one of them, so that none goes on by itself', async (kind) => {
+  const hosted = await hostedOn(kind);
+  hosted.call({ kind: 'message', text: '@ended\n@started\n@gate go\n@ended\n@fail Overloaded', first: false });
+  const second = await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start')[1]);
+
+  hosted.call({ kind: 'interrupt', turn_id: idOf(second, 'turn') });
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/cancel'));
+  await gate(hosted, 'go');
+
+  expect((await turns(hosted, 2)).map(({ failed }) => failed)).toEqual([undefined, undefined]);
+  await settle();
+  expect((await prompted(hosted)).map(({ text }) => text)).toEqual(['@ended\n@started\n@gate go\n@ended\n@fail Overloaded']);
+});
+
+it.each([CODEX, CLAUDE])('leaves a stopped %s turn whose process ends by itself the failure it is', async (kind) => {
+  const hosted = await hostedOn(kind);
+  await stopping(hosted);
+  const [first] = await prompted(hosted);
+
+  process.kill(first!.pid as number, 'SIGKILL');
+
+  expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: 'exited' }]);
+});
