@@ -790,7 +790,7 @@ export class AgentSessions {
     const adapter: Adapter = { ...process, held, initialized: {} as InitializeResponse };
     const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory, setBefore: new Map() };
     agentSession.running = running;
-    await taken.repeated;
+    await held.answering(taken.repeated);
     const turns = [...agentSession.turns].map((turn) => turn.id);
     const untellable = repeating.unconfirmed.some((name) => name.startsWith('turns/') && handed.unanswered?.[name] === undefined);
     if (turns.join() !== handed.turns.join() || untellable) throw new Error('its process holder’s log does not lead to what the earlier Kit recorded');
@@ -802,7 +802,7 @@ export class AgentSessions {
     agentSession.adopted = agentSession.reports;
     agentSession.restedAt = agentSession.idleSince = Date.now();
     for (const { upload } of repeating.images.values()) upload();
-    await taken.goOn();
+    await held.answering(taken.goOn());
     void adapter.lost.then((cause) => this.exited(agentSession, running, cause));
     this.endStopped(agentSession);
   }

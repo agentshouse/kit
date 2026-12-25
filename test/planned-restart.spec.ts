@@ -647,6 +647,25 @@ it('leaves well inside twenty seconds though a process holder reads nothing', as
   await killed(hosted);
 });
 
+it('connects to House though a process holder still reads nothing, that chat alone not taken over', async () => {
+  const hosted = await claude();
+  const [holder] = holdersOf(hosted.home);
+  directed(hosted, '@say first');
+  await until(() => ended(hosted)[0]);
+  const harness = (await until(async () => (await hosted.adapterLog()).find(({ method }) => method === 'session/prompt'))).pid as number;
+  process.kill(holder!.pid, 'SIGSTOP');
+
+  await next(hosted);
+
+  takenOver(hosted);
+  expect(hosted.kit.stderr()).toContain('kit: Session agent-session-1 was not taken over: its process holder did not answer');
+  await noneHeld(hosted.home);
+  await until(() => !alive(harness));
+  directed(hosted, '@say resumed');
+  expect(outcome((await until(() => ended(hosted)[1])).body)).toEqual({ text: 'resumed' });
+  await killed(hosted);
+});
+
 it('ends for the release an update call placed, though a chat it waited for could not start', async () => {
   const hosted = await hostKit([{ harness: CLAUDE }]);
   await serveRelease(hosted, await released(PLACED));
