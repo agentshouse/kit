@@ -541,8 +541,10 @@ export class AgentSessions {
       if (call.kind === 'interrupt') {
         agentSession.interrupts++;
         agentSession.interrupted.abort();
-        for (const turn of agentSession.turns) {
-          if (turn.id !== call.turn_id || turn.stopped) continue;
+        // The cancel ends every turn the harness holds, so a Stop that names one of them stops them all.
+        const named = [...agentSession.turns].some((turn) => turn.id === call.turn_id);
+        for (const turn of named ? agentSession.turns : []) {
+          if (turn.stopped) continue;
           turn.stopped = true;
           this.note(agentSession, { stopped: turn.id });
         }

@@ -1,7 +1,7 @@
 import type { Turn } from '@agentshouse/session-content';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { idOf, until } from './double.ts';
+import { idOf, settle, until } from './double.ts';
 import { lastCall, type Hosted } from './environment.ts';
 import { CLAUDE, CODEX, ended, gate, hostedOn, started, stopped } from './holders.ts';
 
@@ -53,4 +53,18 @@ it.each([CODEX, CLAUDE])('gives a %s turn stopped before a restart the same minu
   expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: undefined }]);
   hosted.call({ kind: 'message', text: '@say after', first: false });
   expect(await turns(hosted, 2)).toEqual([{ said: 'before', failed: undefined }, { said: 'after', failed: undefined }]);
+});
+
+it.each([CODEX, CLAUDE])('stops every turn %s holds open when a Stop names one of them, so that none goes on by itself', async (kind) => {
+  const hosted = await hostedOn(kind);
+  hosted.call({ kind: 'message', text: '@ended\n@started\n@gate go\n@ended\n@fail Overloaded', first: false });
+  const second = await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start')[1]);
+
+  hosted.call({ kind: 'interrupt', turn_id: idOf(second, 'turn') });
+  await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'session/cancel'));
+  await gate(hosted, 'go');
+
+  expect((await turns(hosted, 2)).map(({ failed }) => failed)).toEqual([undefined, undefined]);
+  await settle();
+  expect((await prompted(hosted)).map(({ text }) => text)).toEqual(['@ended\n@started\n@gate go\n@ended\n@fail Overloaded']);
 });
