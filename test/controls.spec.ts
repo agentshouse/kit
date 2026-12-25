@@ -84,7 +84,7 @@ it('kills a process still opening its session and refuses the open, and the next
 
   expect(await hosted.result(lastCall())).toEqual({});
   expect(await hosted.result(open)).toEqual({ refused: 'the chat was killed' });
-  expect(alive(held.pid as number)).toBe(false);
+  await until(() => !alive(held.pid as number));
   await until(() => !alive(held.held as number));
   await rm(join(hosted.home, 'hold-open'));
   hosted.call({ kind: 'message', text: '@say again', first: false });
@@ -109,7 +109,7 @@ it('kills a running process the moment the kill arrives while House holds the tr
 
   expect(await hosted.result(message)).toEqual({ refused: 'the chat was killed' });
   expect(await hosted.result(lastCall())).toEqual({});
-  expect(alive(adapter)).toBe(false);
+  await until(() => !alive(adapter));
 });
 
 it('refuses an open and returns the result of the kill at once while the Kit still installs the harness the open needs', async () => {

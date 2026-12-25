@@ -11,21 +11,39 @@ permissions:
   id-token: write
 
 concurrency:
-  group: publish
+  group: ${{ github.ref == 'refs/heads/main' && 'publish' || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: docker compose run --rm -T -e KIT_TEST_PART=${{ matrix.part }}/${{ strategy.job-total }} test
+  root-and-windows:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: docker compose run --rm -T test npm run build
+      - run: docker compose run --rm -T root
+      - run: docker compose run --rm -T root-refused
+      - run: docker compose run --rm -T windows
   publish:
+    needs: [test, root-and-windows]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Test
-        run: |
-          set -euo pipefail
-          docker compose run --rm -T test sh -c 'npm test && npm run build'
-          docker compose run --rm -T root
-          docker compose run --rm -T root-refused
-          docker compose run --rm -T windows
+      - name: Build
+        run: docker compose run --rm -T test npm run build
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.1

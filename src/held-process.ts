@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readdir, rm, rmdir } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import { basename, dirname, extname, join } from 'node:path';
+import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { connected } from './bridge-wait.ts';
 import type { Message } from './events.ts';
@@ -189,8 +190,8 @@ export class HeldProcess {
     this.runsOn = true;
     await this.acting;
     holdsNoMore(this.pid, true);
-    await new Promise<void>((resolve) => this.socket.end(resolve));
-    this.socket.destroy();
+    this.socket.resume().end();
+    await finished(this.socket).catch(() => undefined);
   }
 
   kill(): void {

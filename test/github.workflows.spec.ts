@@ -19,3 +19,11 @@ it('takes every action at one commit', () => {
   expect(workflows).toContain('publish.yml');
   expect(steps.flatMap(({ name, uses }) => (uses === undefined || PINNED_ACTION.test(uses) ? [] : [`${name}: ${uses}`]))).toEqual([]);
 });
+
+it('publishes from main alone, once every other job of its run is green', () => {
+  const { jobs } = parse(readFileSync(new URL('publish.yml', WORKFLOWS), 'utf8')) as { jobs: Record<string, { if?: string; needs?: string[] }> };
+  const { publish, ...checks } = jobs;
+
+  expect(publish?.if).toBe("github.ref == 'refs/heads/main'");
+  expect(publish?.needs?.toSorted()).toEqual(Object.keys(checks).toSorted());
+});
