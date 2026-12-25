@@ -357,6 +357,23 @@ async function owedIn(key: string): Promise<boolean> {
   return Object.values(manifest?.files ?? {}).some((entry) => entry.due !== undefined);
 }
 
+type Locked = (ref: string, write: () => Promise<string | null>) => Promise<string | null>;
+
+interface DueRead {
+  ref: string;
+  root: string;
+  folder: string;
+  key: string | null;
+}
+
+interface Reading {
+  next: () => Promise<DueRead | undefined>;
+  caller: Caller;
+  every: boolean;
+  deadline: number;
+  until: number | undefined;
+}
+
 interface Fetched {
   path: string;
   revision: string;
@@ -957,6 +974,15 @@ export class LocalCopies {
   private readonly owed = new Map<string, Fetching>();
   private checking: string | null = null;
   private sweeping = false;
+  private readonly unreadRooms = new Set<string>();
+  private readonly ahead = new Set<string>();
+  private roomsQueued = 0;
+  private readingRooms = false;
+  private staffed: (() => void) | null = null;
+  private readonly readHere = new Set<string>();
+  private asks = 0;
+  private readonly newestAsk = new Map<string, number>();
+  private reached: ReadonlyMap<string, string> | null = null;
   private readonly queues = new Map<string, Promise<unknown>>();
   // How often each lock was taken and given back.
   private readonly holds = new Map<string, number>();
@@ -1005,6 +1031,11 @@ export class LocalCopies {
     this.first.clear();
     this.owed.clear();
     this.instructedFrom.clear();
+    this.unreadRooms.clear();
+    this.ahead.clear();
+    this.readHere.clear();
+    this.newestAsk.clear();
+    this.reached = null;
     const folders = await readFile(join(home, FOLDERS), 'utf8').catch(() => null);
     if (folders !== null) for (const [ref, folder] of Object.entries(JSON.parse(folders) as Record<string, RoomFolder>)) this.folders.set(ref, folder);
     for (const name of (await readdir(join(home, RECORDS)).catch(() => [])).filter((held) => held.endsWith('.json'))) {
@@ -1378,6 +1409,7 @@ export class LocalCopies {
     this.privateRoom = answer.rooms.find((room) => room.room_handle === PRIVATE)?.room_ref ?? null;
     const rooms = keepsCopies() ? answer.rooms : answer.rooms.map((room) => (room.level === 'keep' ? { ...room, level: UNKEPT } : room));
     this.kept = new Set(rooms.flatMap((room) => (room.level === 'keep' ? [room.room_ref] : [])));
+    this.reached = new Map(rooms.map((room) => [room.room_ref, room.room_handle]));
     return rooms;
   }
 
@@ -1505,7 +1537,7 @@ export class LocalCopies {
       return { deadline, until: refreshing || this.busySince === null ? deadline : Date.now() };
     };
     const unwritten = [
-      ...(await this.foldered(reached, new Set(synced.keys()), refreshing, caller, busy, reads)),
+      ...(await this.foldered(reached, new Set(synced.keys()), refreshing, caller, busy, notice, reads)),
       ...(refreshing || notice === null || notice === this.privateRoom ? await this.ownFoldersInstructed(reads().until) : []),
     ];
     if (refreshing) said.push(...unwritten);
@@ -1735,12 +1767,14 @@ export class LocalCopies {
       if (held.room === undefined) return { directory: held.session ?? agentFolder(agentId), name: null, code };
       await this.entered(held.room).catch(logged);
       const directory = (await this.roomFolderOf(held.room)) ?? (await this.arrived(await this.roomReached(held.room, held.run !== undefined), killed));
+      await unlessAborted(this.readSinceStart(held.room), killed);
       if (directory !== held.session) await this.exclusive(PLACES, () => this.savePlace(agentSession, { ...held, session: directory }));
       return { directory, name: null, code };
     }
     const reached = opening.room_ref === null ? null : await this.roomReached(opening.room_ref, opening.run !== undefined);
     if (reached !== null) await this.entered(reached.room_ref).catch(logged);
     const directory = reached === null ? (launchDirectory(held) ?? (await this.ownFolder(opening.name))) : await this.arrived(reached, killed);
+    if (reached !== null) await unlessAborted(this.readSinceStart(reached.room_ref), killed);
     const repository = opening.run?.repository ?? null;
     const code =
       held.run?.code ??
@@ -1760,6 +1794,39 @@ export class LocalCopies {
       }),
     );
     return { directory, name: opening.run?.name ?? opening.name, code: code ?? null };
+  }
+
+  async instructionsCurrent(agentSession: string, killed: AbortSignal): Promise<void> {
+    const room = this.places.get(agentSession)?.room;
+    if (room !== undefined) await unlessAborted(this.readSinceStart(room), killed);
+  }
+
+  private async readSinceStart(ref: string): Promise<void> {
+    if (this.readHere.has(ref)) return;
+    const room = await this.roomNow(ref);
+    if (room === null) return;
+    this.unreadRooms.delete(ref);
+    const unwritten = await this.instructed(room.folder, room.key, room.root, this.owner, (locking, writing) => this.exclusive(`${ROOMS}${locking}`, writing));
+    if (unwritten !== null) logged(unwritten);
+  }
+
+  private async roomNow(ref: string): Promise<DueRead | null> {
+    const handle = this.reached === null ? undefined : this.reached.get(ref);
+    if (this.reached !== null && handle === undefined) return null;
+    const key = `${ROOMS}${ref}`;
+    const copy = this.copies.get(key);
+    if (copy !== undefined && (await exists(copy.repository))) return earlier(copy) ? null : { ref, root: rootOf(handle ?? copy.room_handle), folder: copy.repository, key };
+    const record = this.folders.get(ref);
+    if (record === undefined || record.lost === true) return null;
+    return { ref, root: rootOf(handle ?? record.name), folder: join(heldRooms(), record.name), key: null };
+  }
+
+  private outrun(ref: string, key: string | null, folder: string, asked: number): boolean {
+    const record = this.folders.get(ref);
+    const stands = key !== null ? this.copies.get(key)?.repository : record === undefined || record.lost === true ? undefined : join(heldRooms(), record.name);
+    if (stands !== folder || this.reached?.has(ref) === false || (this.newestAsk.get(ref) ?? 0) > asked) return true;
+    this.newestAsk.set(ref, asked);
+    return false;
   }
 
   async resumes(agentSession: string, agentId: string): Promise<void> {
@@ -1872,10 +1939,10 @@ export class LocalCopies {
     this.places.set(agentSession, place);
   }
 
-  private async instructed(directory: string, key: string | null, root: string, caller: Caller): Promise<string | null> {
+  private async instructed(directory: string, key: string | null, root: string, caller: Caller, locked?: Locked): Promise<string | null> {
     const started = Date.now();
     try {
-      return await this.written(directory, key, root, caller, roomSkillsReading());
+      return await this.written(directory, key, root, caller, roomSkillsReading(), locked);
     } catch (error) {
       return error instanceof SkillsUnanswered ? error.message : `${root}: AGENTS.md kept as it was: ${houseCause(error)}`;
     } finally {
@@ -1889,17 +1956,20 @@ export class LocalCopies {
     root: string,
     caller: Caller,
     reading: RoomSkillsReading,
-    locked: (ref: string, write: () => Promise<string | null>) => Promise<string | null> = (_ref, write) => write(),
+    locked: Locked = (_ref, write) => write(),
     until?: number,
   ): Promise<string | null> {
     const ref = key === null ? [...this.folders].find(([, { name }]) => join(heldRooms(), name) === folder)?.[0] : key.slice(ROOMS.length);
     // Taken before the read, so a change that lands while House answers is read again; a read that fails leaves no mark standing.
     if (ref !== undefined) this.instructedFrom.delete(ref);
     const started = Date.now();
+    const asked = ++this.asks;
     const from = ref === undefined ? null : await this.madeFrom(ref, root.slice(ROOMS.length), folder);
     const { text: read, approved } = await caller.instructions(root, until);
     const text = linkedFrom(`${root}/AGENTS.md`, shownAt(folder), read);
     const write = async () => {
+      // A read asked later has written the Room already, or the Room left this folder while House answered.
+      if (ref !== undefined && this.outrun(ref, key, folder, asked)) return null;
       if (key === null) {
         const record = ref === undefined ? undefined : this.folders.get(ref);
         if (ref === undefined || record === undefined) {
@@ -1916,7 +1986,8 @@ export class LocalCopies {
       return this.skilled(folder, key, root, manifest, approved, reading);
     };
     const unskilled = ref === undefined ? await write() : await locked(ref, write);
-    if (ref !== undefined && from !== null && unskilled === null) {
+    if (ref !== undefined && this.newestAsk.get(ref) === asked) this.readHere.add(ref);
+    if (ref !== undefined && from !== null && unskilled === null && this.newestAsk.get(ref) === asked) {
       const settles = Math.max(this.toldAt.get(ref) ?? 0, this.toldAt.get(this.privateRoom ?? '') ?? 0) + TOLD_LAG_MS;
       const again = started < settles ? settles : null;
       this.instructedFrom.set(ref, { from, again });
@@ -2220,6 +2291,7 @@ export class LocalCopies {
     every: boolean,
     caller: Caller,
     busy: string | null,
+    notice: string | null,
     // No read is begun after the deadline, and a busy one is not asked again after the time until.
     reads: () => { deadline: number; until: number },
   ): Promise<string[]> {
@@ -2274,22 +2346,39 @@ export class LocalCopies {
       }
     }
     await this.savedFolders();
+    if (!every) {
+      this.readLater(due.map(({ ref }) => ref), notice);
+      return lines;
+    }
+    for (const { ref } of due) this.unreadRooms.delete(ref);
+    // Rooms with no mark go first, so what one pass ran out of time for is read by the next. Rooms that got no answer go last, the longest unanswered first, so they hold back none of the others.
+    due.sort((left, right) => (this.unheard.get(left.ref) ?? 0) - (this.unheard.get(right.ref) ?? 0) || Number(this.instructedFrom.has(left.ref)) - Number(this.instructedFrom.has(right.ref)));
+    let next = 0;
+    return [...lines, ...(await this.readRooms({ next: async () => due[next++], caller, every, ...reads() }))];
+  }
+
+  private async readRooms({ next, caller, every, deadline, until }: Reading): Promise<string[]> {
     const unread = new Map<string, string[]>();
     const unskilled: string[] = [];
-    const { deadline, until } = reads();
+    let queued = this.roomsQueued;
     let reading = roomSkillsReading(until);
     // Once House stays busy or the time is up, the Rooms left keep what they hold and are read at a later pass.
     let stopped: string | null = null;
     let answered = 0;
+    let taken = 0;
     const kept = (cause: string, ref: string, root: string) => {
       this.instructedFrom.delete(ref);
       unread.set(cause, [...(unread.get(cause) ?? []), root]);
     };
-    // Rooms with no mark go first, so what one pass ran out of time for is read by the next. Rooms that got no answer go last, the longest unanswered first, so they hold back none of the others.
-    due.sort((left, right) => (this.unheard.get(left.ref) ?? 0) - (this.unheard.get(right.ref) ?? 0) || Number(this.instructedFrom.has(left.ref)) - Number(this.instructedFrom.has(right.ref)));
-    await eachAtOnce(due, async ({ ref, root, folder, key }) => {
+    const one = async ({ ref, root, folder, key }: DueRead) => {
+      taken++;
       if (stopped === null && Date.now() >= deadline) stopped = READ_TOO_LONG;
       if (stopped !== null) return kept(stopped, ref, root);
+      // A Room queued meanwhile may have changed its skills since they were read.
+      if (queued !== this.roomsQueued) {
+        queued = this.roomsQueued;
+        reading = roomSkillsReading(until);
+      }
       const write = () => this.written(folder, key, root, caller, reading, (locking, writing) => this.exclusive(`${ROOMS}${locking}`, writing), until);
       try {
         const unwritable = await write().catch((error: unknown) => {
@@ -2314,16 +2403,74 @@ export class LocalCopies {
         if (skills) unskilled.push(error.message);
         else kept(cause, ref, root);
       }
-    }, INSTRUCTIONS_AT_ONCE);
+    };
+    const working = new Set<Promise<void>>();
+    const work = async () => {
+      for (let room = await next(); room !== undefined; room = await next()) await one(room);
+    };
+    const staff = () => {
+      while (working.size < INSTRUCTIONS_AT_ONCE) {
+        const worker: Promise<void> = work().finally(() => working.delete(worker));
+        working.add(worker);
+      }
+    };
+    staff();
+    // A read queued while one is slow is taken beside it, not after it.
+    if (!every) this.staffed = staff;
+    while (working.size > 0) await Promise.all(working);
+    if (!every) this.staffed = null;
     // Only a Room that was answered ends the spell, and a pass that got an answer about none of those it asked for waits longer.
-    if (due.length > 0 && answered === 0) this.retryAt = this.retryLater();
+    if (taken > 0 && answered === 0) this.retryAt = this.retryLater();
     else {
       if (answered > 0) this.busySince = null;
       this.retryAt = stopped === null ? 0 : Date.now() + RETRY_FIRST_MS;
     }
     await this.savedFolders();
-    for (const [cause, roots] of unread) lines.push(`${roots.sort().join(', ')}: AGENTS.md kept as it was: ${cause}`);
+    const lines = [...unread].map(([cause, roots]) => `${roots.sort().join(', ')}: AGENTS.md kept as it was: ${cause}`);
     return [...lines, ...unskilled.sort()];
+  }
+
+  // Read after the pass, outside the chain a notice waits in: the Room House told of first, then the Rooms with a chat.
+  private readLater(refs: readonly string[], notice: string | null): void {
+    if (refs.length === 0) return;
+    for (const ref of refs) this.unreadRooms.add(ref);
+    if (notice !== null && this.unreadRooms.has(notice)) this.ahead.add(notice);
+    this.roomsQueued++;
+    this.staffed?.();
+    this.readUnread();
+  }
+
+  private readUnread(): void {
+    if (this.readingRooms || this.unreadRooms.size === 0) return;
+    this.readingRooms = true;
+    const started = Date.now();
+    // A House that was too busy at the last read is asked once about each Room.
+    const until = this.busySince === null ? undefined : started;
+    void this.readRooms({ next: () => this.nextUnread(), caller: this.owner, every: false, deadline: Number.POSITIVE_INFINITY, until })
+      .then((lines) => {
+        lines.forEach(logged);
+        this.retryRefused(false);
+        this.wakeForOwed(started);
+      })
+      .catch(logged)
+      .finally(() => {
+        this.readingRooms = false;
+        this.readUnread();
+      });
+  }
+
+  private async nextUnread(): Promise<DueRead | undefined> {
+    while (this.unreadRooms.size > 0) {
+      const chats = new Set([...this.places.values()].map(({ room }) => room));
+      const order = (ref: string) => [this.ahead.has(ref) ? 0 : 1, chats.has(ref) ? 0 : 1, this.unheard.get(ref) ?? 0, this.instructedFrom.has(ref) ? 1 : 0];
+      const before = (left: number[], right: number[]) => left.map((value, index) => value - right[index]!).find((difference) => difference !== 0) ?? 0;
+      const ref = [...this.unreadRooms].reduce((first, other) => (before(order(other), order(first)) < 0 ? other : first));
+      this.unreadRooms.delete(ref);
+      this.ahead.delete(ref);
+      const room = await this.roomNow(ref);
+      if (room !== null) return room;
+    }
+    return undefined;
   }
 
   private async generatedAside(room: RoomIn, folder: string, record: Compared, named?: readonly string[]): Promise<string[]> {

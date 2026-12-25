@@ -1292,6 +1292,7 @@ export class AgentSessions {
       if (started || (call.first === true && session !== call.harness_session_id)) {
         result = { harness_session_id: session };
       }
+      await this.kit.copies.instructionsCurrent(agentSession.id, agentSession.killed.signal);
       prompt = await this.composed(agentSession, waiting);
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
