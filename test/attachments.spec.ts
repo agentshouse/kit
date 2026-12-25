@@ -328,3 +328,27 @@ it.each([
     expect(Date.now() - since).toBeGreaterThan(10_000);
   }
 });
+
+it('refuses a delete of an attachment its agent moved while the folder still held the earlier bytes', async () => {
+  const { hosted, notes } = await staged();
+  expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0 });
+  const seen = (await manifestOf(notes)).files['photos/one.jpg']!.revision;
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  notes.upload('photos/one.jpg', redrawn);
+  const release = holding(hosted);
+  const changed = house(hosted, '/', 'download');
+  await until(() => hosted.store.reading > 0 || undefined);
+  const moved = { op: 'move', path: 'rooms/notebook/photos/one.jpg', to: 'rooms/notebook/scans/one.jpg' };
+  expect(await house(hosted, '/', 'update', JSON.stringify({ changes: [moved] }))).toMatchObject({ status: 0, stderr: '' });
+
+  const removed = { op: 'delete', path: 'rooms/notebook/scans/one.jpg' };
+  expect(await house(hosted, '/', 'update', JSON.stringify({ changes: [removed] }))).toMatchObject({ status: 1 });
+  expect(notes.binaries.has('scans/one.jpg')).toBe(true);
+  expect((await manifestOf(notes)).files['scans/one.jpg']!.revision).toBe(seen);
+
+  release();
+  expect(await changed).toMatchObject({ status: 0 });
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0 });
+  expect(await readFile(join(notes.repository, 'scans/one.jpg'))).toEqual(redrawn);
+  expect((await manifestOf(notes)).files['scans/one.jpg']!.revision).toBe(notes.revision('scans/one.jpg'));
+});

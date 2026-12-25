@@ -1599,8 +1599,10 @@ export class LocalCopies {
               await put(join(copy.repository, from), join(copy.repository, path));
               await removed(copy.repository, from);
             }
+            const moved = files[from]!;
             delete files[from];
-            files[path] = { ...entry, revision: written.revision! };
+            // A file still waiting for newer bytes keeps the revision of those it holds, so a later change is judged against what was seen.
+            files[path] = moved.due === undefined ? { ...entry, revision: written.revision! } : { ...moved, due: { ...moved.due, revision: written.revision! } };
             changed = true;
           }
           continue;
