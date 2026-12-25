@@ -801,6 +801,53 @@ it('keeps a wait once where the Kit leaves while House still takes it', async ()
   expect(keeps).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
 });
 
+it('waits for a wait it is still handing House before it leaves', async () => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInForeground(hosted);
+  const release = Promise.withResolvers<void>();
+  const keeps: unknown[] = [];
+  hosted.house.route('POST', '/kit/waits/keep', async ({ body }) => {
+    keeps.push(body);
+    await release.promise;
+    return { body: {} };
+  });
+  told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
+  await until(() => keeps[0]);
+
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  await settle();
+  const leaving = alive(hosted.kit.pid);
+  release.resolve();
+  await hosted.kit.exited;
+
+  expect(leaving).toBe(true);
+});
+
+it('tells at its next start of a wait that counted as work whose command ended just before the Kit did, and keeps the other Run once', async () => {
+  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' }, node: ['--import', fileURLToPath(new URL('./slow-endings.ts', import.meta.url))] });
+  const [worked, other] = [9, 8].map((at) => `rooms/${ROOM}/house/agent-runs/review/2026-12-03-09000${at}.md`);
+  holding(hosted, { [worked!]: run(9), [other!]: run(8) });
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: `@job job-1 house agent run -\n@waits ${worked} ${other}\n@say waiting`, first: true });
+  await named(hosted, [run(9), run(8)]);
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+  told(hosted, run(9), 'working', { name: 'rev-9', work: true });
+  told(hosted, run(8), 'working', { name: 'rev-8', work: false });
+  await settle();
+  const command = (await until(async () => (await hosted.adapterLog()).find(({ waiting }) => waiting !== undefined))).waiting as number;
+
+  process.kill(command, 'SIGKILL');
+  await until(() => waitings(hosted.house.connections.at(-1)!).findLast((waiting) => waiting.runs.length === 0));
+  await settle();
+  expect(await records(hosted)).toEqual([{ conversation_id: 'agent-session-1', runs: [worked], closed: true }]);
+  await restarted(hosted, 'SIGTERM');
+
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(8)] }]);
+  const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(-1);
+  expect(report!.body).toEqual({ planned: true, waits: [{ session_id: 'agent-session-1', runs: [worked] }] });
+});
+
 async function changed(hosted: Hosted): Promise<void> {
   hosted.call({ kind: 'change_engine' });
   const change = lastCall();

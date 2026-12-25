@@ -52,7 +52,7 @@ import { unreached } from './hold.ts';
 import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { HandedOver, LaunchRoute } from './planned-restart.ts';
-import type { RunWaits } from './run-waits.ts';
+import { ENDING_MS, type RunWaits } from './run-waits.ts';
 import { asksSecret, formProperties, holdSecretInput } from './secret-input.ts';
 import { unserved } from './wire.ts';
 import { workFor, type Work } from './work.ts';
@@ -184,8 +184,6 @@ const ACTIVITY_REPORT_MS = 60_000;
 const UNSTORED_ANSWERS = 10;
 // Codex's adapter sets no limit of its own, so a stopped turn its harness never ends would hold the next message for good.
 export const STOPPED_MS = 61_000;
-// A Kit signalled with its AI processes can read their end before its own signal, so an end it did not cause is told only this long after.
-export const ENDING_MS = 1_250;
 // House gives up on the stop of one job after twenty seconds, so a harness that says nothing for fifteen is told of while House still listens.
 const JOB_STOP_MS = 15_000;
 
@@ -588,7 +586,7 @@ export class AgentSessions {
         }
       }
       const carried = () => (this.leaving ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call));
-      const handled = agentSession.queue.then(() => this.afterEnd(agentSession, carried));
+      const handled = agentSession.queue.then(() => (call.kind === 'take_out' ? carried() : this.afterEnd(agentSession, carried)));
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));
     }, agentSession.adopted);
@@ -1414,6 +1412,7 @@ export class AgentSessions {
     if (agentSession.running === null) return;
     agentSession.running.killed = true;
     agentSession.running.adapter.kill();
+    agentSession.running.ending?.now();
   }
 
   private async kill(agentSession: AgentSession): Promise<void> {
@@ -1632,7 +1631,7 @@ export class AgentSessions {
   private ending(agentSession: AgentSession, running: Running): Ending {
     if (running.ending === undefined) {
       const { promise: waited, resolve } = Promise.withResolvers<void>();
-      const untold = agentSession.turn !== null || this.kit.waits.holds(agentSession.id);
+      const untold = agentSession.turns.size > 0 || this.kit.waits.holds(agentSession.id);
       const timer = running.killed || running.adapter.killed() || !untold ? undefined : setTimeout(resolve, ENDING_MS);
       if (timer === undefined) resolve();
       running.ending = {

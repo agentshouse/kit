@@ -121,6 +121,9 @@ export async function endedWaits(): Promise<EndedWaits> {
   };
 }
 
+// A Kit signalled with its AI processes can read their end before its own signal, so an end it did not cause is told, and a record it ends forgotten, only this long after.
+export const ENDING_MS = 1_250;
+
 export class RunWaits {
   private readonly waits = new Map<string, Wait>();
   private readonly keeping = new Map<string, Promise<void>>();
@@ -245,7 +248,7 @@ export class RunWaits {
   }
 
   holds(agentSession: string): boolean {
-    return this.returning.has(agentSession) || [...this.waits.values()].some((wait) => wait.session === agentSession);
+    return (this.returning.get(agentSession)?.length ?? 0) > 0 || [...this.waits.values()].some((wait) => wait.session === agentSession);
   }
 
   async leave(agentSession: string, handOver: boolean): Promise<void> {
@@ -276,6 +279,7 @@ export class RunWaits {
   async leaveAll(runningOn: ReadonlySet<string>): Promise<void> {
     const agentSessions = new Set([...this.waits.values()].flatMap((wait) => (wait.session === null ? [] : [wait.session])));
     for (const agentSession of [...this.closed.keys(), ...this.returning.keys()]) agentSessions.add(agentSession);
+    const sending = [...this.keeping.values()];
     await Promise.all(
       [...agentSessions].map(async (agentSession) => {
         const waits = [...this.waits.values()].filter((wait) => wait.session === agentSession);
@@ -293,6 +297,7 @@ export class RunWaits {
         await this.unnamed(waits, runs);
       }),
     );
+    await Promise.all(sending);
   }
 
   stop(): void {
@@ -388,10 +393,17 @@ export class RunWaits {
     this.waits.delete(wait.id);
     this.held.send({ type: 'waiting', wait: wait.id, session: wait.session, runs: [] });
     if (wait.session === null) return;
+    const session = wait.session;
     const runs = wait.left ? {} : unworked(wait);
-    if (Object.keys(runs).length > 0) this.closed.set(wait.session, [...this.recentlyClosed(wait.session), { runs, at: Date.now() }]);
+    if (Object.keys(runs).length > 0) this.closed.set(session, [...this.recentlyClosed(session), { runs, at: Date.now() }]);
+    const working = wait.left ? [] : [...wait.documents].filter(([run]) => !Object.hasOwn(runs, run) && !wait.ended.has(run)).map(([, document]) => document);
+    if (working.length > 0) wait.records = wait.records.then(() => writeHome(recordOf(wait.id), { conversation_id: session, runs: working, closed: true } satisfies WaitRecord));
+    this.held.changed(session);
+    if (working.length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, ENDING_MS));
+      if (this.frozen) return;
+    }
     wait.records = wait.records.then(() => rm(join(kitHome(), recordOf(wait.id)), { force: true }));
-    this.held.changed(wait.session);
     await wait.records;
   }
 }

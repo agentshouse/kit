@@ -1,13 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
-import { hostKit, lastCall, outcome, type Hosted } from './environment.ts';
+import { emit, hostKit, lastCall, outcome, type Hosted } from './environment.ts';
+import { next } from './holders.ts';
 import { alive } from './kit.ts';
 
 const SLOW = { node: ['--import', fileURLToPath(new URL('./slow-endings.ts', import.meta.url))] };
 
-async function working(text: string): Promise<{ hosted: Hosted; session: string }> {
-  const hosted = await hostKit([{ harness: 'claude-agent-acp' }], SLOW);
+async function working(text: string, harness = 'claude-agent-acp'): Promise<{ hosted: Hosted; session: string }> {
+  const hosted = await hostKit([{ harness }], SLOW);
   hosted.call({ kind: 'open' });
   const { harness_session_id: session } = (await hosted.result(lastCall())) as { harness_session_id: string };
   hosted.call({ kind: 'message', text, first: true });
@@ -19,8 +20,16 @@ function ends(hosted: Hosted): unknown[] {
   return hosted.turns.filter((turn) => turn.path === '/kit/turns/end').map((turn) => outcome(turn.body));
 }
 
+async function prompted(hosted: Hosted): Promise<number> {
+  return (await until(async () => (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt'))).pid as number;
+}
+
+function exitsTold(hosted: Hosted): unknown[] {
+  return hosted.house.connections.at(-1)!.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false);
+}
+
 async function died(hosted: Hosted): Promise<void> {
-  const harness = (await until(async () => (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt'))).pid as number;
+  const harness = await prompted(hosted);
   process.kill(harness, 'SIGKILL');
   await until(() => !alive(harness));
   await settle();
@@ -80,4 +89,55 @@ it('tells at once that a process ended whose turn had ended with its answer', as
   await died(hosted);
 
   await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
+});
+
+it('ends a sub-agent of a turn whose process died under a change of the Engine before it tells that turn', async () => {
+  const started = emit('session/update', { update: { sessionUpdate: 'subagent_spawned', subagentSessionId: '$SESSION-child', name: 'Find the failing specs', task: 'Find the failing specs', capabilities: {} } });
+  const { hosted } = await working(`${started}\n@say half\n@stall\n@gate never`, 'codex-acp');
+  const harness = await prompted(hosted);
+  await settle();
+  hosted.call({ kind: 'change_engine' });
+  const change = lastCall();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  process.kill(harness, 'SIGKILL');
+
+  expect(await hosted.result(change)).toEqual({});
+  const end = hosted.turns.find((turn) => turn.path === '/kit/turns/end')!.body as { content: { subagents: { state: string }[] } };
+  expect(end.content.subagents.map(({ state }) => state)).toEqual(['ended']);
+});
+
+it('tells at once that the process ended of a chat the next Kit took over with nothing to wait on', async () => {
+  const { hosted } = await working('@say done');
+  await until(() => ends(hosted).length === 1);
+  await next(hosted);
+  const told = exitsTold(hosted).length;
+
+  process.kill(await prompted(hosted), 'SIGKILL');
+
+  await until(() => exitsTold(hosted).length > told);
+});
+
+it('tells the end of a turn its AI had already called done, while its prompt is unanswered, no sooner than any other', async () => {
+  const { hosted, session } = await working('@ended\n@gate never');
+  await settle();
+  await died(hosted);
+  expect(ends(hosted)).toEqual([]);
+
+  hosted.call({ kind: 'message', text: '@say after', first: false, harness_session_id: session });
+
+  await until(() => ends(hosted).length === 2);
+});
+
+it('takes a waiting message out after the process of the turn before it died', async () => {
+  const { hosted, session } = await working('@gate never');
+  hosted.call({ kind: 'message', text: '/queued\n@say queued', first: false, harness_session_id: session, message_id: 'message-queued' });
+  await settle();
+  await died(hosted);
+
+  hosted.call({ kind: 'take_out', message_id: 'message-queued' });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  await settle();
+  expect((await hosted.adapterLog()).filter(({ method }) => method === 'session/prompt')).toHaveLength(1);
 });
