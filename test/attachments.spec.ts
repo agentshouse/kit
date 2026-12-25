@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
@@ -172,4 +173,45 @@ it('brings an attachment the store sends slowly, however long the whole of it ta
 
   expect(await house(hosted, '/', 'download', '--with-attachments', 'rooms/design')).toMatchObject({ status: 0, stderr: '' });
   expect(here(design, 'logo.jpg')).toEqual([true]);
+});
+
+it.each([
+  ['a notice brings', (hosted: Hosted, room: Room) => void hosted.connection.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref })],
+  ['house download brings', (hosted: Hosted) => void house(hosted, '/', 'download')],
+])('holds back no write while %s a changed attachment the folder holds', async (_, bring) => {
+  const { hosted, notes } = await staged();
+  expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0 });
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  notes.upload('photos/one.jpg', redrawn);
+  const release = holding(hosted);
+  bring(hosted, notes);
+  await until(() => hosted.store.reading > 0 || undefined);
+
+  const change = { op: 'write', path: 'rooms/notebook/plan.md', content: 'Mine\n' };
+  expect(await house(hosted, '/', 'update', JSON.stringify({ changes: [change] }))).toMatchObject({ status: 0, stderr: '' });
+  expect(await readFile(join(notes.repository, 'photos/one.jpg'))).toEqual(JPEG);
+
+  release();
+  await until(async () => (await readFile(join(notes.repository, 'photos/one.jpg'))).equals(redrawn) || undefined);
+  await until(async () => (await manifestOf(notes)).files['photos/one.jpg']!.revision === notes.revision('photos/one.jpg') || undefined);
+});
+
+it('keeps a held attachment in the folder where it is changed, and moved before its new bytes have arrived', async () => {
+  const { hosted, notes } = await staged();
+  expect(await house(hosted, '/', 'download', '--with-attachments')).toMatchObject({ status: 0 });
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  notes.upload('photos/one.jpg', redrawn);
+  const release = holding(hosted);
+  const changed = house(hosted, '/', 'download');
+  await until(() => hosted.store.reading > 0 || undefined);
+  notes.move('photos/one.jpg', 'scans/one.jpg');
+  const moved = house(hosted, '/', 'download');
+  await until(() => here(notes, 'photos/one.jpg')[0] === false || undefined);
+
+  release();
+
+  expect(await changed).toMatchObject({ status: 0 });
+  expect(await moved).toMatchObject({ status: 0 });
+  expect(await readFile(join(notes.repository, 'scans/one.jpg'))).toEqual(redrawn);
+  expect((await manifestOf(notes)).files['scans/one.jpg']).toEqual({ revision: notes.revision('scans/one.jpg'), sha256: expect.any(String), bytes: redrawn.length });
 });

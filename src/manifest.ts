@@ -22,6 +22,7 @@ export interface Entry {
   bytes: number;
   read_only?: true;
   skipped?: true;
+  due?: { revision: string; sha256: string; bytes: number; read_only?: true };
 }
 
 export interface Manifest {
