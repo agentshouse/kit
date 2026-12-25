@@ -630,6 +630,23 @@ it('leaves a chat to the next Kit with the message it wrote last, though the har
   await killed(hosted);
 });
 
+it('leaves well inside twenty seconds though a process holder reads nothing', async () => {
+  const hosted = await claude();
+  const [holder] = holdersOf(hosted.home);
+  directed(hosted, '@say first');
+  await until(() => ended(hosted)[0]);
+  process.kill(holder!.pid, 'SIGSTOP');
+
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  const left = await Promise.race([hosted.kit.exited.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10_000))]);
+  process.kill(holder!.pid, 'SIGCONT');
+
+  expect(left).toBe(true);
+  await started(hosted);
+  takenOver(hosted, 'agent-session-1');
+  await killed(hosted);
+});
+
 it('ends for the release an update call placed, though a chat it waited for could not start', async () => {
   const hosted = await hostKit([{ harness: CLAUDE }]);
   await serveRelease(hosted, await released(PLACED));

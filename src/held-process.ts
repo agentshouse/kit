@@ -87,6 +87,9 @@ export async function ownEntries(holder: Holder): Promise<{ own: OwnEntry[]; log
   return { own, logged };
 }
 
+// A process holder reads what its Kit wrote within moments; a stuck one must not keep a leaving Kit, with its ten seconds for waits and two for its close, past the twenty that launchd gives it.
+const HANDED_OVER_MS = 5_000;
+
 export class HeldProcess {
   readonly holder: Holder;
   readonly ended: Promise<string>;
@@ -191,7 +194,7 @@ export class HeldProcess {
     await this.acting;
     holdsNoMore(this.pid, true);
     this.socket.resume().end();
-    await finished(this.socket).catch(() => undefined);
+    await finished(this.socket, { signal: AbortSignal.timeout(HANDED_OVER_MS) }).catch(() => undefined);
   }
 
   kill(): void {
