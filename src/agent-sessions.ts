@@ -126,6 +126,7 @@ const CONTINUE = 'The AI answered with an error. Continue where you stopped.';
 
 const TRIES = 3;
 const SESSION_UNKNOWN = -32002;
+const LOST_SESSION = /session has ended|process exited unexpectedly/;
 
 const NO_CONNECTION = 'the Agent’s server could not open this chat; try again';
 
@@ -280,9 +281,10 @@ function answeredWith(error: unknown): Failed {
   return { failure: signedOut(error) ? 'signed_out' : 'error', cause: causeOf(error) };
 }
 
-// How an adapter refuses a prompt for a session it no longer holds, before its AI has seen it.
+// How an adapter refuses a prompt whose session it lost, before the prompt or before its AI began on it.
 function lostSession(error: unknown): boolean {
-  return (error as { code?: unknown } | null)?.code === SESSION_UNKNOWN || causeOf(error).includes('session has ended');
+  const { code, data } = (error ?? {}) as { code?: unknown; data?: { errorKind?: unknown } };
+  return code === SESSION_UNKNOWN || data?.errorKind === 'transport_lost' || LOST_SESSION.test(causeOf(error));
 }
 
 function errorOf(error: unknown): Errored {

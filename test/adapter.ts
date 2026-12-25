@@ -417,6 +417,7 @@ async function directive(
   if (name === 'started') await turnStarted(client, sessionId);
   if (name === 'ended') await turnEnded(client, sessionId);
   if (name === 'fail') throw new RequestError(-32603, argument);
+  if (name === 'fail-kind') throw new RequestError(-32603, 'Internal error', { errorKind: argument });
   if (name === 'drop-session') {
     const ended = 'Internal error: The Claude Agent session has ended. Please start a new session.';
     lost.set(sessionId, argument === 'ended' ? new RequestError(-32603, ended) : new RequestError(-32002, 'Resource not found', { sessionId }));

@@ -164,6 +164,20 @@ it.each([
   expect((await prompts(hosted)).map(({ text }) => text)).toEqual([first, '@say second']);
 });
 
+it.each([
+  ['Claude Code exited', '@fail Internal error: The Claude Agent process exited unexpectedly. Please start a new session.', 'Internal error: The Claude Agent process exited unexpectedly. Please start a new session.'],
+  ['its connection to Claude was lost', '@fail-kind transport_lost', 'Internal error'],
+])('sends a message again, not an order to continue, where its harness refuses it unheard because %s just after taking it', async (_, failure, said) => {
+  const hosted = await opened(CLAUDE);
+  await failing(hosted, failure, 1);
+
+  hosted.call({ kind: 'message', text: 'do the other thing', first: false });
+
+  const [end] = await ends(hosted, 1);
+  expect(saved(end!)).toEqual({ parts: [retry(`${said} (try 1 of 3)`), textPart('ok')] });
+  expect((await prompts(hosted)).map(({ text }) => text)).toEqual(['do the other thing', 'do the other thing']);
+});
+
 it('orders a harness that refused a message for what it says, with nothing heard, to continue, and does not send that message again', async () => {
   const hosted = await opened(CLAUDE);
   await failing(hosted, '@fail Overloaded', 1);
