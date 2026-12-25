@@ -71,7 +71,7 @@ type AgentSessionCall = Extract<KitCall, { session_id: string }>;
 
 type Said = Omit<KitCallOf<'message'>, 'kind' | 'message_id'> & { kind: 'message' | 'answer'; message_id: string | null };
 
-type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'mode' | 'afk'>;
+type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'mode' | 'afk' | 'auto_compact'>;
 
 const EFFORT = 'thought_level';
 
@@ -89,6 +89,7 @@ function agentSessionRoute(route: DesiredAgentRoute, launching: Launching): Laun
     model: launching.model,
     effort: launching.effort ?? null,
     ...(launching.mode === undefined ? {} : { mode: launching.mode }),
+    ...(launching.auto_compact === undefined ? {} : { auto_compact: launching.auto_compact }),
     afk: launching.afk === true,
   };
 }

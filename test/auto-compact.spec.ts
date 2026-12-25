@@ -158,6 +158,63 @@ it.each([CLAUDE, CODEX])("starts the next %s process of an Agent's Session on it
   expect(await processes(hosted)).toEqual([HANDED[kind]!(TOKENS), HANDED[kind]!(CHANGED[kind]!)]);
 });
 
+it.each([
+  [CLAUDE, 120_000, HANDED[CLAUDE]!(120_000)],
+  [CLAUDE, 'off', HANDED[CLAUDE]!('off')],
+  [CODEX, 120_000, HANDED[CODEX]!(120_000)],
+  [CODEX, 'off', {}],
+] as const)("starts the %s process of a Session whose call holds the auto-compact value %s on it, in place of its Agent's route's", async (kind, setting, expected) => {
+  const hosted = await hostKit([{ harness: kind, auto_compact: TOKENS }]);
+
+  hosted.call({ kind: 'open', auto_compact: setting });
+  await hosted.result(lastCall());
+  hosted.call({ kind: 'message', text: '@say first', first: true, auto_compact: setting });
+  await turnsEnded(hosted, 1);
+
+  expect(await processes(hosted)).toEqual([expected]);
+});
+
+it.each([CLAUDE, CODEX])("runs two %s Sessions of one Agent side by side, one on its call's auto-compact value and one on its Agent's route's", async (kind) => {
+  const hosted = await hostKit([{ harness: kind, auto_compact: TOKENS }]);
+
+  hosted.call({ kind: 'open', auto_compact: 90_000 });
+  await hosted.result(lastCall());
+  hosted.call({ kind: 'open', session_id: 'agent-session-2' });
+  await hosted.result(lastCall());
+
+  expect(await processes(hosted)).toEqual([HANDED[kind]!(90_000), HANDED[kind]!(TOKENS)]);
+});
+
+it.each([CLAUDE, CODEX])("starts the %s process again, at a message after it ended, on the auto-compact value the message's call holds", async (kind) => {
+  const hosted = await hostKit([{ harness: kind, auto_compact: TOKENS }]);
+  hosted.call({ kind: 'open', auto_compact: 90_000 });
+  const { harness_session_id: session } = (await hosted.result(lastCall())) as { harness_session_id: string };
+  hosted.call({ kind: 'message', text: '@say first', first: true, auto_compact: 90_000 });
+  await turnsEnded(hosted, 1);
+  hosted.call({ kind: 'kill' });
+  await hosted.result(lastCall());
+  await until(() => hosted.connection.oneWayCalls.find((oneWayCall) => oneWayCall.type === 'process' && oneWayCall.running === false));
+
+  hosted.call({ kind: 'message', text: '@say back', first: false, harness_session_id: session, auto_compact: 90_000 });
+
+  await turnsEnded(hosted, 2);
+  expect(await processes(hosted)).toEqual([HANDED[kind]!(90_000), HANDED[kind]!(90_000)]);
+});
+
+it("starts the process an answer's call resumes on the auto-compact value that call holds", async () => {
+  const hosted = await hostKit([{ harness: CODEX, auto_compact: TOKENS }]);
+  const request = {
+    method: 'session/request_permission',
+    params: { sessionId: 'session-stored', toolCall: { toolCallId: 'tool-1', title: 'Run a command' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] },
+  };
+  const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
+
+  hosted.call({ kind: 'answer', harness_session_id: 'session-stored', interaction_id: 'interaction-1', request, response, auto_compact: 90_000 });
+  await turnsEnded(hosted, 1);
+
+  expect(await processes(hosted)).toEqual([HANDED[CODEX]!(90_000)]);
+});
+
 it("hands a Grok Build process nothing of its Agent's setting", async () => {
   const hosted = await hostKit([{ harness: GROK, auto_compact: TOKENS }, { harness: GROK, auto_compact: 'off' }]);
 
