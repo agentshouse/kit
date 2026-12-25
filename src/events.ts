@@ -958,7 +958,7 @@ class GrokReader extends Reader {
       return { method: '_x.ai/subagent/cancel', params: { sessionId, subagentId: this.spawnedAs.get(key) }, stopped: ({ result }) => result?.cancelled === true };
     }
     if (kind === 'schedule') return { method: '_x.ai/scheduler/delete', params: { sessionId, taskId: key }, stopped: ({ result }) => result?.deleted === true };
-    return { method: '_x.ai/task/kill', params: { sessionId, taskId: key }, stopped: ({ result }) => result?.outcome === 'killed' };
+    return { method: '_x.ai/task/kill', params: { sessionId, taskId: key }, stopped: ({ result }) => result?.outcome === 'killed' || result?.outcome === 'already_exited' };
   }
 
   override skipped(message: Message): Event[] {

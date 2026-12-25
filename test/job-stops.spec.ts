@@ -146,6 +146,18 @@ it.each([
   expect(standing((await ends(hosted, 1))[0]!)).toEqual({ one: 'running' });
 });
 
+it('answers a stop of a Grok Build command that had ended by itself as done', async () => {
+  const hosted = await hostedOn(GROK);
+  const turn = await running(hosted, grokCommand('one'));
+  await shown(hosted, 1);
+  await writeFile(join(hosted.home, 'refuse-job-stop'), 'not_found');
+  expect(await stops(hosted, turn, 'one')).toEqual(NOT_STOPPED);
+  await writeFile(join(hosted.home, 'refuse-job-stop'), 'already_exited');
+  expect(await stops(hosted, turn, 'one')).toEqual({});
+  await gate(hosted, 'go');
+  await ends(hosted, 1);
+});
+
 it('answers that the harness said nothing once House would soon give up, and shows the job stopped when it does stop', async () => {
   const hosted = await hostedOn(CODEX, { node: FAST_DEADLINES });
   const turn = await running(hosted, codexCommand('one'));

@@ -859,7 +859,7 @@ const app = agent({ name: 'adapter-double' })
     const { taskId } = params;
     const job = await stopping('_x.ai/task/kill', params, taskId);
     if (job !== undefined) await killed(client, job);
-    return { result: { taskId, outcome: job === undefined ? 'not_found' : 'killed' } };
+    return { result: { taskId, outcome: job === undefined ? (held(join(home, 'refuse-job-stop')) ?? 'not_found') : 'killed' } };
   })
   .onRequest('_x.ai/scheduler/delete', STOPS_JOB, async ({ params, client }) => {
     const { taskId } = params;
