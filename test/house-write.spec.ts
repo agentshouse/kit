@@ -2,7 +2,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { until } from './double.ts';
-import { hostKit, lastCall, type Hosted, type McpCall } from './environment.ts';
+import { hostKit, lastCall, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
 import { temporaryDirectory } from './kit.ts';
 import { house, houseThrough, manifestAt, manifestOf, serveRooms, type HouseRun, type Room, type Rooms } from './rooms.ts';
 
@@ -42,6 +42,32 @@ async function sessionIn({ hosted }: Stage, room: Room): Promise<{ bridge: strin
   const started = await until(async () => (await hosted.adapterLog()).find((entry) => entry.method === 'initialize'));
   return { bridge: (started.env as Record<string, string>).HOUSE_BRIDGE!, folder: room.repository };
 }
+
+it("ends a Session's house download where House cannot answer a read of instructions, rather than send that read without end", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const { bridge, folder } = await sessionIn(stage, notes);
+  const info = hosted.tools.info!;
+  // House names a wait past the minute a download reads instructions in.
+  const unavailable = { code: -32000, message: 'house_unavailable: try again', data: { code: 'house_unavailable', retryable: true, retry_after: 61 } };
+  let reads = 0;
+  hosted.tools.info = (args, request) => {
+    if (args.path !== notes.root) return info(args, request);
+    reads++;
+    throw new ProtocolRefusal(503, unavailable);
+  };
+  let told: HouseRun | undefined;
+  void houseThrough(hosted, bridge, folder, 'download').then((run) => {
+    told = run;
+  });
+
+  const downloaded = await until(() => told);
+
+  expect(downloaded).toMatchObject({ status: 0, stderr: '' });
+  expect(downloaded.stdout).toContain('AGENTS.md kept as it was: house_unavailable: try again');
+  // The read, and the one more a download gives a call that got no answer.
+  expect(reads).toBe(2);
+});
 
 function updating(changes: Record<string, unknown>[]): string {
   return JSON.stringify({ changes });

@@ -15,7 +15,7 @@ import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { installedHouse } from './placement.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
-import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, type Forwarded, type Message, type ToolResult } from './mcp.ts';
+import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
 import { relayed } from './relay.ts';
@@ -170,7 +170,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
   const sent = (message: Message, operation: string | null): Promise<Forwarded> =>
     callHouse(origin, credential, message, { operation, named, ...(closed === null ? {} : { signal: closed }) });
 
-  const send = async (message: Message, operation: string | null): Promise<Forwarded> => {
+  const send = async (message: Message, operation: string | null, until?: number): Promise<Forwarded> => {
     if (operation === null) return sent(message, null);
     for (let attempt = 0; ; attempt++) {
       const forwarded = await sent(message, operation).catch((error: unknown) => {
@@ -179,6 +179,8 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
       });
       const after = resendAfter(forwarded, attempt);
       if (after === null) return forwarded!;
+      // A read a pass gives a time is not sent again past it; every other call keeps being sent.
+      if (until !== undefined && Date.now() + after > until) throw new Unsettled(forwarded === null ? UNANSWERED : refusalIn(forwarded.text, forwarded.status).text);
       // A Tool call House did not settle is sent again after the wait House names for a refused or a pending one, else on the jittered curve.
       await delay(after, undefined, closed === null ? undefined : { signal: closed });
     }
@@ -256,7 +258,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     return send(message, message.method === 'tools/call' ? operationId() : null);
   };
 
-  const info = (args: Record<string, unknown>, until?: number): Promise<string> => readAgainWhileBusy(() => send(ownCall('info', args), operationId()), until);
+  const info = (args: Record<string, unknown>, until?: number): Promise<string> => readAgainWhileBusy(() => send(ownCall('info', args), operationId(), until), until);
 
   const caller: Caller = {
     key: holder.key,
