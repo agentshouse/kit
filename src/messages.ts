@@ -41,5 +41,5 @@ export interface MessageStream {
 }
 
 export function connectionTakes(message: Message): boolean {
-  return message.id !== undefined || (message.method !== 'session/update' && !message.method!.startsWith('_'));
+  return message.id !== undefined || (typeof message.method === 'string' && message.method !== 'session/update' && !message.method.startsWith('_'));
 }

@@ -400,6 +400,7 @@ async function directive(
 ): Promise<'cancelled' | 'answered' | PromptResponse | undefined> {
   const [name, ...rest] = line.slice(1).split(' ');
   const argument = rest.join(' ');
+  if (name === 'line') process.stdout.write(`${argument}\n`);
   if (name === 'say') await say(client, sessionId, argument.replaceAll('\\n', '\n'));
   if (name === 'version') await say(client, sessionId, `${harness.path} ${harness.release}`);
   if (name === 'note') await note(client, sessionId, argument);

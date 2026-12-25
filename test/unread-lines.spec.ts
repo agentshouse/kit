@@ -54,3 +54,17 @@ it.each([
   expect(skipped[0]).toContain(named);
   expect(skipped[0]).not.toContain('private-words');
 });
+
+it.each([
+  ['a line that is no message of the protocol', '{"level":"info","text":"ready"}'],
+  ['a number alone on a line', '42'],
+  ['a form to fill that comes with no fields at all', '{"jsonrpc":"2.0","id":"odd","method":"elicitation/create"}'],
+  ['a form to fill with an empty field', '{"jsonrpc":"2.0","id":"odd","method":"elicitation/create","params":{"mode":"form","requestedSchema":{"properties":{"a":null}}}}'],
+])('keeps the AI and its turn through %s', async (_, line) => {
+  const hosted = await opened('claude-agent-acp');
+
+  expect(await answered(hosted, `@say before\n@line ${line}\n@say after`, 1)).toEqual({ said: 'beforeafter', failed: undefined });
+  expect(await answered(hosted, '@say again', 2)).toEqual({ said: 'again', failed: undefined });
+
+  expect(await processes(hosted)).toBe(1);
+});

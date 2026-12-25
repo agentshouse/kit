@@ -9,13 +9,13 @@ interface FormProperty {
 }
 
 export function formProperties(request: CreateElicitationRequest): Record<string, FormProperty> {
-  if (request.mode !== 'form') return {};
+  if (request?.mode !== 'form') return {};
   return (request as { requestedSchema?: { properties?: Record<string, FormProperty> } }).requestedSchema?.properties ?? {};
 }
 
 export function asksSecret(request: CreateElicitationRequest): boolean {
   return Object.values(formProperties(request)).some((property) =>
-    Object.values(property._meta ?? {}).some(
+    Object.values(property?._meta ?? {}).some(
       (meta) => typeof meta === 'object' && meta !== null && (meta as { isSecret?: unknown }).isSecret === true,
     ),
   );
