@@ -681,10 +681,12 @@ it('writes the exit of a process a closed Kit connection did not take once the c
   const processes = (connection: (typeof hosted.house.connections)[number]) =>
     connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'process');
 
+  const reopen = hosted.house.holdConnections();
   hosted.house.connections.at(-1)!.close(1001, 'shutting_down');
   await settle();
   await writeFile(join(hosted.home, 'exit-now'), '');
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+  reopen();
   const reopened = await until(() => hosted.house.connections[1]);
 
   await until(() => processes(reopened).length > 0);
