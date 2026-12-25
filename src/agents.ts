@@ -275,6 +275,10 @@ export class Agents {
     );
   }
 
+  release(kind: string): string {
+    return this.readings.get(kind)?.release ?? 'of an unread release';
+  }
+
   route(agentId: string): DesiredAgentRoute | undefined {
     return this.desired.routes.find((route) => route.agent_id === agentId);
   }

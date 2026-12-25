@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { now } from './clock.ts';
 import { RUNNING_JOB, type Message } from './events.ts';
 import { kitHome } from './home.ts';
-import type { HarnessStream } from './messages.ts';
+import type { HarnessStream, Unread } from './messages.ts';
 
 type Fields = Record<string, any>;
 
@@ -272,6 +272,7 @@ class ClaudeWork extends Work {
 
 class CodexWork extends Work {
   private readonly tapped: (message: Message) => void;
+  private readonly unread: Unread;
   private readonly threads = new Map<string, boolean>();
   private readonly queues = new Map<string, number>();
   private readonly goals = new Set<string>();
@@ -286,9 +287,10 @@ class CodexWork extends Work {
   private proving = -1;
   private proven = -1;
 
-  constructor(changed: () => void, tapped: (message: Message) => void) {
+  constructor(changed: () => void, tapped: (message: Message) => void, unread: Unread) {
     super(changed);
     this.tapped = tapped;
+    this.unread = unread;
   }
 
   override environment(harness: string): Record<string, string> {
@@ -306,7 +308,11 @@ class CodexWork extends Work {
     } catch {
       return this.streamLost();
     }
-    this.stream(message);
+    try {
+      this.stream(message);
+    } catch (error) {
+      this.unread(message, error);
+    }
     this.changed();
   }
 
@@ -517,8 +523,8 @@ class GrokWork extends Work {
   }
 }
 
-export function workFor(kind: string, cwd: string, changed: () => void, tapped: (message: Message) => void): Work {
+export function workFor(kind: string, cwd: string, changed: () => void, tapped: (message: Message) => void, unread: Unread): Work {
   if (kind === 'claude-agent-acp') return new ClaudeWork(cwd, changed);
-  if (kind === 'codex-acp') return new CodexWork(changed, tapped);
+  if (kind === 'codex-acp') return new CodexWork(changed, tapped, unread);
   return new GrokWork(changed);
 }

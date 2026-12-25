@@ -39,6 +39,7 @@ import { HOLDER_INTERFACE } from './holder-interface.ts';
 import type { LocalCopies, Opening, Place } from './copies.ts';
 import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type JobEvent, type Message, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
+import { skipping, type Unread } from './messages.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
 import type { Calls } from './calls.ts';
@@ -726,11 +727,13 @@ export class AgentSessions {
     const { route } = handed;
     const reader = readerFor(route.harness);
     agentSession.reader = reader;
+    const unread = skipping(route.harness);
     const work = workFor(
       route.harness,
       handed.directory,
       () => this.changed(agentSession),
       (message) => this.tapped(agentSession, reader, message),
+      unread,
     );
     const held = await HeldProcess.attach(holder).catch((error: unknown) => {
       work.close();
@@ -739,10 +742,8 @@ export class AgentSessions {
     agentSession.held = held;
     const repeat = this.repeat(agentSession, repeating);
     const taken = takenOver(held, own, lines, handed.acted, repeat, work, this.allTakenOver.promise);
-    const process = connected({ ...heldProcess(held, work), stream: taken.stream }, this.client(agentSession, route), (message) => {
-      work.read(message);
-      return this.read(agentSession, reader, work, message);
-    });
+    const heard = (message: Message) => this.heard(agentSession, reader, work, unread, message);
+    const process = connected({ ...heldProcess(held, work), stream: taken.stream }, this.client(agentSession, route), heard);
     const adapter: Adapter = { ...process, held, initialized: {} as InitializeResponse };
     const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory, setBefore: new Map() };
     agentSession.running = running;
@@ -1400,11 +1401,13 @@ export class AgentSessions {
       throw agentSession.kills > 0 ? new Error(KILLED) : error;
     }
     agentSession.opening = bridge;
+    const unread = skipping(`${route.harness} ${this.kit.agents.release(route.harness)}`);
     const work = workFor(
       route.harness,
       place.directory,
       () => this.changed(agentSession),
       (message) => this.tapped(agentSession, reader, message),
+      unread,
     );
     const processStart = { unable: afk, autoCompact: route.auto_compact };
     let adapter: Adapter | null = null;
@@ -1419,10 +1422,7 @@ export class AgentSessions {
           harness,
           place.directory,
           app,
-          (message) => {
-            work.read(message);
-            return this.read(agentSession, reader, work, message);
-          },
+          (message) => this.heard(agentSession, reader, work, unread, message),
           { ...bridge.env, ...work.environment(harness) },
           undefined,
           route.mode === null,
@@ -1889,6 +1889,16 @@ export class AgentSessions {
     }));
     const content = await holdSecretInput(this.kit.house, interactionId, steps, () => this.questions.has(interactionId), released);
     if (content !== null) this.questions.get(interactionId)?.answer({ action: 'accept', content });
+  }
+
+  private heard(agentSession: AgentSession, reader: Reader, work: Work, unread: Unread, message: Message): Promise<void> | null {
+    try {
+      work.read(message);
+      return this.read(agentSession, reader, work, message)?.catch((error: unknown) => unread(message, error)) ?? null;
+    } catch (error) {
+      unread(message, error);
+      return null;
+    }
   }
 
   private read(agentSession: AgentSession, reader: Reader, work: Work, message: Message): Promise<void> | null {

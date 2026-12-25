@@ -1,0 +1,56 @@
+import type { Turn } from '@agentshouse/session-content';
+import { expect, it } from 'vitest';
+import { until } from './double.ts';
+import { hostKit, lastCall, type Hosted } from './environment.ts';
+
+async function opened(kind: string): Promise<Hosted> {
+  const hosted = await hostKit([{ harness: kind }]);
+  hosted.call({ kind: 'open' });
+  await hosted.result(lastCall());
+  return hosted;
+}
+
+async function answered(hosted: Hosted, text: string, count: number): Promise<{ said: string; failed: unknown }> {
+  hosted.call({ kind: 'message', text, first: false });
+  const end = await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/end')[count - 1]);
+  const { content, failed } = end.body as { content: Turn; failed?: string };
+  return { said: content.parts.map((part) => (part.type === 'text' ? part.text : '')).join(''), failed };
+}
+
+async function processes(hosted: Hosted): Promise<number> {
+  return new Set((await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt').map((entry) => entry.pid)).size;
+}
+
+function sent(method: string, params: Record<string, unknown>): string {
+  return `@emit ${JSON.stringify({ method, params: { sessionId: '$SESSION', ...params } })}`;
+}
+
+function codexSent(method: string, params: Record<string, unknown>): string {
+  return `@codex ${JSON.stringify({ messages: [{ method, params }] })}`;
+}
+
+it.each([
+  ['claude-agent-acp', 'a task change with no patch', sent('_claude/sdkMessage', { message: { type: 'system', subtype: 'task_updated', task_id: 'private-words' } }), '_claude/sdkMessage task_updated'],
+  ['claude-agent-acp', 'a context count with no categories', sent('_claude/sdkMessage', { message: { type: 'assistant', context_usage: { total_tokens: 1 } } }), '_claude/sdkMessage assistant'],
+  [
+    'claude-agent-acp',
+    'a failure that names no actions',
+    sent('session/update', { update: { sessionUpdate: 'session_info_update', _meta: { jetbrains: { air: { sessionFailure: { severity: 'error', title: 'private-words' } } } } } }),
+    'session/update session_info_update',
+  ],
+  ['codex-acp', 'a thread status with no flags', codexSent('thread/status/changed', { threadId: 'private-words', status: { type: 'active' } }), 'thread/status/changed'],
+  ['grok-build', 'a schedule with no next time', sent('_x.ai/scheduled_task_created', { update: { task_id: 'private-words' } }), '_x.ai/scheduled_task_created'],
+  ['grok-build', 'a finished task with no snapshot', sent('_x.ai/task_completed', { update: {} }), '_x.ai/task_completed'],
+])('keeps %s and its turn through %s, which it names in its log without what it holds', async (kind, _, line, named) => {
+  const hosted = await opened(kind);
+
+  expect(await answered(hosted, `@say before\n${line}\n@say after`, 1)).toEqual({ said: 'beforeafter', failed: undefined });
+  expect(await answered(hosted, `${line}\n@say again`, 2)).toEqual({ said: 'again', failed: undefined });
+
+  expect(await processes(hosted)).toBe(1);
+  const skipped = hosted.kit.stderr().split('\n').filter((written) => written.includes('skipped a line'));
+  expect(skipped).toHaveLength(1);
+  expect(skipped[0]).toMatch(new RegExp(`of ${kind} \\d`));
+  expect(skipped[0]).toContain(named);
+  expect(skipped[0]).not.toContain('private-words');
+});
