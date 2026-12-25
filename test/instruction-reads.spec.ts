@@ -345,7 +345,8 @@ it('stops asking once House cannot answer a Room, and reads the Rooms left once 
 
   await rooms.download([]);
 
-  expect(roomRootReads(hosted).length - before).toBeLessThanOrEqual(2);
+  // Two Rooms are read at once, and a download tries each once more.
+  expect(roomRootReads(hosted).length - before).toBeLessThanOrEqual(4);
   hosted.tools.info = info;
   await shows(rooms.open[0]!, SECOND, 25_000);
 }, 40_000);
@@ -390,4 +391,73 @@ it('starts the minute of a download at its first read, not at a wait before it',
 
   expect((await downloading).stdout).not.toContain('took a minute');
   await shows(added, SECOND);
+});
+
+const UNAVAILABLE = () => new ProtocolRefusal(503, { code: -32000, message: 'house_unavailable: try again', data: { code: 'house_unavailable', retryable: true } });
+
+it('takes a busy answer after a new connection as the first one, however long House was away', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const info = hosted.tools.info!;
+  hosted.tools.info = answeringBusy(BUSY_LONG);
+  await rooms.download([]);
+  await clock.shift(3_600_000);
+  rooms.open[0]!.instructions = SECOND;
+  const before = roomRootReads(hosted).length;
+  hosted.connection.close(1012, 'deploy');
+  await until(() => roomRootReads(hosted).length > before || undefined);
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+
+  hosted.tools.info = info;
+
+  await shows(rooms.open[0]!, SECOND, 25_000);
+}, 40_000);
+
+it('waits no longer after several notices in one short busy spell', async () => {
+  const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  rooms.open[0]!.instructions = SECOND;
+  hosted.tools.info = answeringBusy(BUSY_LONG);
+  for (let notice = 0; notice < 5; notice++) {
+    const before = roomRootReads(hosted).length;
+    told(hosted, rooms.open[0]!);
+    await until(() => roomRootReads(hosted).length > before || undefined);
+    await settle();
+  }
+
+  hosted.tools.info = info;
+
+  await shows(rooms.open[0]!, SECOND, 25_000);
+}, 40_000);
+
+it('tries a call of a download that got no answer once more, and goes on reading', async () => {
+  const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  let dropped = false;
+  hosted.tools.info = (args, request) => {
+    if (dropped) return info(args, request);
+    dropped = true;
+    throw UNAVAILABLE();
+  };
+  for (const room of rooms.open) room.instructions = SECOND;
+
+  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+
+  for (const room of rooms.open) expect(await text(room)).toContain(SECOND);
+});
+
+it('reads the Rooms that got no answer last time after the others, so two of them hold none back', async () => {
+  const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  const silent = rooms.open.slice(0, 2);
+  hosted.tools.info = (args, request) => {
+    if (silent.some((room) => room.root === args.path)) throw UNAVAILABLE();
+    return info(args, request);
+  };
+  for (const room of rooms.open) room.instructions = SECOND;
+
+  await rooms.download([]);
+  await rooms.download([]);
+
+  for (const room of rooms.open.slice(2)) expect(await text(room)).toContain(SECOND);
 });

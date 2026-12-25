@@ -6,7 +6,7 @@ import { agentInstructions, listSkills } from '@agentshouse/skills';
 import { beforeEach, expect, it } from 'vitest';
 import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
-import { clocked, hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
+import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit, unmarked } from './kit.ts';
 import { house, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
 
@@ -428,3 +428,21 @@ it("writes a Room's skills at a later pass once a House too busy for them has ro
 
   await until(async () => isDeepStrictEqual(await written(notes.repository, OWNED).catch(() => null), EDITED_FILES) || undefined, 25_000);
 }, 40_000);
+
+it("writes a Room's skills at a download one of whose skill reads got no answer", async () => {
+  const { hosted, rooms, notes } = await staged({}, [owned()]);
+  await rooms.download([notes]);
+  notes.approved = 2;
+  notes.skills = [owned(EDITED_FILES)];
+  const guide = hosted.tools.guide!;
+  let dropped = false;
+  hosted.tools.guide = (args, request) => {
+    if (dropped || args.op !== 'skill') return guide(args, request);
+    dropped = true;
+    throw new ProtocolRefusal(503, { code: -32000, message: 'house_unavailable: try again', data: { code: 'house_unavailable', retryable: true } });
+  };
+
+  expect(await rooms.download([notes])).toMatchObject({ status: 0 });
+
+  expect(await written(notes.repository, OWNED)).toEqual(EDITED_FILES);
+});
