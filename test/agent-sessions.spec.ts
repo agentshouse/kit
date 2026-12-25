@@ -1712,6 +1712,7 @@ it('stops at once a turn Claude Code started by itself once Claude Code runs not
 
   expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'by itself' }]);
   expect(idOf(endedTurns(hosted)[1]!, 'turn')).toBe(turn);
+  await until(async () => (await hosted.adapterLog()).some((entry) => entry.method === 'session/cancel'));
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toHaveLength(1);
 });
 
