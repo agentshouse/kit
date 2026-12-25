@@ -630,7 +630,7 @@ it('leaves a chat to the next Kit with the message it wrote last, though the har
   await killed(hosted);
 });
 
-it('leaves well inside twenty seconds though a process holder reads nothing', async () => {
+it('leaves well inside thirty seconds though a process holder reads nothing', async () => {
   const hosted = await claude();
   const [holder] = holdersOf(hosted.home);
   directed(hosted, '@say first');

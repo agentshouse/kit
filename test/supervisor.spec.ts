@@ -91,6 +91,7 @@ it("reloads a Mac's LaunchAgent an earlier release wrote otherwise at the releas
   const target = `gui/${process.getuid!()}`;
   expect(await until(() => tools.calls('launchctl').length === 2 && tools.calls('launchctl'))).toEqual([`bootout ${target}/house-kit`, `bootstrap ${target} ${agent}`]);
   expect(await readFile(agent, 'utf8')).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
+  expect(await readFile(agent, 'utf8')).toMatch(/<key>ExitTimeOut<\/key>\s*<integer>30<\/integer>/);
   const written = await stat(agent);
 
   const hosted = await hostKit([], { home, skills: [], environment });

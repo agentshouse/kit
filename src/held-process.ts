@@ -87,7 +87,7 @@ export async function ownEntries(holder: Holder): Promise<{ own: OwnEntry[]; log
   return { own, logged };
 }
 
-// A process holder reads what its Kit wrote within moments; a stuck one must not keep a leaving Kit, with its ten seconds for waits and two for its close, past the twenty that launchd gives it.
+// A process holder reads what its Kit wrote within moments; a stuck one must not keep a leaving Kit, with its ten seconds for waits and two for its close, past the thirty that launchd gives it.
 const HANDED_OVER_MS = 5_000;
 
 // A process holder a loaded server starves answers late and must keep its chat; a stuck one, which is rare, keeps a starting Kit from House this long.
