@@ -161,6 +161,28 @@ it("runs the turn of a chat whose AI ended while the turn waited for its Room's 
   expect(await prompts(hosted, '@say watered')).toBe(1);
 }, 60_000);
 
+it('starts a turn half a minute after it was sent where House never answers and its AI ends meanwhile', async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  hosted.call({ kind: 'message', text: '@say sown', first: true });
+  await hosted.result(lastCall());
+  const reading = held(hosted, room);
+  await next(hosted);
+  await reading.asked();
+  const { pid } = (await hosted.adapterLog()).findLast((entry) => typeof entry.pid === 'number') as { pid: number };
+  const sent = Date.now();
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  // A second is ample for the turn to reach its wait.
+  await delay(1_000);
+
+  process.kill(pid, 'SIGKILL');
+  await until(() => prompted(hosted, '@say watered'), 70_000);
+
+  expect(Date.now() - sent).toBeGreaterThanOrEqual(29_000);
+  expect(Date.now() - sent).toBeLessThan(50_000);
+}, 120_000);
+
 it("starts a chat in its Room's new folder where the Room is renamed while the chat waits for its instructions", async () => {
   const { hosted, made } = await staged(2);
   const room = made[0]!;

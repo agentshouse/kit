@@ -140,6 +140,7 @@ async function bridged(path: string, body: unknown, to = socketPath!): Promise<s
         else reject(new Error(refused(path, answer.statusCode!, text, answer.headers['content-type'] === undefined)));
       });
     });
+    sent.once('information', () => process.stderr.write('house: House is busy; this waits and asks again\n'));
     sent.on('error', (error: NodeJS.ErrnoException) => reject(new Error(dropped(path, to, error.code))));
     sent.end(JSON.stringify(body));
   });

@@ -15,7 +15,7 @@ import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { installedHouse } from './placement.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
-import { callHouse, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
+import { callHouse, heardWaiting, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
 import { relayed } from './relay.ts';
@@ -300,7 +300,8 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, a
         await waits.serve(holder.agentSession, request, response);
         return;
       }
-      const answered = await local(path, await received(request));
+      const text = await received(request);
+      const answered = await heardWaiting(response, () => local(path, text));
       response.writeHead(answered.status, { 'content-type': 'application/json' }).end(answered.text);
     } catch (error) {
       if (error instanceof HouseRefusal) {

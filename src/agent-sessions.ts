@@ -219,6 +219,9 @@ interface Reported<Act extends TurnAct> {
 // A start-up step is shown only once it has lasted a second, so a quick start shows none of them.
 const STARTING_SHOWN_AFTER_MS = 1_000;
 
+// A turn waits half a minute in all for its Room's instructions, long enough for a busy House to be asked again after the few seconds it names.
+const TURN_READ_MS = 30_000;
+
 // Ten seconds of reading idle confirm a process idle before its end, since Claude Code lists its last background task ended before it says the turn that answers it runs, and that turn shows far sooner on a loaded computer.
 export const IDLE_SETTLED_MS = 10_000;
 
@@ -485,6 +488,7 @@ class AgentSession {
   prompted: string | null = null;
   kills = 0;
   killed = new AbortController();
+  readBy = 0;
   engineLeft = false;
   cutByChange = false;
   readonly untaken = new Set<string>();
@@ -1094,6 +1098,7 @@ export class AgentSessions {
 
   private async open(agentSession: AgentSession, call: KitCallOf<'open'>): Promise<{ result: Promise<KitCallResult> }> {
     await this.stop(agentSession);
+    agentSession.readBy = Date.now() + TURN_READ_MS;
     const opening: Opening = { room_ref: call.room_ref, name: call.name, ...(call.run === undefined ? {} : { run: call.run }) };
     const launch =
       agentSession.launch ??
@@ -1276,10 +1281,11 @@ export class AgentSessions {
     let result: KitCallResult = {};
     let started = false;
     let prompt: ContentBlock[];
+    agentSession.readBy = Date.now() + TURN_READ_MS;
     try {
       if (agentSession.running !== null) {
         this.starts(agentSession, 'harness_session');
-        await this.kit.copies.instructionsCurrent(agentSession.id, agentSession.killed.signal);
+        await this.kit.copies.instructionsCurrent(agentSession.id, agentSession.killed.signal, agentSession.readBy);
       }
       if (agentSession.running?.adapter.gone() === true) await this.afterEnd(agentSession, async () => undefined);
       if (agentSession.running === null) {
@@ -1517,12 +1523,13 @@ export class AgentSessions {
     const signedIn = await unlessAborted(signInBefore(route.harness, harness, agentSession.killed.signal), agentSession.killed.signal);
     if (!signedIn.signed_in) throw new NotStarted(SIGNED_OUT);
     const bridge = await step(unbridged, openBridge(this.kit.copies, this.kit.waits, agentSession.id));
+    const { signal: killed } = agentSession.killed;
     let place: Place;
     try {
       if (agentSession.kills > 0) throw new Error(KILLED);
       place = await step(
         unplaced,
-        this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path), agentSession.killed.signal),
+        unlessAborted(this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path), killed, agentSession.readBy), killed),
       );
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {
