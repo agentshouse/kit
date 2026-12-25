@@ -13,6 +13,7 @@ import { filesUnder } from './kit.ts';
 const JOB = 'job-1';
 const COMMAND = 'npm test -- --watch';
 const MARKER = 'printed-7f3a';
+const TOLD = 'told-9c1e';
 
 type Part = Record<string, unknown> & { text: string; at: number };
 
@@ -38,7 +39,7 @@ const STARTS: Record<string, (output: string, command?: string) => string[]> = {
 
 function ending(kind: string): string {
   if (kind !== GROK) return jobEnds(JOB, 'completed');
-  return emit('_x.ai/task_completed', { update: { sessionUpdate: 'task_completed', task_snapshot: { task_id: JOB, command: COMMAND, exit_code: 0, explicitly_killed: false } } });
+  return emit('_x.ai/task_completed', { update: { sessionUpdate: 'task_completed', task_snapshot: { task_id: JOB, command: COMMAND, output: TOLD, exit_code: 0, explicitly_killed: false } } });
 }
 
 async function prints(kind: string, printed: string | Buffer, command?: string): Promise<Opened> {
@@ -133,7 +134,8 @@ it.each([CLAUDE, GROK])('sends what a %s command prints only while it is open: i
   await quiet();
   expect(parts(opened).slice(4 + last.length)).toEqual([said(opened, { part: 'first', ...WHOLE, text: `${MARKER} before\none\ntwo éthree\nfour\nfive\n`, cut: false, over: true })]);
 
-  expect(hosted.kit.stderr()).not.toContain(MARKER);
+  expect(everythingSent(hosted)).not.toContain(TOLD);
+  for (const printed of [MARKER, TOLD]) expect(hosted.kit.stderr()).not.toContain(printed);
   const kept = (await filesUnder(hosted.home)).filter((file) => file !== output);
   for (const file of kept) expect((await readFile(file)).includes(MARKER), file).toBe(false);
 });
