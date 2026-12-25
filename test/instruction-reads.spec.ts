@@ -1,8 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
-import { clocked, hostKit, lastCall, type Hosted } from './environment.ts';
+import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
+import { unmarked } from './kit.ts';
 import { roomRootReads, serveRooms, type Room } from './rooms.ts';
 
 const FIRST = 'Write dates as YYYY-MM-DD.\n';
@@ -320,4 +321,73 @@ it('asks for the instructions of chat folders no longer than the pass reads inst
   await outlasting(hosted, clock.shift)(() => rooms.download([notes, own]));
 
   expect(asked).toBe(1);
+});
+
+it('wakes again after a pass House refused before it reached any Room', async () => {
+  const { hosted, rooms, garden } = await staged();
+  await rooms.download([garden]);
+  garden.instructions = SECOND;
+  rooms.refusesSelections = [{ status: 500, body: { error: { code: 'internal', message: 'internal', retryable: false } } }];
+
+  told(hosted, garden);
+
+  await shows(garden, SECOND, 25_000);
+}, 40_000);
+
+it('stops asking once House cannot answer a Room, and reads the Rooms left once it can', async () => {
+  const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  hosted.tools.info = () => {
+    throw new ProtocolRefusal(503, { code: -32000, message: 'house_unavailable: try again', data: { code: 'house_unavailable', retryable: true } });
+  };
+  rooms.open[0]!.instructions = SECOND;
+  const before = roomRootReads(hosted).length;
+
+  await rooms.download([]);
+
+  expect(roomRootReads(hosted).length - before).toBeLessThanOrEqual(2);
+  hosted.tools.info = info;
+  await shows(rooms.open[0]!, SECOND, 25_000);
+}, 40_000);
+
+it('reads Rooms told of a second apart again in one pass', async () => {
+  const { hosted, rooms } = await open();
+  let before = roomRootReads(hosted).length;
+  for (const room of rooms.open.slice(0, 3)) {
+    told(hosted, room);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  await until(() => roomRootReads(hosted).length - before >= 3 || undefined);
+  await settle();
+  const asked = selections(hosted);
+  before = roomRootReads(hosted).length;
+
+  await until(() => roomRootReads(hosted).length - before >= 3 || undefined, 25_000);
+  await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+  expect(selections(hosted) - asked).toBe(1);
+}, 50_000);
+
+it('starts the minute of a download at its first read, not at a wait before it', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const compared = rooms.open[0]!;
+  const added = rooms.room('pantry');
+  added.instructions = SECOND;
+  // A Session starting in a Room whose AGENTS.md is gone holds that Room while it reads it again.
+  const reading = held(hosted, compared);
+  await unmarked(compared.repository);
+  await rm(join(compared.repository, 'AGENTS.md'));
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: compared.ref, name: 'Plan' });
+  await reading.reached();
+  rooms.open = [...rooms.open, added];
+  const downloading = rooms.download([]);
+  await settle();
+
+  await clock.shift(120_000);
+  reading.release();
+  await hosted.result(lastCall());
+
+  expect((await downloading).stdout).not.toContain('took a minute');
+  await shows(added, SECOND);
 });

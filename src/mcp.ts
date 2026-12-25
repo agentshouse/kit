@@ -141,9 +141,11 @@ export function toolAnswer(forwarded: Forwarded): { text: string } | { refused: 
 
 export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until = Date.now() + BUSY_MS): Promise<string> {
   for (let attempt = 0; ; attempt++) {
-    const read = toolAnswer(await sent());
+    const forwarded = await sent();
+    const read = toolAnswer(forwarded);
     if (!('refused' in read)) return read.text;
-    if (!BUSY.has(read.refused.code)) throw new Error(read.refused.text);
+    // An answer of the connection rather than of the read, that another try may mend, leaves the read unsettled.
+    if (!BUSY.has(read.refused.code)) throw forwarded.status === 200 || read.refused.retryable === false ? new Error(read.refused.text) : new Unsettled(read.refused.text);
     const named = busyWait(read.refused);
     const wait = named === null ? retryDelay(attempt) : Math.max(named, doubled(named, attempt, BUSY_WAIT_CAP_MS)) * (1 + Math.random() / 4);
     if (Date.now() + wait > until) throw new StillBusy(read.refused.text);

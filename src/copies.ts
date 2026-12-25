@@ -34,7 +34,7 @@ import {
   type Present,
   type Scan,
 } from './manifest.ts';
-import { answerDocument, environmentTool, StillBusy, toolAnswer, type Forwarded, type Message, type ToolResult } from './mcp.ts';
+import { answerDocument, environmentTool, StillBusy, toolAnswer, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { asRoot, dropped, emptyDropped, folderMade, mark, put } from './read-only.ts';
 import { attachRooms, heldAt, heldRooms, keepsCopies, shownAt } from './read-only-mount.ts';
 import { PlaceRefused, refusalOf, type Refusal } from './refusals.ts';
@@ -71,6 +71,8 @@ const READ_TOO_LONG = 'reading the instructions took a minute; the next download
 const RETRY_FIRST_MS = 15_000;
 // The longest that wait grows, so a House that is back is read within it.
 const RETRY_CAP_MS = 5 * 60_000;
+// Rooms owed a read within this of each other are read by one wake, and the timer wakes no more often.
+const WAKE_GAP_MS = 10_000;
 // House may answer instructions from as far behind a change it told of as this.
 const TOLD_LAG_MS = 10_000;
 // The documents a Room's instructions are made from: its own, and the person's for every Room and for this one.
@@ -576,6 +578,14 @@ function roomsNamed(args: unknown, key = '', named = new Map<string, Set<string>
   return named;
 }
 
+// House gave nothing to go on: it stayed busy, or did not answer the call.
+function unanswered(error: unknown): boolean {
+  return error instanceof StillBusy || error instanceof Unsettled;
+}
+
+// A Room's skills House did not answer for, with the line that says so.
+class SkillsUnanswered extends Error {}
+
 async function asWritten(folder: string, { generated }: Compared): Promise<boolean> {
   for (const name of KIT_FILES) {
     const sha256 = generated?.[name];
@@ -951,6 +961,7 @@ export class LocalCopies {
   // What each Room's instructions were last read against, and when to read them once more.
   private readonly instructedFrom = new Map<string, { from: string; again: number | null }>();
   private wake: NodeJS.Timeout | undefined;
+  private wokeAt = 0;
   // How many passes in a row House was too busy for, and when the Rooms the last one left are read again.
   private busyPasses = 0;
   private retryAt = 0;
@@ -1372,7 +1383,11 @@ export class LocalCopies {
     };
     this.answering = answered.then(
       ({ refused }) => told(refused),
-      () => told(true),
+      () => {
+        // A pass that threw may have reached no Room, so the timer comes back to what it owed.
+        this.retryAt = Date.now() + doubled(RETRY_FIRST_MS, this.busyPasses++, RETRY_CAP_MS);
+        told(true);
+      },
     );
     return answered;
   }
@@ -1459,12 +1474,15 @@ export class LocalCopies {
         said.push(failed);
       }
     }
-    const deadline = Date.now() + PASS_READS_MS;
-    // A download a person asks for waits out a busy House; a pass by notice after one House was too busy for asks once.
-    const until = () => (refreshing || this.busyPasses === 0 ? deadline : Date.now());
+    // The pass's minute starts at its first read. A download a person asks for waits out a busy House; a pass by notice after one House was too busy for asks once.
+    let deadline: number | undefined;
+    const reads = () => {
+      deadline ??= Date.now() + PASS_READS_MS;
+      return { deadline, until: refreshing || this.busyPasses === 0 ? deadline : Date.now() };
+    };
     const unwritten = [
-      ...(await this.foldered(reached, new Set(synced.keys()), refreshing, caller, busy, { deadline, until: until() })),
-      ...(refreshing || notice === null || notice === this.privateRoom ? await this.ownFoldersInstructed(until()) : []),
+      ...(await this.foldered(reached, new Set(synced.keys()), refreshing, caller, busy, reads)),
+      ...(refreshing || notice === null || notice === this.privateRoom ? await this.ownFoldersInstructed(reads().until) : []),
     ];
     if (refreshing) said.push(...unwritten);
     else unwritten.forEach(logged);
@@ -1835,7 +1853,7 @@ export class LocalCopies {
     try {
       return await this.written(directory, key, root, caller, roomSkillsReading());
     } catch (error) {
-      return `${root}: AGENTS.md kept as it was: ${houseCause(error)}`;
+      return error instanceof SkillsUnanswered ? error.message : `${root}: AGENTS.md kept as it was: ${houseCause(error)}`;
     } finally {
       this.wakeForOwed(started);
     }
@@ -1888,8 +1906,13 @@ export class LocalCopies {
     if (this.retryAt > since) owed.push(this.retryAt);
     if (owed.length === 0) return;
     clearTimeout(this.wake);
+    const first = Math.max(Math.min(...owed), this.wokeAt + WAKE_GAP_MS);
+    const at = Math.max(first, ...owed.filter((time) => time <= first + WAKE_GAP_MS));
     // One timer for the whole Kit, since one pass reads every Room that is due; the margin lets it fire a little early.
-    this.wake = setTimeout(() => void this.selected(null).catch(logged), Math.max(0, Math.min(...owed) - Date.now()) + 100).unref();
+    this.wake = setTimeout(() => {
+      this.wokeAt = Date.now();
+      void this.selected(null).catch(logged);
+    }, Math.max(0, at - Date.now()) + 100).unref();
   }
 
   private async madeFrom(ref: string, handle: string, folder: string): Promise<string> {
@@ -1922,6 +1945,7 @@ export class LocalCopies {
       await this.reskilledIn(folder, key, manifest, approved === null ? NO_ROOM_SKILLS : await reading.of(manifest.room_ref), approved);
       return null;
     } catch (error) {
+      if (unanswered(error)) throw new SkillsUnanswered(skillsKept(root, error), { cause: error });
       return skillsKept(root, error);
     }
   }
@@ -2147,7 +2171,7 @@ export class LocalCopies {
     caller: Caller,
     busy: string | null,
     // No read is begun after the deadline, and a busy one is not asked again after the time until.
-    { deadline, until }: { deadline: number; until: number },
+    reads: () => { deadline: number; until: number },
   ): Promise<string[]> {
     const lines: string[] = [];
     for (const copy of this.roomCopies()) {
@@ -2201,6 +2225,7 @@ export class LocalCopies {
     await this.savedFolders();
     const unread = new Map<string, string[]>();
     const unskilled: string[] = [];
+    const { deadline, until } = reads();
     const reading = roomSkillsReading(until);
     // Once House stays busy or the time is up, the Rooms left keep what they hold and are read at a later pass.
     let stopped: string | null = null;
@@ -2220,12 +2245,15 @@ export class LocalCopies {
         this.busyPasses = 0;
         this.retryAt = 0;
       } catch (error) {
-        const cause = houseCause(error);
-        if (error instanceof StillBusy) {
+        // The Room's instructions were written, and its skills were not answered for.
+        const skills = error instanceof SkillsUnanswered;
+        const cause = houseCause(skills ? error.cause : error);
+        if (skills || unanswered(error)) {
           stopped = cause;
           gaveUp = true;
         }
-        kept(cause, ref, root);
+        if (skills) unskilled.push(error.message);
+        else kept(cause, ref, root);
       }
     }, INSTRUCTIONS_AT_ONCE);
     if (gaveUp) this.retryAt = Date.now() + doubled(RETRY_FIRST_MS, this.busyPasses++, RETRY_CAP_MS);

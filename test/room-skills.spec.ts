@@ -413,3 +413,18 @@ it('asks for skills no longer than the pass reads instructions', async () => {
   expect(await downloading).toMatchObject({ status: 0 });
   expect(asked).toBe(1);
 });
+
+it("writes a Room's skills at a later pass once a House too busy for them has room", async () => {
+  const { hosted, rooms, notes } = await staged({}, [owned()]);
+  await rooms.download([notes]);
+  notes.approved = 2;
+  notes.skills = [owned(EDITED_FILES)];
+  const guide = hosted.tools.guide!;
+  hosted.tools.guide = (args, request) =>
+    args.op === 'skill' ? { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 61 s\n' }] } : guide(args, request);
+  expect(await rooms.download([notes])).toMatchObject({ status: 0 });
+
+  hosted.tools.guide = guide;
+
+  await until(async () => isDeepStrictEqual(await written(notes.repository, OWNED).catch(() => null), EDITED_FILES) || undefined, 25_000);
+}, 40_000);
