@@ -46,7 +46,7 @@ interface Whole {
   output: number;
 }
 
-export type Named = Pick<Subagent, 'label' | 'task'>;
+export type Named = Pick<Subagent, 'label' | 'stop' | 'task'>;
 
 export interface CallEvent {
   kind: 'call';
@@ -69,6 +69,19 @@ export interface JobEvent {
   state: Job['state'];
 }
 
+export interface OutputEvent {
+  kind: 'output';
+  key: string;
+  command?: string;
+  path?: string;
+}
+
+export interface StopRequest {
+  method: string;
+  params: Fields;
+  stopped(answer: Fields): boolean;
+}
+
 export interface SaidEvent {
   kind: 'said';
   key: string;
@@ -83,6 +96,7 @@ export type Event =
   | { kind: 'text'; id: string | null; text: string }
   | CallEvent
   | JobEvent
+  | OutputEvent
   | SaidEvent
   | { kind: 'notice'; notice: NoticeKind; text: string }
   | { kind: 'failure'; failure: HarnessFailure }
@@ -122,6 +136,7 @@ const FINISHED = new Set(['completed', 'failed', 'stopped']);
 export const RUNNING_JOB = new Set(['running', 'paused']);
 const STATES: Record<Status, Job['state']> = { running: 'running', done: 'ended', failed: 'failed', stopped: 'stopped' };
 const ENDED: Record<string, Status> = { completed: 'done', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped' };
+const JOB_STOPPED = 'Task stopped by user';
 const NOTICES: Record<string, NoticeKind> = { info: 'info', warning: 'warning', error: 'error' };
 // Claude Code names its limit windows without their length, so the Kit holds the length each name stands for.
 const WINDOW_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
@@ -326,6 +341,10 @@ abstract class Reader {
     });
   }
 
+  stops(key: string): StopRequest {
+    return { method: '_session/async_task/stop', params: { sessionId: this.session, asyncTaskId: key }, stopped: ({ stopped }) => stopped === true };
+  }
+
   closeTurn(): void {
     for (const [id, held] of this.calls) if (held.counted !== 'subagent') this.calls.delete(id);
   }
@@ -387,12 +406,17 @@ abstract class Reader {
           return [];
         }
         return this.spawned(update, parent);
+      case 'async_task_progress':
+        return this.prints(update.asyncTaskId, { path: update.outputFilePath });
       case 'async_task_state_update':
         if (this.turns.has(update.asyncTaskId)) {
           if (!RUNNING_JOB.has(update.state)) this.turns.delete(update.asyncTaskId);
           return [];
         }
-        return RUNNING_JOB.has(update.state) ? [] : this.over(update.asyncTaskId, ENDED[update.state] ?? 'done');
+        return [
+          ...this.prints(update.asyncTaskId, { path: update.outputFilePath }),
+          ...(RUNNING_JOB.has(update.state) ? [] : this.over(update.asyncTaskId, ENDED[update.state] ?? 'done')),
+        ];
       default:
         return [];
     }
@@ -421,7 +445,20 @@ abstract class Reader {
     this.handedOff(update.toolCallId);
     const kind = update.taskType === 'shell' || update.taskType === 'monitor' ? update.taskType : 'task';
     const label = kind === 'task' ? given({ label: update.description }) : commandLabel(call?.rawInput?.description, call?.rawInput?.command);
-    return this.starts(update.asyncTaskId, call?.parent ?? parent, { kind, ...label, ...(update.canStop === true ? { stop: 'alone' } : {}) });
+    return [
+      ...this.starts(update.asyncTaskId, call?.parent ?? parent, { kind, ...label, ...(update.canStop === true ? { stop: 'alone' } : {}) }),
+      ...this.prints(update.asyncTaskId, { command: this.commandOf(update.toolCallId), path: update.outputFilePath }),
+    ];
+  }
+
+  protected commandOf(call: string | undefined): unknown {
+    return call === undefined ? undefined : this.calls.get(call)?.rawInput?.command;
+  }
+
+  protected prints(key: string, said: { readonly command?: unknown; readonly path?: unknown }): Event[] {
+    const kind = this.jobs.get(key)?.told.kind;
+    const output = given({ command: said.command, path: said.path });
+    return (kind === 'shell' || kind === 'monitor') && Object.keys(output).length > 0 ? [{ kind: 'output', key, ...output }] : [];
   }
 
   protected starts(key: string, parent: string | null, told: JobTold): Event[] {
@@ -608,6 +645,7 @@ class ClaudeReader extends Reader {
   }
 
   protected override update(update: Fields, parent: string | null): Event[] {
+    if (update.sessionUpdate === 'notice' && update.title === JOB_STOPPED) return [];
     if (update.sessionUpdate !== 'usage_update' || update.cost === undefined) return super.update(update, parent);
     return [...super.update(update, parent), ...this.cycleEnded()];
   }
@@ -805,6 +843,10 @@ class CodexReader extends Reader {
     return false;
   }
 
+  protected override commandOf(call: string | undefined): unknown {
+    return super.commandOf(call) ?? (call === undefined ? undefined : this.items.get(call)?.command);
+  }
+
   override tap(message: Message): Event[] {
     const params = (message.params ?? {}) as Fields;
     if (message.method === 'account/rateLimits/updated') return this.limited(params.rateLimits as Fields);
@@ -903,10 +945,21 @@ class CodexReader extends Reader {
 class GrokReader extends Reader {
   protected override readonly watchedOptions: Record<string, NoticeKind> = {};
   private readonly children = new Map<string, string | null>();
+  private readonly spawnedAs = new Map<string, string>();
   private readonly settled = new Map<string, Status>();
   private models: Fields[] = [];
   private model: string | null = null;
   private unreadEnds = 0;
+
+  override stops(key: string): StopRequest {
+    const sessionId = this.session;
+    const kind = this.jobs.get(key)?.told.kind;
+    if (kind === undefined) {
+      return { method: '_x.ai/subagent/cancel', params: { sessionId, subagentId: this.spawnedAs.get(key) }, stopped: ({ result }) => result?.cancelled === true };
+    }
+    if (kind === 'schedule') return { method: '_x.ai/scheduler/delete', params: { sessionId, taskId: key }, stopped: ({ result }) => result?.deleted === true };
+    return { method: '_x.ai/task/kill', params: { sessionId, taskId: key }, stopped: ({ result }) => result?.outcome === 'killed' || result?.outcome === 'already_exited' };
+  }
 
   override skipped(message: Message): Event[] {
     if (message.method !== '_x.ai/task_completed') return [];
@@ -981,7 +1034,10 @@ class GrokReader extends Reader {
         this.handedOff(update!.tool_call_id);
         const parent = this.calls.get(update!.tool_call_id)?.parent ?? null;
         const kind = update!.monitor_description === undefined ? 'shell' : 'monitor';
-        return this.starts(update!.task_id, parent, { kind, ...commandLabel(update!.description, update!.command) });
+        return [
+          ...this.starts(update!.task_id, parent, { kind, ...commandLabel(update!.description, update!.command), stop: 'alone' }),
+          ...this.prints(update!.task_id, { command: update!.command, path: update!.output_file }),
+        ];
       }
       case '_x.ai/monitor_event':
         return this.reported(update!.task_id);
@@ -992,7 +1048,7 @@ class GrokReader extends Reader {
       }
       case '_x.ai/scheduled_task_created':
       case '_x.ai/scheduled_task_fired':
-        return this.starts(update!.task_id, null, { kind: 'schedule', next: instant(Date.parse(update!.next_fire_at)), asks: update!.prompt });
+        return this.starts(update!.task_id, null, { kind: 'schedule', next: instant(Date.parse(update!.next_fire_at)), asks: update!.prompt, stop: 'alone' });
       case '_x.ai/scheduled_task_deleted':
         return this.over(update!.task_id, update!.reason === 'deleted' ? 'stopped' : 'done');
       case '_x.ai/session_notification':
@@ -1017,7 +1073,9 @@ class GrokReader extends Reader {
         const unlinked = [...this.calls.values()].filter((candidate) => candidate.counted === 'subagent' && !linked.includes(candidate.id));
         const held = unlinked.find((candidate) => candidate.rawInput?.description === update.description);
         this.children.set(update.child_session_id, held?.id ?? null);
-        return [];
+        if (held === undefined || typeof update.subagent_id !== 'string') return [];
+        this.spawnedAs.set(held.id, update.subagent_id);
+        return this.shown(held);
       }
       case 'subagent_finished': {
         const key = this.children.get(update.child_session_id);
@@ -1058,6 +1116,10 @@ class GrokReader extends Reader {
 
   protected override subagentStatus(held: Call): Status {
     return this.settled.get(held.id) ?? (held.status === 'failed' ? 'failed' : 'running');
+  }
+
+  protected override named(held: Call): Named {
+    return { ...super.named(held), ...(this.spawnedAs.has(held.id) ? { stop: 'alone' } : {}) };
   }
 
   protected override filesOf(held: Call): FileLines[] {

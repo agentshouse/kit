@@ -30,11 +30,11 @@ export class Background {
     this.held = held;
   }
 
-  subagent(key: string, parent: string | null, state: Subagent['state'], { label, task }: Named): void {
+  subagent(key: string, parent: string | null, state: Subagent['state'], { label, stop, task }: Named): void {
     const held = this.find(key);
-    if (held?.state === state && held.label === label && held.task === task) return;
+    if (held?.state === state && held.label === label && held.stop === stop && held.task === task) return;
     if (held?.state !== state) this.writers.get(key)?.close();
-    const named = { key, parent: held?.parent ?? parent, started: held?.started ?? this.at(), ...(label === undefined ? {} : { label }), ...(task === undefined ? {} : { task }) };
+    const named = { key, parent: held?.parent ?? parent, started: held?.started ?? this.at(), ...(label === undefined ? {} : { label }), ...(stop === undefined ? {} : { stop }), ...(task === undefined ? {} : { task }) };
     this.change({ op: 'subagent', subagent: state === 'running' ? { ...named, state } : { ...named, state, ended: this.endOf(held) } });
   }
 

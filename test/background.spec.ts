@@ -19,13 +19,13 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until, type Answer, type Received } from './double.ts';
 import { clocked, emit, hostKit, lastCall, textPart, type Hosted, type Hosting } from './environment.ts';
-import { gate, held, killed, next } from './holders.ts';
+import { ended, gate, held, killed, next } from './holders.ts';
+import { ALONE, AT, contentOf, ends, everythingSent, grokNotified, job, jobEnds, jobsAfter, shell, spawned, update } from './jobs.ts';
 
 const CLAUDE = 'claude-agent-acp';
 const CODEX = 'codex-acp';
 const GROK = 'grok-build';
 
-const AT = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 const CHILD = '$SESSION-child';
 const HELPER = 'call-helper';
 const TASK = 'task-helper';
@@ -37,23 +37,11 @@ async function opened(kind: string, hosting: Hosting = {}): Promise<Hosted> {
   return hosted;
 }
 
-function ended(hosted: Hosted): Received[] {
-  return hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
-}
-
-async function ends(hosted: Hosted, count: number): Promise<Received[]> {
-  return until(() => (ended(hosted).length === count ? ended(hosted) : undefined));
-}
-
-function contentOf(received: Received): Turn {
-  return (received.body as { content: Turn }).content;
-}
-
 function after(received: Received): readonly Subagent[] {
   return (received.body as { content: TurnBackground }).content.subagents ?? [];
 }
 
-type Named = Pick<Subagent, 'label' | 'task'>;
+type Named = Pick<Subagent, 'label' | 'stop' | 'task'>;
 
 function running(key: string, said: string[] = [], named: Named = {}, parent: string | null = null): unknown {
   return { key, parent, started: AT, ...named, state: 'running', parts: said.map((text) => textPart(text)) };
@@ -61,10 +49,6 @@ function running(key: string, said: string[] = [], named: Named = {}, parent: st
 
 function over(key: string, said: string[] = [], named: Named = {}, state = 'ended', parent: string | null = null): unknown {
   return { key, parent, started: AT, ...named, state, ended: AT, parts: said.map((text) => textPart(text)) };
-}
-
-function jobsAfter(received: Received): readonly Job[] {
-  return (received.body as { content: TurnBackground }).content.jobs ?? [];
 }
 
 function operations(hosted: Hosted, turn: string): BackgroundOperation[] {
@@ -79,16 +63,8 @@ function folded(hosted: Hosted, turn: string): Background {
   return operations(hosted, turn).reduce<Background>((held, operation) => appliedBackground(held, operation)!, NO_BACKGROUND);
 }
 
-function update(update: Record<string, unknown>, session?: string): string {
-  return emit('session/update', { update }, session);
-}
-
 function raw(message: Record<string, unknown>): string {
   return emit('_claude/sdkMessage', { message });
-}
-
-function grokNotified(update: Record<string, unknown>): string {
-  return emit('_x.ai/session_notification', { update });
 }
 
 const FIND = 'Find the failing specs';
@@ -109,20 +85,6 @@ const STARTS: Record<string, string[]> = {
     grokNotified({ sessionUpdate: 'subagent_spawned', child_session_id: CHILD, description: 'Find the failing specs', subagent_type: 'general' }),
   ],
 };
-
-const ALONE = { stop: 'alone' } as const;
-
-function spawned(id: string, fields: Record<string, unknown> = {}, session?: string): string {
-  return update({ sessionUpdate: 'async_task_spawned', asyncTaskId: id, name: id, taskType: 'shell', canStop: true, ...fields }, session);
-}
-
-function jobEnds(id: string, state: string, session?: string): string {
-  return update({ sessionUpdate: 'async_task_state_update', asyncTaskId: id, state }, session);
-}
-
-function job(key: string, kind: Job['kind'], state: Job['state'], told: Record<string, unknown> = {}): Job {
-  return { key, kind, started: AT, ...told, state, ...(state === 'running' ? {} : { ended: AT }) } as Job;
-}
 
 function ending(kind: string, status: string): string {
   if (kind === CLAUDE) return raw({ type: 'system', subtype: 'task_notification', tool_use_id: HELPER, status, summary: 'Agent "Find the failing specs" did not finish' });
@@ -154,7 +116,7 @@ const COUNTS_ALL = {
   label: 'Count files',
   task: 'Run `ls -la` with the Bash tool in the current working directory and report how many regular files there are (exclude directories, ., and ..).',
 };
-const LISTS = { label: 'Sleep then list files', task: 'Run `sleep 5; ls` in the current working directory and report what it lists.' };
+const LISTS = { ...ALONE, label: 'Sleep then list files', task: 'Run `sleep 5; ls` in the current working directory and report what it lists.' };
 
 it.each([
   [
@@ -525,12 +487,9 @@ it("writes a running turn's sub-agents, what they said so far and its jobs once 
   await ends(hosted, 1);
 });
 
-function everythingSent(hosted: Hosted): string {
-  return JSON.stringify([hosted.house.requests.map(({ body }) => body), hosted.house.connections.map(({ oneWayCalls }) => oneWayCalls)]);
-}
-
 const LABELLED = { label: 'Sleep for 8 seconds in background', ...ALONE };
 const TICKS = { label: 'Watch the ticks' };
+const SLEEPING = { label: 'Run sleep 8 without waiting', ...ALONE };
 const TINY = { label: 'One tiny agent' };
 const HELD_COMMAND = 'exec-04988e30-2e21-4685-ba19-efdf0faefca6';
 const GROK_COMMAND = 'da213ba7-dfab-4221-8bd1-ed90e83bc0f6';
@@ -542,7 +501,7 @@ const GROK_TINY = 'wf_01a2a8d31b0871c189348872ea3a2131';
 const GROK_BROKEN = 'wf_01a2a8d31b0a77c09599b509cfa26d5a';
 
 function reported(count: number): Record<string, unknown> {
-  return { ...TICKS, reports: { count, last: AT } };
+  return { ...TICKS, ...ALONE, reports: { count, last: AT } };
 }
 
 it.each([
@@ -566,30 +525,30 @@ it.each([
   [
     'grok-background',
     GROK,
-    [job(GROK_COMMAND, 'shell', 'running', { label: 'Run sleep 8 without waiting' })],
-    [job(GROK_COMMAND, 'shell', 'ended', { label: 'Run sleep 8 without waiting' })],
+    [job(GROK_COMMAND, 'shell', 'running', SLEEPING)],
+    [job(GROK_COMMAND, 'shell', 'ended', SLEEPING)],
     null,
   ],
   [
     'grok-monitor',
     GROK,
-    [job(GROK_TICKS, 'monitor', 'running', reported(1)), job(GROK_ONCE, 'monitor', 'failed')],
-    [job(GROK_ONCE, 'monitor', 'failed', { reports: { count: 1, last: AT } }), job(GROK_TICKS, 'monitor', 'ended', reported(2))],
+    [job(GROK_TICKS, 'monitor', 'running', reported(1)), job(GROK_ONCE, 'monitor', 'failed', ALONE)],
+    [job(GROK_ONCE, 'monitor', 'failed', { ...ALONE, reports: { count: 1, last: AT } }), job(GROK_TICKS, 'monitor', 'ended', reported(2))],
     'echo once; exit 3',
   ],
-  ['grok-schedule', GROK, [job(GROK_SCHEDULE, 'schedule', 'stopped', { next: '2026-10-10T16:41:15.376Z', asks: 'say hi' })], [], null],
+  ['grok-schedule', GROK, [job(GROK_SCHEDULE, 'schedule', 'stopped', { ...ALONE, next: '2026-10-10T16:41:15.376Z', asks: 'say hi' })], [], null],
   [
     'grok-schedule-changed',
     GROK,
-    [job('01a2a8d3-0456-7353-8723-29cd8bb4492d', 'schedule', 'stopped', { next: '2026-12-24T16:32:11.223Z', asks: 'say hello' })],
+    [job('01a2a8d3-0456-7353-8723-29cd8bb4492d', 'schedule', 'stopped', { ...ALONE, next: '2026-12-24T16:32:11.223Z', asks: 'say hello' })],
     [],
     null,
   ],
   ['grok-workflow', GROK, [job(GROK_TINY, 'task', 'running', TINY), job(GROK_BROKEN, 'task', 'failed', { label: 'One that breaks' })], [job(GROK_TINY, 'task', 'ended', TINY)], null],
   ['grok-workflow-stopped', GROK, [job('wf_01a2a8d31b6a7a82baab7e019d92bf94', 'task', 'stopped', TINY)], [], null],
-  ['grok-helper-command', GROK, [job(GROK_HELPED, 'shell', 'running', { label: 'Sleep a little' })], [job(GROK_HELPED, 'shell', 'ended', { label: 'Sleep a little' })], null],
+  ['grok-helper-command', GROK, [job(GROK_HELPED, 'shell', 'running', { label: 'Sleep a little', ...ALONE })], [job(GROK_HELPED, 'shell', 'ended', { label: 'Sleep a little', ...ALONE })], null],
 ] as [string, string, Job[], Job[], string | null][])(
-  "sends each background job recorded in %s under its key with the turn that started it, with its harness's label and how it stands, and its end after that turn under the same key and turn, and never a command's own text",
+  "sends each background job recorded in %s under its key with the turn that started it, with its harness's label, how it stands and whether that harness can stop it alone, and its end after that turn under the same key and turn, and never a command's own text",
   async (fixture, kind, inTurn, afterTurn, command) => {
     const hosted = await opened(kind);
     hosted.watch(true);
@@ -612,8 +571,8 @@ it.each([
 );
 
 const KEPT = emit('_x.ai/scheduled_task_created', { update: { sessionUpdate: 'scheduled_task_created', task_id: 'task-kept', prompt: 'say hi', human_schedule: 'every 10 minutes', next_fire_at: '2200-01-01T00:00:00.563565570+00:00' } });
-const GOES_ON = [job('task-kept', 'schedule', 'running', { next: '2200-01-01T00:00:00.563Z', asks: 'say hi' })];
-const EXPIRED = [job('01a2a902-b15c-70e2-aa40-1261868057df', 'schedule', 'ended', { next: '2026-12-16T17:14:15.708Z', asks: 'say hi' })];
+const GOES_ON = [job('task-kept', 'schedule', 'running', { ...ALONE, next: '2200-01-01T00:00:00.563Z', asks: 'say hi' })];
+const EXPIRED = [job('01a2a902-b15c-70e2-aa40-1261868057df', 'schedule', 'ended', { ...ALONE, next: '2026-12-16T17:14:15.708Z', asks: 'say hi' })];
 
 it.each([
   ['a schedule that goes on', 'its Kit restarted', KEPT, GOES_ON],
@@ -692,10 +651,6 @@ async function jobsIn(hosted: Hosted, script: string[]): Promise<readonly Job[] 
 }
 
 const FETCHES = 'curl  -H "Token: 7f3a" https://builds.example';
-
-function shell(id: string, rawInput: Record<string, unknown>): string {
-  return update({ sessionUpdate: 'tool_call', toolCallId: id, title: 'Terminal', kind: 'execute', status: 'pending', rawInput, _meta: { claudeCode: { toolName: 'Bash' } } });
-}
 
 it.each([
   ['no description', {}, FETCHES],

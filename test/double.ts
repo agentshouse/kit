@@ -125,6 +125,11 @@ function shapeOf(declared: ZodType): Record<string, ZodType> | undefined {
   return (declared as { shape?: Record<string, ZodType> }).shape;
 }
 
+function shapesOf(declared: ZodType): Record<string, ZodType>[] {
+  const { options } = declared as { options?: ZodType[] };
+  return options === undefined ? [shapeOf(declared)!] : options.flatMap(shapesOf);
+}
+
 function refusedNames(name: string, fields: readonly string[], shape: Record<string, ZodType>): string | null {
   const unknown = fields.filter((field) => !Object.hasOwn(shape, field));
   const missing = Object.keys(shape).filter((field) => !fields.includes(field) && !shape[field]!.safeParse(undefined).success);
@@ -156,8 +161,8 @@ const TAKEN_ONE_WAY_CALLS: Readonly<Record<string, ZodType>> = KIT_ONE_WAY_CALLS
 function refusedOneWayCall(declared: Readonly<Record<string, ZodType>>, frame: Record<string, unknown>): string | null {
   const type = String(frame.type);
   if (!Object.hasOwn(declared, type)) return null;
-  const shape = shapeOf(declared[type]!);
-  return shape === undefined ? null : refusedNames(`the ${type} call`, sentFields(frame), shape);
+  const refusals = shapesOf(declared[type]!).map((shape) => refusedNames(`the ${type} call`, sentFields(frame), shape));
+  return refusals.includes(null) ? null : refusals.join(' or ');
 }
 
 function refusedCall(frame: HouseOneWayCall | KitCall): string | null {

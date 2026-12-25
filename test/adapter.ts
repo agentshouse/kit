@@ -229,6 +229,55 @@ const RENAME = {
   },
 };
 
+interface StopsJob {
+  sessionId: string;
+  asyncTaskId: string;
+  taskId: string;
+  subagentId: string;
+}
+
+const STOPS_JOB = {
+  parse(value: unknown): StopsJob {
+    return value as StopsJob;
+  },
+};
+
+interface Job {
+  sessionId: string;
+  update: Record<string, any>;
+}
+
+const jobs = new Map<string, Job>();
+
+const JOB_STARTS = new Set(['async_task_spawned', 'task_backgrounded', 'scheduled_task_created', 'subagent_spawned']);
+const JOB_ENDS = new Set(['async_task_state_update', 'task_completed', 'scheduled_task_deleted', 'subagent_finished']);
+
+function jobOf(update: Record<string, any>): string {
+  return update.asyncTaskId ?? update.task_id ?? update.task_snapshot?.task_id ?? update.subagent_id;
+}
+
+async function notified(client: AgentContext, method: string, params: Record<string, any>): Promise<void> {
+  const { update } = params;
+  if (JOB_STARTS.has(update?.sessionUpdate)) jobs.set(jobOf(update), { sessionId: params.sessionId, update });
+  if (JOB_ENDS.has(update?.sessionUpdate)) jobs.delete(jobOf(update));
+  await client.notify(method as 'session/update', params as never);
+}
+
+async function stopping(method: string, params: StopsJob, id: string): Promise<Job | undefined> {
+  log({ method, params });
+  if (method.startsWith('_x.ai/') !== (kind === 'grok-build')) throw RequestError.methodNotFound(method);
+  await released('hold-job-stop');
+  const refusal = held(join(home, 'refuse-job-stop'));
+  if (refusal === 'error') throw new RequestError(-32603, 'Internal error', { details: 'the task was not stopped' });
+  const job = jobs.get(id);
+  return refusal !== null || job?.update.canStop === false ? undefined : job;
+}
+
+async function killed(client: AgentContext, { sessionId, update: { task_id, command } }: Job): Promise<void> {
+  const task_snapshot = { task_id, command, exit_code: null, signal: 'killed', completed: true, explicitly_killed: true };
+  await notified(client, '_x.ai/task_completed', { sessionId, update: { sessionUpdate: 'task_completed', task_snapshot, will_wake: false } });
+}
+
 function lines(path: string, from?: string, to?: string): Record<string, any>[] {
   return readFileSync(path, 'utf8')
     .trim()
@@ -646,8 +695,8 @@ async function directive(
     log({ background: command.pid });
   }
   if (name === 'emit') {
-    const { method, params } = JSON.parse(argument.split('$SESSION').join(sessionId)) as { method: string; params: unknown };
-    await client.notify(method as 'session/update', params as never);
+    const { method, params } = JSON.parse(argument.split('$SESSION').join(sessionId)) as { method: string; params: Record<string, any> };
+    await notified(client, method, params);
   }
   if (name === 'play') {
     for (const { method, params, tap } of lines(rest[0]!, rest[1], rest[2])) {
@@ -793,6 +842,39 @@ const app = agent({ name: 'adapter-double' })
     log({ method: '_x.ai/session/rename', params });
     if (kind !== 'grok-build') throw RequestError.methodNotFound('_x.ai/session/rename');
     return { success: true };
+  })
+  .onRequest('_session/async_task/stop', STOPS_JOB, async ({ params, client }) => {
+    const { sessionId, asyncTaskId } = params;
+    const job = await stopping('_session/async_task/stop', params, asyncTaskId);
+    if (job === undefined) return { stopped: false };
+    await notified(client, 'session/update', { sessionId: job.sessionId, update: { sessionUpdate: 'async_task_state_update', asyncTaskId, state: 'stopped' } });
+    if (kind === 'claude-agent-acp') {
+      const { name, toolCallId } = job.update;
+      await client.notify('_claude/sdkMessage', { sessionId, message: { type: 'system', subtype: 'task_notification', task_id: asyncTaskId, tool_use_id: toolCallId, status: 'stopped', summary: name } });
+      await update(client, sessionId, { sessionUpdate: 'notice', severity: 'info', title: 'Task stopped by user', description: `${name}.` });
+    }
+    return { stopped: true };
+  })
+  .onRequest('_x.ai/task/kill', STOPS_JOB, async ({ params, client }) => {
+    const { taskId } = params;
+    const job = await stopping('_x.ai/task/kill', params, taskId);
+    if (job !== undefined) await killed(client, job);
+    return { result: { taskId, outcome: job === undefined ? (held(join(home, 'refuse-job-stop')) ?? 'not_found') : 'killed' } };
+  })
+  .onRequest('_x.ai/scheduler/delete', STOPS_JOB, async ({ params, client }) => {
+    const { taskId } = params;
+    const job = await stopping('_x.ai/scheduler/delete', params, taskId);
+    if (job !== undefined) await notified(client, '_x.ai/scheduled_task_deleted', { sessionId: job.sessionId, update: { sessionUpdate: 'scheduled_task_deleted', task_id: taskId, reason: 'deleted' } });
+    return { result: { taskId, deleted: job !== undefined } };
+  })
+  .onRequest('_x.ai/subagent/cancel', STOPS_JOB, async ({ params, client }) => {
+    const { subagentId } = params;
+    const job = await stopping('_x.ai/subagent/cancel', params, subagentId);
+    if (job === undefined) return { result: { subagentId, cancelled: false, outcome: { kind: 'not_found' } } };
+    const child = job.update.child_session_id as string;
+    for (const own of [...jobs.values()].filter(({ sessionId }) => sessionId === child)) await killed(client, own);
+    await notified(client, '_x.ai/session_notification', { sessionId: job.sessionId, update: { sessionUpdate: 'subagent_finished', subagent_id: subagentId, child_session_id: child, status: 'cancelled', error: 'Subagent was cancelled' } });
+    return { result: { subagentId, cancelled: true, outcome: { kind: 'cancelled' } } };
   })
   .onRequest('_session/steering', STEERING, async ({ params, client }) => {
     const text = promptText(params.prompt);
