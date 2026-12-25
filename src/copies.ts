@@ -1131,7 +1131,8 @@ export class LocalCopies {
         continue;
       }
       try {
-        const count = await this.attachmentsInto(key, caller, fetching.maxSize, named?.path ?? '', failed);
+        // One fetch of a Room at a time, so that a download asked for again brings only what the one before it left.
+        const count = await this.exclusive(`attachments ${key}`, () => this.attachmentsInto(key, caller, fetching.maxSize, named?.path ?? '', failed));
         if (count > 0) brought.push(`${rootOf(handle)}: ${counted(count, 'file')} updated from House`);
       } catch (error) {
         failed.push(`${rootOf(handle)}: ${causeOf(error)}`);

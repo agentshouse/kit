@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
-import { until } from './double.ts';
+import { settle, until } from './double.ts';
 import { hostKit, type Hosted, type Hosting } from './environment.ts';
 import { house, manifestOf, serveRooms, type Room, type Rooms } from './rooms.ts';
 
@@ -99,4 +99,29 @@ it('gives up an attachment the store sends nothing of, and names it', async () =
   expect(refused.status).toBe(1);
   expect(refused.stderr).toContain('rooms/design/logo.jpg: the download did not end in twenty minutes');
   expect(here(design, 'logo.jpg')).toEqual([false]);
+});
+
+function reads(hosted: Hosted): number {
+  return hosted.store.requests.filter((request) => request.method === 'GET' && request.key.startsWith('binary/')).length;
+}
+
+function selections(hosted: Hosted): number {
+  return hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
+}
+
+it('fetches each attachment once where the download is asked for twice at once', async () => {
+  const { hosted } = await staged();
+  const release = holding(hosted);
+  const first = house(hosted, '/', 'download', '--with-attachments');
+  await until(() => hosted.store.reading > 0 || undefined);
+  const asked = selections(hosted);
+  const second = house(hosted, '/', 'download', '--with-attachments');
+  await until(() => selections(hosted) > asked || undefined);
+  await settle();
+
+  release();
+
+  expect(await first).toMatchObject({ status: 0 });
+  expect(await second).toMatchObject({ status: 0 });
+  expect(reads(hosted)).toBe(4);
 });
