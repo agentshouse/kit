@@ -470,6 +470,7 @@ async function directive(
   }
   if (name === 'wait') {
     await new Promise<void>((resolve) => cancelled.set(sessionId, resolve));
+    await released('hold-stop');
     // A wait that names milliseconds keeps its turn ending that long after the cancel, the time its spec stages messages in.
     if (argument !== '') await new Promise((resolve) => setTimeout(resolve, Number(argument)));
     return 'cancelled';

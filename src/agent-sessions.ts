@@ -1078,7 +1078,7 @@ export class AgentSessions {
     const running = agentSession.running;
     if (running === null || running.adapter.connection.signal.aborted || !steers(running.adapter)) return null;
     if (agentSession.unsteeredAt === agentSession.moves) return null;
-    return [...agentSession.turns].some((turn) => turn.asking) ? null : running;
+    return [...agentSession.turns].some((turn) => turn.asking || turn.stopped) ? null : running;
   }
 
   private async composed(agentSession: AgentSession, { call, route, content }: Waiting): Promise<ContentBlock[]> {
