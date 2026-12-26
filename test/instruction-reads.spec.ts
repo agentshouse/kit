@@ -460,7 +460,7 @@ it('reads a Room that had got no answer for an hour as soon as there is a new co
     unanswered++;
     throw UNAVAILABLE();
   };
-  told(hosted, silent);
+  await hosted.restart();
   await until(() => unanswered > 0 || undefined);
   await settle();
   await clock.shift(3_600_000);
@@ -471,6 +471,24 @@ it('reads a Room that had got no answer for an hour as soon as there is a new co
   hosted.house.connections.at(-1)!.close(1012, 'deploy');
 
   await shows(silent, SECOND, 25_000);
+}, 60_000);
+
+it('asks no sooner than House named, where that is more than five minutes away', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const info = hosted.tools.info!;
+  const before = roomRootReads(hosted).length;
+  hosted.tools.info = answeringBusy('house_overloaded: House is busy and changed nothing; call again in 600 s\n');
+  told(hosted, rooms.open[0]!);
+  await until(() => roomRootReads(hosted).length > before || undefined);
+  await settle();
+  hosted.tools.info = info;
+  await clock.shift(6 * 60_000);
+
+  told(hosted, rooms.open[0]!);
+  await settle();
+
+  expect(roomRootReads(hosted)).toHaveLength(before + 1);
 }, 40_000);
 
 const SLOW_LOOKS = ['--import', fileURLToPath(new URL('./slow-looks.ts', import.meta.url))];
