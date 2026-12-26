@@ -7,7 +7,7 @@ import { until } from './double.ts';
 import { clocked, GIT_IDENTITY, hostKit, type Hosted } from './environment.ts';
 import { unmarked } from './kit.ts';
 import { asides } from './refused-writes.ts';
-import { digest, house, manifestOf, OVERLOADED, serveRooms, type Room } from './rooms.ts';
+import { digest, heldBack, house, manifestOf, serveRooms, type Room } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const COVER = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66]);
@@ -272,6 +272,28 @@ it('keeps a copy an earlier Kit kept unconverted when House does not answer a re
   expect(JSON.parse(await readFile(record, 'utf8'))).not.toHaveProperty('manifests');
 });
 
+it('tries a copy an earlier Kit kept that cannot be converted yet once at each notice, though House refused the pass before', async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const room = rooms.room('notebook');
+  const plan = room.put('plan.md', 'one\n');
+  rooms.answered = [room];
+  await earlierCopy(hosted, room, { 'plan.md': 'one\n' }, [[`plan.md=${plan}`]]);
+  room.put('plan.md', 'one, later\n');
+  rooms.refusesReads = [{ status: 503, body: { error: { code: 'house_unavailable', message: 'house_unavailable: House is unavailable', retryable: true } } }];
+  const said = () => hosted.kit.stderr().split('Kit could not convert').length - 1;
+  await hosted.restart();
+  await until(() => said() > 0 || undefined);
+  rooms.refusesSelections = [{ status: 503, body: { error: { code: 'house_overloaded', message: 'house_overloaded: House is busy; call again in 1 s', retryable: true, retry_after: 1 } } }];
+
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+  await until(() => said() > 1 || undefined);
+  // Two seconds are ample for a Kit that goes on at once to say it again.
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+
+  expect(said()).toBe(2);
+});
+
 it('downloads every other Room when one copy an earlier Kit kept cannot be converted yet, names that copy, and exits with a failure', async () => {
   const clock = await clocked();
   const hosted = await hostKit([{}], clock.hosting);
@@ -383,9 +405,7 @@ it('converts a copy an earlier Kit kept in a download a person asks for, whateve
   rooms.answered = [garden, notes];
   await earlierCopy(hosted, notes, { 'plan.md': 'one\n' }, [[`plan.md=${plan}`]]);
   notes.put('plan.md', 'one, later\n');
-  rooms.refusesDiscoveries = [{ status: 503, body: { error: { ...OVERLOADED.error, retry_after: 60 } } }];
-  await hosted.restart();
-  await until(() => rooms.refusesDiscoveries.length === 0 || undefined);
+  await heldBack(hosted, rooms, 60, () => hosted.restart());
 
   const sent = Date.now();
   expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stderr: '' });

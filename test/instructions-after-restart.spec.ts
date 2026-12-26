@@ -7,7 +7,7 @@ import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
 import { hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
 import { next } from './holders.ts';
-import { roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { heldBack, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const FIRST = 'Water on Monday.';
 const SECOND = 'Water on Tuesday.';
@@ -265,7 +265,7 @@ it('starts a turn on the new instructions where House was too busy for the first
 
 it.each([
   ['goes on refusing them', 5, 25_000, 45_000],
-  ['names a time past the wait', 120, 0, 10_000],
+  ['names a time past the wait', 120, 29_000, 45_000],
 ])("starts a turn, and says on which instructions, where House %s", async (_house, seconds, after, within) => {
   const { hosted, made } = await staged(2);
   const room = made[0]!;
@@ -280,6 +280,42 @@ it.each([
 
   expect(Date.now() - sent).toBeGreaterThanOrEqual(after);
   expect(hosted.kit.stderr()).toContain(`${room.root}: a turn starts on instructions Kit could not read again: house_overloaded`);
+
+  // The next turn there waits for nothing.
+  await until(() => hosted.turns.some((turn) => turn.path === '/kit/turns/end') || undefined);
+  const again = Date.now();
+  hosted.call({ kind: 'message', text: '@say sown', first: false });
+  await until(() => prompted(hosted, '@say sown'));
+  expect(Date.now() - again).toBeLessThan(5_000);
+}, 90_000);
+
+it('starts a turn on the new instructions at once, whatever time House named to the Kit', async () => {
+  const { hosted, rooms, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  room.instructions = `${SECOND}\n`;
+  await heldBack(hosted, rooms, 60, () => next(hosted));
+
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  await until(() => prompted(hosted, '@say watered'), 8_000);
+
+  expect(await instructed(room)).toContain(SECOND);
+}, 60_000);
+
+it('starts a turn on the new instructions where House named a time past the wait and has room as it ends', async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  room.instructions = `${SECOND}\n`;
+  const asked = busy(hosted, room, 120, (count) => count === 1);
+  await next(hosted);
+  await until(() => asked.length > 0 || undefined);
+
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  await until(() => prompted(hosted, '@say watered'), 45_000);
+
+  expect(asked).toHaveLength(2);
+  expect(await instructed(room)).toContain(SECOND);
 }, 90_000);
 
 it('reads each Room once after a restart, however many notices of another Room arrive meanwhile', async () => {

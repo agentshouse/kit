@@ -65,8 +65,7 @@ it("ends a Session's house download where House cannot answer a read of instruct
 
   expect(downloaded).toMatchObject({ status: 0, stderr: '' });
   expect(downloaded.stdout).toContain('AGENTS.md kept as it was: house_unavailable: try again');
-  // The read, and the one more a download gives a call that got no answer.
-  expect(reads).toBe(2);
+  expect(reads).toBe(1);
 });
 
 it("says of a read of instructions a Session's download lost what it says of a read, not what it says of a write", async () => {

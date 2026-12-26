@@ -9,7 +9,7 @@ import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
 import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit, unmarked } from './kit.ts';
-import { house, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
+import { heldBack, house, manifestOf, manifestPath, serveRooms, type Room, type Rooms, type RoomSkill } from './rooms.ts';
 
 const SKILL_SET = fileURLToPath(new URL('../node_modules/@agentshouse/skills/set/', import.meta.url));
 const [FIRST, SECOND] = listSkills().map((skill) => skill.name) as [string, string];
@@ -475,26 +475,14 @@ it("writes a Room's skills at a download one of whose skill reads got no answer"
 });
 
 it.each<[string, number, string]>([
-  ['whatever time House named to a read of its own', 60, ''],
+  ['whatever time House named to the Kit', 60, ''],
   ['once House, too busy for that change itself, has time, and says that it waits', 0, 'house: House is busy; this waits and asks again\n'],
 ])("brings the Rooms' folders in line with a changed choice of skills before the command ends, %s", async (_when, quiet, said) => {
   const { hosted, rooms, notes } = await staged({ skills: [] }, [{ name: FIRST, files: { 'SKILL.md': 'House answers its first skill\n' } }]);
-  const garden = rooms.room('garden');
-  garden.instructions = INSTRUCTIONS;
-  await rooms.download([notes, garden]);
+  await rooms.download([notes]);
   expect(await written(notes.repository, FIRST)).toEqual(await packaged(FIRST));
-  const [info, guide] = [hosted.tools.info!, hosted.tools.guide!];
-  let asked = false;
-  hosted.tools.info = (args, request) => {
-    if (asked || quiet === 0 || args.path !== garden.root) return info(args, request);
-    asked = true;
-    return { isError: true, content: [{ type: 'text', text: `house_overloaded: House is busy and changed nothing; call again in ${quiet} s\n` }] };
-  };
-  if (quiet > 0) {
-    hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: garden.ref });
-    await until(() => asked || undefined);
-    await settle();
-  }
+  const guide = hosted.tools.guide!;
+  if (quiet > 0) await heldBack(hosted, rooms, quiet);
   let refusals = quiet === 0 ? 1 : 0;
   let choices = 0;
   hosted.tools.guide = (args, request) => {
