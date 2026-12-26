@@ -468,7 +468,6 @@ it("fills in no revision in a Room held at the Read level, prints House's refusa
   shed.put('plan.md', 'Shed\n');
   rooms.open = [shed];
   await rooms.download([notes]);
-  const files = await readdir(shed.repository);
 
   expect(refusal(await house(hosted, '/', 'write', 'rooms/shed/plan.md', draft))).toContain('path_exists');
   await house(hosted, '/', 'update', updating([{ op: 'delete', path: 'rooms/shed/plan.md' }]));
@@ -480,7 +479,7 @@ it("fills in no revision in a Room held at the Read level, prints House's refusa
     [{ op: 'write', path: 'rooms/shed/new.md', content: 'mine\n' }],
   ]);
   expect(shed.files.get('plan.md')!.content).toBe('Shed\n');
-  expect(await readdir(shed.repository)).toEqual(files);
+  await expect(readdir(shed.repository)).rejects.toMatchObject({ code: 'ENOENT' });
 
   rooms.open = [shed, notes];
   await rooms.download([]);

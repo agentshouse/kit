@@ -1,12 +1,13 @@
-import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
+import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
 import { hostKit, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
 import { unmarked } from './kit.ts';
 import { asides } from './refused-writes.ts';
-import { manifestOf, manifestPath, roomRootReads, serveRooms, type Room } from './rooms.ts';
+import { earlierFolder, manifestOf, manifestPath, roomRootReads, serveRooms, type Room } from './rooms.ts';
 
 const FIRST = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\n';
 const SECOND = 'These instructions come after House’s and your own.\n\nWrite dates as YYYY-MM-DD.\nPut new tasks on the map.\n';
@@ -32,6 +33,10 @@ async function readOnly(path: string): Promise<boolean> {
 
 async function absent(path: string): Promise<void> {
   await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+}
+
+async function roomFolders(hosted: Hosted): Promise<string[]> {
+  return (await held(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.'));
 }
 
 function chunked(hosted: Hosted, room: Room): unknown[] {
@@ -92,49 +97,112 @@ it("writes each link of a Room's instructions, which House shows as a Room path,
   expect(await readFile(join(garden.repository, 'CLAUDE.md'), 'utf8')).toBe(IMPORTED);
 });
 
-it("makes the folder of a Room held at the Open level holding the two files alone, renames it with the Room's handle, keeps the folder and files of a Room lowered from the Keep to the Open level, and takes a lost Room's folder back once the Room is reached again", async () => {
+it("makes no folder of a Room below the Keep level and reads no instructions of it, takes the two files and the skills from the folder of a Room lowered from it, and gives them back once the Room is raised", async () => {
+  const hosted = await hostKit([{}], { skills: [], tools: { guide: catalogue([]) } });
+  const rooms = serveRooms(hosted);
+  const [garden, notes, bare] = ['garden', 'notebook', 'bare'].map((handle) => {
+    const room = rooms.room(handle);
+    room.instructions = FIRST;
+    return room;
+  }) as [Room, Room, Room];
+  garden.put('plan.md', 'Plant beans\n');
+  notes.put('a.md', 'a\n');
+  notes.skills = [{ name: 'weeding', own: true, files: { 'SKILL.md': '---\nname: weeding\ndescription: Weed.\n---\n' } }];
+  rooms.open = [garden];
+
+  expect(await rooms.download([notes, bare])).toMatchObject({ status: 0, stdout: `${notes.root}: copied to ${notes.repository}\n${bare.root}: copied to ${bare.repository}\n` });
+
+  expect(await roomFolders(hosted)).toEqual(['bare', 'notebook']);
+  expect(await held(notes.repository)).toEqual(['.agents', '.claude', 'AGENTS.md', 'CLAUDE.md', 'a.md']);
+  expect(roomRootReads(hosted).sort()).toEqual([bare.root, notes.root]);
+  expect(chunked(hosted, garden)).toEqual([]);
+
+  rooms.open = [garden, notes, bare];
+  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: `${notes.root}: no longer followed; kept as it is\n` });
+
+  expect(await roomFolders(hosted)).toEqual(['notebook']);
+  expect(await held(notes.repository)).toEqual(['a.md']);
+  const reads = roomRootReads(hosted).length;
+  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(roomRootReads(hosted)).toHaveLength(reads);
+
+  rooms.open = [garden];
+  await rooms.download([notes, bare]);
+
+  expect(await held(notes.repository)).toEqual(['.agents', '.claude', 'AGENTS.md', 'CLAUDE.md', 'a.md']);
+  expect(await held(bare.repository)).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
+});
+
+it("takes away the folder an earlier Kit made for a Room below the Keep level where it holds nothing but the two files, and keeps every document of one that holds more, a changed and an added one among them, through a restart too", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const [garden, notes, shed, club] = ['garden', 'notebook', 'shed', 'club'].map((handle) => rooms.room(handle)) as [Room, Room, Room, Room];
+  notes.put('a.md', 'a\n');
+  notes.put('plan.md', 'Plant beans\n');
+  notes.instructions = FIRST;
+  await rooms.download([notes]);
+  rooms.answered = [];
+  rooms.open = [garden, notes, shed, club];
+
+  await hosted.restart(async () => {
+    for (const room of [garden, shed, club]) await earlierFolder(hosted, room);
+    await writeFile(join(shed.repository, 'tools.txt'), 'my spade\n');
+    await chmod(join(club.repository, 'AGENTS.md'), 0o644);
+    await writeFile(join(club.repository, 'AGENTS.md'), 'my own rule\n');
+    await unmarked(notes.repository);
+    await writeFile(join(notes.repository, 'plan.md'), 'my unsaved plan\n');
+    await writeFile(join(notes.repository, 'draft.md'), 'my unsent draft\n');
+  });
+  const kept = async () => {
+    expect(await roomFolders(hosted)).toEqual(['notebook', 'shed']);
+    expect(await held(shed.repository)).toEqual(['tools.txt']);
+    expect(await readFile(join(shed.repository, 'tools.txt'), 'utf8')).toBe('my spade\n');
+    expect(await held(notes.repository)).toEqual(['a.md', 'draft.md', 'plan.md']);
+    expect(await readFile(join(notes.repository, 'a.md'), 'utf8')).toBe('a\n');
+    expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('my unsaved plan\n');
+    expect(await readFile(join(notes.repository, 'draft.md'), 'utf8')).toBe('my unsent draft\n');
+    expect((await asides(hosted.workspace, 'club')).map(({ files }) => files)).toEqual([{ 'AGENTS.md': 'my own rule\n' }]);
+    expect(await held(join(hosted.workspace, 'set-aside'))).toEqual(['club']);
+  };
+  await until(async () => ((await roomFolders(hosted)).length === 2 && !(await held(notes.repository)).includes('AGENTS.md') ? true : undefined));
+  await kept();
+
+  await hosted.restart();
+  expect((await rooms.download([])).status).toBe(0);
+
+  await kept();
+});
+
+it("keeps the folder of a Room below the Keep level a Session opened in with its two files, renames it with the Room's handle, empties it while the Room is not reached and takes it back once it is", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
   const garden = rooms.room('garden');
-  garden.put('plan.md', 'Plant beans\n');
   garden.instructions = FIRST;
-  const notes = rooms.room('notebook');
-  notes.put('a.md', 'a\n');
-  notes.instructions = SECOND;
   rooms.open = [garden];
+  await hosted.restart(() => earlierFolder(hosted, garden, 'agent-session-1'));
 
-  expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: `${notes.root}: copied to ${notes.repository}\n` });
-
-  expect(await held(folderOf(hosted, 'garden'))).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
-  expect(await readOnly(join(folderOf(hosted, 'garden'), 'AGENTS.md'))).toBe(true);
-  expect(chunked(hosted, garden)).toEqual([]);
+  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await held(garden.repository)).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  expect(await readFile(join(garden.repository, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
+  expect(await readOnly(join(garden.repository, 'AGENTS.md'))).toBe(true);
 
   garden.rehandle('garden-club');
-  rooms.open = [garden, notes];
-  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: `${notes.root}: no longer followed; kept as it is\n` });
+  await rooms.download([]);
+  expect(await roomFolders(hosted)).toEqual(['garden-club']);
+  expect(await held(garden.repository)).toEqual(['AGENTS.md', 'CLAUDE.md']);
 
-  await absent(folderOf(hosted, 'garden'));
-  expect(await held(folderOf(hosted, 'garden-club'))).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
-  expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
+  rooms.open = [];
+  await rooms.download([]);
+  expect(await held(garden.repository)).toEqual([]);
+
+  rooms.open = [garden];
+  await rooms.download([]);
+  expect(await readFile(join(garden.repository, 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(chunked(hosted, garden)).toEqual([]);
-
-  rooms.open = [notes];
-  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-
-  expect(await held(folderOf(hosted, 'garden-club'))).toEqual([]);
-  expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
-
-  rooms.open = [garden, notes];
-  expect(await rooms.download([])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
-
-  expect(await held(folderOf(hosted, 'garden-club'))).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect(await readFile(join(folderOf(hosted, 'garden-club'), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
-  expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['garden-club', 'notebook']);
 });
 
-it("copies a Room raised from the Open to the Keep level into its folder beside what else the folder holds, setting aside only what a document of the Room takes the name of", async () => {
+it("copies a Room raised to the Keep level into the folder a Session opened in below it, beside what else the folder holds, setting aside only what a document of the Room takes the name of", async () => {
   const hosted = await hostKit();
   const folder = folderOf(hosted, 'garden');
   const rooms = serveRooms(hosted);
@@ -142,6 +210,7 @@ it("copies a Room raised from the Open to the Keep level into its folder beside 
   garden.put('plan.md', 'Plant beans\n');
   garden.instructions = FIRST;
   rooms.open = [garden];
+  await hosted.restart(() => earlierFolder(hosted, garden, 'agent-session-1'));
   await rooms.download([]);
   await unmarked(folder);
   await mkdir(join(folder, '.claude'));
@@ -168,8 +237,7 @@ it('changes AGENTS.md at the next connection after an approval or a new version,
   notes.instructions = FIRST;
   const garden = rooms.room('garden');
   garden.instructions = FIRST;
-  rooms.open = [garden];
-  await rooms.download([notes]);
+  await rooms.download([notes, garden]);
   notes.instructions = SECOND;
   garden.instructions = SECOND;
   const selections = hosted.house.requests.filter((request) => request.path === '/kit/local-copies/selection/read').length;
@@ -182,7 +250,7 @@ it('changes AGENTS.md at the next connection after an approval or a new version,
 
   expect(roomRootReads(hosted).slice(reads).sort()).toEqual([garden.root, notes.root]);
 
-  expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await rooms.download([notes, garden])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
   expect(await readFile(join(folderOf(hosted, 'garden'), 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
@@ -214,15 +282,14 @@ it("writes House's lines alone into AGENTS.md once House answers a Room's instru
   notes.instructions = FIRST;
   const garden = rooms.room('garden');
   garden.instructions = FIRST;
-  rooms.open = [garden];
-  await rooms.download([notes]);
+  await rooms.download([notes, garden]);
 
   const info = hosted.tools.info!;
   hosted.tools.info = () => {
     throw new ProtocolRefusal(401, { code: -32000, message: 'token_rejected: sign in again', data: { code: 'token_rejected', retryable: false } });
   };
   notes.instructions = SECOND;
-  expect(await rooms.download([notes])).toMatchObject({
+  expect(await rooms.download([notes, garden])).toMatchObject({
     status: 0,
     stdout: `${garden.root}, ${notes.root}: AGENTS.md kept as it was: House no longer accepts this computer; run house login\n`,
   });
@@ -231,7 +298,7 @@ it("writes House's lines alone into AGENTS.md once House answers a Room's instru
   hosted.tools.info = info;
   notes.instructions = '';
   garden.instructions = '';
-  expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await rooms.download([notes, garden])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   expect(await held(notes.repository)).toEqual(['AGENTS.md', 'CLAUDE.md', 'a.md']);
   expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(HOUSE);
@@ -247,8 +314,7 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   notes.instructions = FIRST;
   const garden = rooms.room('garden');
   garden.instructions = FIRST;
-  rooms.open = [garden];
-  await rooms.download([notes]);
+  await rooms.download([notes, garden]);
 
   const info = hosted.tools.info!;
   const busy = new Map([
@@ -266,7 +332,7 @@ it("reads a Room's instructions again once House answers that read busy, so the 
   notes.instructions = SECOND;
   garden.instructions = SECOND;
 
-  expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
+  expect(await rooms.download([notes, garden])).toMatchObject({ status: 0, stdout: 'Nothing new from House.\n' });
 
   expect(refused.sort()).toEqual([garden.root, notes.root]);
   expect(await readFile(join(notes.repository, 'AGENTS.md'), 'utf8')).toBe(agents(SECOND));
@@ -276,26 +342,25 @@ it("reads a Room's instructions again once House answers that read busy, so the 
 it("reads at most two Rooms' instructions at once in a download, half of what House runs at a time for one User", async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
-  const open = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'].map((name) => {
+  const made = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'].map((name) => {
     const room = rooms.room(`room-${name}`);
     room.instructions = FIRST;
     return room;
   });
-  rooms.open = open;
   const info = hosted.tools.info!;
   let reading = 0;
   let most = 0;
   hosted.tools.info = async (args, request) => {
-    if (!open.some((room) => room.root === args.path)) return info(args, request);
+    if (!made.some((room) => room.root === args.path)) return info(args, request);
     most = Math.max(most, ++reading);
     await new Promise((resolve) => setTimeout(resolve, 50));
     reading--;
     return info(args, request);
   };
 
-  expect(await rooms.download([])).toMatchObject({ status: 0 });
+  expect(await rooms.download(made)).toMatchObject({ status: 0 });
 
-  expect(roomRootReads(hosted).sort()).toEqual(open.map((room) => room.root).sort());
-  for (const room of open) expect(await readFile(join(folderOf(hosted, room.handle), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
+  expect(roomRootReads(hosted).sort()).toEqual(made.map((room) => room.root).sort());
+  for (const room of made) expect(await readFile(join(folderOf(hosted, room.handle), 'AGENTS.md'), 'utf8')).toBe(agents(FIRST));
   expect(most).toBe(2);
 });

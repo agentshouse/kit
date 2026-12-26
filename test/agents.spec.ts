@@ -116,7 +116,7 @@ it('pins in its package only the Codex and Claude Code adapters, no harness and 
   expect(Object.keys({ ...KIT_PACKAGE.dependencies, ...PINNED }).join(' ')).not.toMatch(/grok|@openai\/codex|claude-code/);
 });
 
-it("reports the release of each harness the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the harness's own default, the model and the effort the harness starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire and its settings, and no transcription engine", async () => {
+it("reports the release of each harness the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the harness's own default, the model and the effort the harness starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire, its settings and that a Session whose Room has no folder here works in one of its own, and no transcription engine", async () => {
   desired = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   await signIn(...desired);
   await start();
@@ -129,6 +129,7 @@ it("reports the release of each harness the login shell finds, its sign-in state
     kit_release: KIT_PACKAGE.version,
     wire: KIT_WIRE,
     settings: { skills: [], workspace: join(accountOf(home), 'house') },
+    own_folders: true,
     agents: [
       {
         kind: 'codex-acp',
