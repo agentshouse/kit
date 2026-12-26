@@ -29,7 +29,7 @@ function userBin(host: Host): string {
 }
 
 function notOnPath(host: Host, names = 'house'): string {
-  return `Placed ${names} in ${userBin(host)}, which is not on your PATH; add ${userBin(host)} to your PATH to run ${names} by name.\n`;
+  return `Placed ${names} in ${userBin(host)}, which is not on your PATH. To run ${names} by name, run this first, and add it to your shell’s profile to keep it: export PATH="${userBin(host)}:$PATH"\n`;
 }
 
 it.each([
@@ -60,7 +60,9 @@ it.each([
   expect(host.calls('sudo')).toEqual([]);
   expect(host.calls('apt-get')).toEqual([]);
   await host.forget();
-  expect(host.shell(`env PATH="${userBin(host)}:$PATH" house resident`)).toMatchObject({ status: 0, stderr: '' });
+  expect(host.shell('house resident').status).toBe(127);
+  const said = /export PATH=.*$/m.exec(ran.stdout)![0];
+  expect(host.shell(`${said}; house resident`)).toMatchObject({ status: 0, stderr: '' });
   expect(host.calls('house')).toEqual(['resident']);
 });
 
