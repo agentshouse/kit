@@ -57,9 +57,9 @@ export class Background {
     if (this.writers.get(key)?.close() === true && this.unsent.has(key)) this.settled();
   }
 
-  cut(state: Ended): void {
-    for (const held of this.held.subagents) if (held.state === 'running') this.subagent(held.key, held.parent, state, held);
-    for (const { key, started: _started, state: was, ...told } of this.held.jobs) if (was === 'running') this.job(key, told, state);
+  cut(state: Ended, cuts: (key: string) => boolean): void {
+    for (const held of this.held.subagents) if (held.state === 'running' && cuts(held.key)) this.subagent(held.key, held.parent, state, held);
+    for (const { key, started: _started, state: was, ...told } of this.held.jobs) if (was === 'running' && cuts(key)) this.job(key, told, state);
   }
 
   subagentRuns(): boolean {

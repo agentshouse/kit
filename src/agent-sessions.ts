@@ -1685,7 +1685,8 @@ export class AgentSessions {
     this.timeIdleEnd(agentSession);
     agentSession.commands = null;
     agentSession.options = null;
-    for (const background of new Set(agentSession.background.values())) background.cut(running.killed && !agentSession.cutByChange ? 'stopped' : 'ended');
+    const cuts = (key: string) => !agentSession.cutByChange || running.work.waits(key);
+    for (const background of new Set(agentSession.background.values())) background.cut(running.killed && !agentSession.cutByChange ? 'stopped' : 'ended', cuts);
     agentSession.background.clear();
     this.endJobs(agentSession);
     agentSession.latest = null;

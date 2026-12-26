@@ -80,7 +80,7 @@ export class Work implements HarnessStream {
     if (update.sessionUpdate === 'async_task_state_update' && !RUNNING_JOB.has(update.state)) this.jobs.delete(update.asyncTaskId);
   }
 
-  protected waits(job: string): boolean {
+  waits(job: string): boolean {
     return this.jobs.get(job) === true;
   }
 
@@ -518,6 +518,10 @@ class GrokWork extends Work {
       return 'work';
     }
     return joined(jobs, shown(this.tasks.values()));
+  }
+
+  override waits(job: string): boolean {
+    return super.waits(job) || this.tasks.get(job) === true;
   }
 
   override runsWaits(): number {
