@@ -322,7 +322,7 @@ it.each([
 );
 
 const FOLDED: Record<string, () => string[]> = {
-  'claude-agent-acp': () => [`@play ${events('claude-subagents')} 28 48`, `@play ${events('claude-subagents')} 51 64`],
+  'claude-agent-acp': () => [`@play ${events('claude-subagents')} 28 48`, `@play ${events('claude-subagents')} 52 65`],
   'codex-acp': () => {
     const lines = linesOf('codex-tools');
     const said = lines.slice(190, 200).filter((line) => line.params?.update?.sessionUpdate === 'agent_message_chunk');
@@ -351,7 +351,7 @@ it.each([
 const RETRY = `@play ${events('claude-retry')} 2 3`;
 
 it.each([
-  ['a sub-agent the stretch started', () => [`@play ${events('claude-subagents')} 28 37`, RETRY, `@play ${events('claude-subagents')} 51 64`], counts({ commands: 1 })],
+  ['a sub-agent the stretch started', () => [`@play ${events('claude-subagents')} 28 37`, RETRY, `@play ${events('claude-subagents')} 52 65`], counts({ commands: 1 })],
   ['the Agent', () => [`@play ${events('claude-retry')} 9 16`, RETRY, `@play ${events('claude-retry')} 17 25`], counts({ edited: 1, added: 1, removed: 1 })],
 ] as [string, () => string[], PartOf<'counts'>][])(
   "counts a call %s makes after a retry notice in a part of counts after the notice, so the notice stops being the running turn's latest part",

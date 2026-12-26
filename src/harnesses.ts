@@ -35,6 +35,7 @@ export interface Harness {
   signedIn: { command: string[] } | { initializeMeta: string; apiKey: string };
   login: { args: string[]; code: 'show' } | { args: string[]; code: 'collect'; rejected: string };
   key: KeySettings;
+  cancel: { _meta?: Record<string, unknown> };
   air: string[];
   stream: string | null;
 }
@@ -123,6 +124,12 @@ function bridgeInClaudeSandbox(bridge: string): Record<string, unknown> {
   return process.platform === 'darwin' ? { allowUnixSockets: [bridge] } : { allowAllUnixSockets: true };
 }
 
+const ENDS_AT_RESULT = 'backgroundSubagents';
+
+export function holdsAnswers(air: readonly string[]): boolean {
+  return !air.includes(ENDS_AT_RESULT);
+}
+
 export const HARNESSES: Record<string, Harness> = {
   'codex-acp': {
     name: 'Codex',
@@ -158,6 +165,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { command: ['login', 'status'] },
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: CODEX_KEY,
+    cancel: {},
     air: ['asyncTasks', 'nativeSubagentSessions', 'sessionFailure'],
     stream: 'HOUSE_KIT_CODEX_STREAM',
   },
@@ -182,6 +190,7 @@ export const HARNESSES: Record<string, Harness> = {
       claudeCode: {
         options: {
           allowedTools: ['Bash(house:*)'],
+          perTaskStopAffordance: true,
           ...(unable ? { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], permissionPrompts: 'none' } : {}),
           includeHookEvents: true,
           settings: {
@@ -200,7 +209,8 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { command: ['auth', 'status'] },
     login: { args: ['auth', 'login', '--claudeai'], code: 'collect', rejected: 'Invalid code' },
     key: CLAUDE_KEY,
-    air: ['asyncTasks', 'sessionFailure'],
+    cancel: {},
+    air: ['asyncTasks', ENDS_AT_RESULT, 'sessionFailure'],
     stream: null,
   },
   'grok-build': {
@@ -222,6 +232,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { initializeMeta: 'defaultAuthMethodId', apiKey: 'xai.api_key' },
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: GROK_KEY,
+    cancel: { _meta: { cancelSubagents: false } },
     air: ['asyncTasks'],
     stream: null,
   },

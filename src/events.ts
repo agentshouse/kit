@@ -92,7 +92,7 @@ export interface SaidEvent {
 
 export type Event =
   | { kind: 'started' }
-  | { kind: 'ended'; stop: Stop | null }
+  | { kind: 'ended'; stop: Stop | null; rests?: true }
   | { kind: 'text'; id: string | null; text: string }
   | CallEvent
   | JobEvent
@@ -920,7 +920,7 @@ class CodexReader extends Reader {
       case 'session_info_update': {
         const codex = update._meta?.codex as Fields | undefined;
         if (codex?.threadStatus?.type === 'active') return [{ kind: 'started' }];
-        if (codex?.threadStatus?.type === 'idle') return [{ kind: 'ended', stop: null }];
+        if (codex?.threadStatus?.type === 'idle') return [{ kind: 'ended', stop: null, rests: true }];
         return super.update(update, parent);
       }
       case 'subagent_spawned': {

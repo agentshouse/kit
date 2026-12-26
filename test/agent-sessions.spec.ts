@@ -120,6 +120,7 @@ it("opens a Run's Claude Code session in bypass permissions with `house` allowed
       claudeCode: {
         options: {
           allowedTools: ['Bash(house:*)'],
+          perTaskStopAffordance: true,
           settings: { sandbox: { network: { allowAllUnixSockets: true } } },
         },
       },
@@ -134,7 +135,7 @@ it("opens a Run's Claude Code session in bypass permissions with `house` allowed
 
 it.each([
   ['codex-acp', ['asyncTasks', 'nativeSubagentSessions', 'sessionFailure']],
-  ['claude-agent-acp', ['asyncTasks', 'sessionFailure']],
+  ['claude-agent-acp', ['asyncTasks', 'backgroundSubagents', 'sessionFailure']],
   ['grok-build', ['asyncTasks']],
 ])('starts %s as a JetBrains AIR client that runs none of its commands and asks for no terminal output', async (kind, air) => {
   const hosted = await hostKit([{ harness: kind }]);
@@ -1646,7 +1647,7 @@ const HELD_LINES = readFileSync(HELD, 'utf8')
 const RESULT = HELD_LINES.findIndex((line) => line.params?.message?.type === 'result');
 const ENDED = HELD_LINES.findIndex((line, index) => index > RESULT && line.params?.update?._meta?.['_claude/origin'] !== undefined);
 
-const HOLDING = `@play ${HELD} 0 ${ENDED + 1}\n@gate held\n@play ${HELD} ${ENDED + 1}`;
+const HOLDING = `@play ${HELD} 0 ${ENDED + 1}\n@held\n@gate held\n@play ${HELD} ${ENDED + 1}`;
 
 function endedTurns(hosted: Hosted): Hosted['turns'] {
   return hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
@@ -1789,7 +1790,7 @@ it('ends a Claude Code turn whose sub-agent runs on refused at its result, and a
   const hosted = await opened('claude-agent-acp');
   onTestFinished(gated(hosted, 'held'));
   const refusal = claudeResult({ subtype: 'success', is_error: false, stop_reason: 'refusal' });
-  hosted.call({ kind: 'message', text: `@play ${HELD} 0 ${RESULT}\n${refusal}\n@play ${HELD} ${ENDED} ${ENDED + 1}\n@gate held`, first: false });
+  hosted.call({ kind: 'message', text: `@play ${HELD} 0 ${RESULT}\n${refusal}\n@play ${HELD} ${ENDED} ${ENDED + 1}\n@held refusal\n@gate held`, first: false });
   expect(await ends(hosted, 1)).toEqual([{ failed: 'refused' }]);
 
   const release = gated(hosted, 'refused');
@@ -1804,20 +1805,14 @@ it('ends a Claude Code turn whose sub-agent runs on refused at its result, and a
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start')).toHaveLength(2);
 });
 
-it.each([
-  ['whose result came after a message was steered into it', true, [claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn' })]],
-  ['for the result of a cycle the harness started itself', false, [claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn', origin: { kind: 'task-notification' } })]],
-])('keeps a Claude Code turn whose sub-agent runs on open until its answer %s', async (_how, steering, result) => {
+const ANSWERED = claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn' });
+
+it('keeps a Claude Code turn whose sub-agent runs on open until its answer for the result of a cycle the harness started itself', async () => {
   const hosted = await opened('claude-agent-acp');
   const release = gated(hosted, 'held');
-  const steer = gated(hosted, 'steer');
-  hosted.call({ kind: 'message', text: [`@play ${HELD} 0 ${RESULT}`, '@gate steer', ...result, `@play ${HELD} ${ENDED} ${ENDED + 1}`, '@gate held'].join('\n'), first: false });
+  const itself = claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn', origin: { kind: 'task-notification' } });
+  hosted.call({ kind: 'message', text: [`@play ${HELD} 0 ${RESULT}`, itself, `@play ${HELD} ${ENDED} ${ENDED + 1}`, '@gate held'].join('\n'), first: false });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
-  if (steering) {
-    hosted.call({ kind: 'message', text: '@say steered', first: false });
-    expect(await hosted.result(lastCall())).toEqual({});
-  }
-  await steer();
 
   await settle();
   expect(endedTurns(hosted)).toEqual([]);
@@ -1825,11 +1820,35 @@ it.each([
   expect(await ends(hosted, 1)).toHaveLength(1);
 });
 
+it('ends a Claude Code turn a message was steered into at its result while its sub-agent runs on, runs a command at once, sends nothing for a Stop that names the ended turn, and shows the follow-up as a turn the harness started', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const steer = gated(hosted, 'steer');
+  const release = gated(hosted, 'held');
+  const script = [`@play ${HELD} 0 ${RESULT}`, '@gate steer', ANSWERED, `@play ${HELD} ${ENDED} ${ENDED + 1}`, '@held', '@gate held', `@play ${HELD} ${ENDED + 1}`];
+  hosted.call({ kind: 'message', text: script.join('\n'), first: false });
+  const turn = idOf(await until(() => hosted.turns.find((reported) => reported.path === '/kit/turns/start')), 'turn');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  expect(await hosted.result(lastCall())).toEqual({});
+  await steer();
+
+  await ends(hosted, 1);
+  expect(running(hosted).at(-1)).toEqual([{ kind: 'subagent', count: 1 }]);
+  expect(hosted.connection.oneWayCalls.filter((oneWayCall) => oneWayCall.type === 'activity').at(-1)).toMatchObject({ turn: 'ended', background: true });
+  hosted.call({ kind: 'message', text: '/compact\n@say compacted', first: false });
+  expect((await ends(hosted, 2)).at(-1)).toEqual({ text: 'compacted' });
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+  expect(await hosted.result(lastCall())).toEqual({});
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
+  await release();
+
+  expect((await ends(hosted, 3)).at(-1)).toEqual({ text: 'The background agent finished and replied "slept".' });
+});
+
 it('ends a Claude Code turn whose sub-agent runs on at the result of a cycle the harness started itself that took its prompt in', async () => {
   const hosted = await opened('claude-agent-acp');
   onTestFinished(gated(hosted, 'held'));
   const folded = claudeResult({ subtype: 'success', is_error: false, stop_reason: 'end_turn', origin: { kind: 'task-notification' }, user_message_uuids: ['prompt-folded'] });
-  hosted.call({ kind: 'message', text: `@play ${HELD} 0 ${RESULT}\n${folded}\n@play ${HELD} ${ENDED} ${ENDED + 1}\n@gate held`, first: false });
+  hosted.call({ kind: 'message', text: `@play ${HELD} 0 ${RESULT}\n${folded}\n@play ${HELD} ${ENDED} ${ENDED + 1}\n@held\n@gate held`, first: false });
 
   expect(await ends(hosted, 1)).toEqual([{ text: 'launched' }]);
 });
@@ -1931,8 +1950,8 @@ it("tells House in the session's state that no sub-agent runs once the process t
   await until(() => running(hosted).length > 2 && running(hosted).at(-1)!.length === 0);
 });
 
-it.each(['codex-acp', 'claude-agent-acp'])('cancels a turn %s reported ended before it answered its prompt when the owner interrupts it', async (kind) => {
-  const hosted = await opened(kind);
+it('cancels a turn Claude Code reported the end of a cycle of its own in before it answered its prompt when the owner interrupts it', async () => {
+  const hosted = await opened('claude-agent-acp');
   hosted.call({ kind: 'message', text: '@ended\n@wait', first: false });
   const turn = idOf(await until(() => hosted.turns.find((reported) => reported.path === '/kit/turns/start')), 'turn');
   await settle();

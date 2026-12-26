@@ -115,6 +115,9 @@ const steers = kind !== 'grok-build';
 let forms = true;
 const unprompted = new Set<string>();
 const unquestioned = new Set<string>();
+const sparing = new Set<string>();
+const subagents = new Set<string>();
+let holdsAnswers = true;
 const alwaysApproved = process.argv.includes('--always-approve');
 const approvals = new Map<string, unknown>();
 const CODEX_MODES: Record<string, { approvalPolicy: string; approvalsReviewer: string; sandboxPolicy: Record<string, unknown> }> = {
@@ -125,7 +128,8 @@ const CODEX_MODES: Record<string, { approvalPolicy: string; approvalsReviewer: s
 };
 
 function launched(sessionId: string, meta: unknown): void {
-  const held = meta as { askUserQuestion?: unknown; claudeCode?: { options?: { permissionPrompts?: unknown } } } | null | undefined;
+  const held = meta as { askUserQuestion?: unknown; claudeCode?: { options?: { permissionPrompts?: unknown; perTaskStopAffordance?: unknown } } } | null | undefined;
+  if (held?.claudeCode?.options?.perTaskStopAffordance === true) sparing.add(sessionId);
   if (held?.claudeCode?.options?.permissionPrompts === 'none') unprompted.add(sessionId);
   if (held?.askUserQuestion === false) unquestioned.add(sessionId);
 }
@@ -268,6 +272,8 @@ async function notified(client: AgentContext, method: string, params: Record<str
   const { update } = params;
   if (JOB_STARTS.has(update?.sessionUpdate)) jobs.set(jobOf(update), { sessionId: params.sessionId, update });
   if (JOB_ENDS.has(update?.sessionUpdate)) jobs.delete(jobOf(update));
+  if (update?.sessionUpdate === 'tool_call' && update._meta?.claudeCode?.toolName === 'Agent') subagents.add(update.toolCallId);
+  if (params.message?.subtype === 'task_notification') subagents.delete(params.message.tool_use_id);
   await client.notify(method as 'session/update', params as never);
 }
 
@@ -279,6 +285,22 @@ async function stopping(method: string, params: StopsJob, id: string): Promise<J
   if (refusal === 'error') throw new RequestError(-32603, 'Internal error', { details: 'the task was not stopped' });
   const job = jobs.get(id);
   return refusal !== null || job?.update.canStop === false ? undefined : job;
+}
+
+async function subagentCancelled(client: AgentContext, job: Job, subagentId: string): Promise<void> {
+  const child = job.update.child_session_id as string;
+  for (const own of [...jobs.values()].filter(({ sessionId }) => sessionId === child)) await killed(client, own);
+  await notified(client, '_x.ai/session_notification', { sessionId: job.sessionId, update: { sessionUpdate: 'subagent_finished', subagent_id: subagentId, child_session_id: child, status: 'cancelled', error: 'Subagent was cancelled' } });
+}
+
+async function interrupted(client: AgentContext, sessionId: string, meta: Record<string, unknown> | null | undefined): Promise<void> {
+  if (kind === 'claude-agent-acp' && !sparing.has(sessionId)) {
+    for (const tool_use_id of subagents) {
+      await notified(client, '_claude/sdkMessage', { sessionId, message: { type: 'system', subtype: 'task_notification', tool_use_id, status: 'stopped', summary: 'The sub-agent was stopped' } });
+    }
+  }
+  if (kind !== 'grok-build' || meta?.cancelSubagents === false) return;
+  for (const [id, job] of [...jobs]) if (job.update.sessionUpdate === 'subagent_spawned') await subagentCancelled(client, job, id);
 }
 
 async function killed(client: AgentContext, { sessionId, update: { task_id, command } }: Job): Promise<void> {
@@ -808,7 +830,9 @@ const app = agent({ name: 'adapter-double' })
   .onRequest('initialize', ({ params }) => {
     log({ method: 'initialize', params, env: process.env, argv: process.argv, harness });
     forms = params.clientCapabilities?.elicitation?.form !== undefined;
-    failuresAsked = ((params.clientCapabilities?._meta?.jetbrains as { air?: { capabilities?: string[] } } | undefined)?.air?.capabilities ?? []).includes('sessionFailure');
+    const declared = (params.clientCapabilities?._meta?.jetbrains as { air?: { capabilities?: string[] } } | undefined)?.air?.capabilities ?? [];
+    failuresAsked = declared.includes('sessionFailure');
+    holdsAnswers = !declared.includes('backgroundSubagents');
     if (existsSync(join(home, 'refuse-initialize'))) throw new RequestError(-32603, 'the harness did not initialize');
     return {
       protocolVersion: params.protocolVersion,
@@ -881,8 +905,9 @@ const app = agent({ name: 'adapter-double' })
     if (option.category === 'collaboration_mode') collaboration = String(params.value);
     return { configOptions: options() };
   })
-  .onNotification('session/cancel', ({ params }) => {
+  .onNotification('session/cancel', async ({ params, client }) => {
     log({ method: 'session/cancel', params });
+    await interrupted(client, params.sessionId, params._meta);
     enters(ownTurns.get(params.sessionId), { with: 'cancel' });
     cancelled.get(params.sessionId)?.();
     cancelled.delete(params.sessionId);
@@ -920,9 +945,7 @@ const app = agent({ name: 'adapter-double' })
     const { subagentId } = params;
     const job = await stopping('_x.ai/subagent/cancel', params, subagentId);
     if (job === undefined) return { result: { subagentId, cancelled: false, outcome: { kind: 'not_found' } } };
-    const child = job.update.child_session_id as string;
-    for (const own of [...jobs.values()].filter(({ sessionId }) => sessionId === child)) await killed(client, own);
-    await notified(client, '_x.ai/session_notification', { sessionId: job.sessionId, update: { sessionUpdate: 'subagent_finished', subagent_id: subagentId, child_session_id: child, status: 'cancelled', error: 'Subagent was cancelled' } });
+    await subagentCancelled(client, job, subagentId);
     return { result: { subagentId, cancelled: true, outcome: { kind: 'cancelled' } } };
   })
   .onRequest('_session/steering', STEERING, async ({ params, client }) => {
@@ -986,6 +1009,12 @@ const app = agent({ name: 'adapter-double' })
       const script = steps.length > 0 ? steps : failure === null ? unscripted() : [];
       for (const [index, line] of [...script, ...(failure === null ? [] : [failure])].entries()) {
         if (index === script.length) await failingNow(params.sessionId, line);
+        if (line.startsWith('@held') && !holdsAnswers) {
+          void (async () => {
+            for (const later of script.slice(index + 1)) await directive(client, params.sessionId, later);
+          })();
+          return { stopReason: line === '@held refusal' ? 'refusal' : 'end_turn', ...spent };
+        }
         const outcome = await directive(client, params.sessionId, line);
         if (outcome === 'answered') return { stopReason: 'end_turn' };
         if (outcome === 'cancelled') {
