@@ -34,7 +34,7 @@ import { signInBefore, signInInitialized, type Agents, type SignIn } from './age
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
 import { Background, filled } from './background.ts';
 import { openBridge, openBridgeAgain, type Bridge } from './bridge.ts';
-import { HARNESSES } from './harnesses.ts';
+import { HARNESSES, holdsAnswers } from './harnesses.ts';
 import { endHolder, HeldProcess, ownEntries, type OwnEntry } from './held-process.ts';
 import { takenOver, type Repeat } from './held-stream.ts';
 import { HOLDER_INTERFACE } from './holder-interface.ts';
@@ -407,6 +407,7 @@ interface Running {
   work: Work;
   route: LaunchRoute;
   directory: string;
+  holds: boolean;
   setBefore?: Map<string, Promise<void>>;
   ending?: Ending;
 }
@@ -800,7 +801,7 @@ export class AgentSessions {
     const heard = (message: Message) => this.heard(agentSession, reader, work, unread, message);
     const process = connected({ ...heldProcess(held, work), stream: taken.stream }, this.client(agentSession, route), heard);
     const adapter: Adapter = { ...process, held, initialized: {} as InitializeResponse };
-    const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory, setBefore: new Map() };
+    const running: Running = { adapter, bridge: null!, sessionId: handed.harness_session, killed: false, reader, work, route, directory: handed.directory, holds: true, setBefore: new Map() };
     agentSession.running = running;
     await held.answering(taken.repeated);
     const turns = [...agentSession.turns].map((turn) => turn.id);
@@ -927,6 +928,7 @@ export class AgentSessions {
         else reached.push(note);
       },
       request: (method, params) => {
+        if (method === 'initialize') running().holds = holdsAnswers(params.clientCapabilities._meta.jetbrains.air.capabilities);
         if (method === 'session/resume') running().reader.session = params.sessionId;
         if (method === 'session/set_config_option') this.setsBefore(agentSession, repeating, params);
         if (method === '_session/steering') this.steeredBefore(agentSession, repeating);
@@ -1670,7 +1672,7 @@ export class AgentSessions {
         await step(unopened, agent.request(renames, { sessionId: opened.sessionId, title: place.name }));
       }
       if (opened.sessionId !== (agentSession.session ?? sessionId)) agentSession.state = QUIET;
-      const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory };
+      const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory, holds: holdsAnswers(HARNESSES[route.harness]!.air) };
       const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
       await this.kit.copies.worksIn(agentSession.id, place.directory);
       agentSession.running = running;
@@ -2089,7 +2091,7 @@ export class AgentSessions {
       this.errored(agentSession, turn, failedWith(turn.failure), null);
       return;
     }
-    const held = stop !== null && !turn.steered && turn.background.subagentRuns();
+    const held = stop !== null && agentSession.running?.holds === true && !turn.steered && turn.background.subagentRuns();
     if (!turn.prompted || held) {
       this.hears(turn);
       this.end(agentSession, turn, stop === 'refusal' ? { failure: 'refused', cause: REFUSED } : null);

@@ -115,6 +115,7 @@ const steers = kind !== 'grok-build';
 let forms = true;
 const unprompted = new Set<string>();
 const unquestioned = new Set<string>();
+let holdsAnswers = true;
 const alwaysApproved = process.argv.includes('--always-approve');
 const approvals = new Map<string, unknown>();
 const CODEX_MODES: Record<string, { approvalPolicy: string; approvalsReviewer: string; sandboxPolicy: Record<string, unknown> }> = {
@@ -808,7 +809,9 @@ const app = agent({ name: 'adapter-double' })
   .onRequest('initialize', ({ params }) => {
     log({ method: 'initialize', params, env: process.env, argv: process.argv, harness });
     forms = params.clientCapabilities?.elicitation?.form !== undefined;
-    failuresAsked = ((params.clientCapabilities?._meta?.jetbrains as { air?: { capabilities?: string[] } } | undefined)?.air?.capabilities ?? []).includes('sessionFailure');
+    const declared = (params.clientCapabilities?._meta?.jetbrains as { air?: { capabilities?: string[] } } | undefined)?.air?.capabilities ?? [];
+    failuresAsked = declared.includes('sessionFailure');
+    holdsAnswers = !declared.includes('backgroundSubagents');
     if (existsSync(join(home, 'refuse-initialize'))) throw new RequestError(-32603, 'the harness did not initialize');
     return {
       protocolVersion: params.protocolVersion,
@@ -986,6 +989,12 @@ const app = agent({ name: 'adapter-double' })
       const script = steps.length > 0 ? steps : failure === null ? unscripted() : [];
       for (const [index, line] of [...script, ...(failure === null ? [] : [failure])].entries()) {
         if (index === script.length) await failingNow(params.sessionId, line);
+        if (line.startsWith('@held') && !holdsAnswers) {
+          void (async () => {
+            for (const later of script.slice(index + 1)) await directive(client, params.sessionId, later);
+          })();
+          return { stopReason: line === '@held refusal' ? 'refusal' : 'end_turn', ...spent };
+        }
         const outcome = await directive(client, params.sessionId, line);
         if (outcome === 'answered') return { stopReason: 'end_turn' };
         if (outcome === 'cancelled') {

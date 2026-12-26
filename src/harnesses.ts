@@ -123,6 +123,12 @@ function bridgeInClaudeSandbox(bridge: string): Record<string, unknown> {
   return process.platform === 'darwin' ? { allowUnixSockets: [bridge] } : { allowAllUnixSockets: true };
 }
 
+const ENDS_AT_RESULT = 'backgroundSubagents';
+
+export function holdsAnswers(air: readonly string[]): boolean {
+  return !air.includes(ENDS_AT_RESULT);
+}
+
 export const HARNESSES: Record<string, Harness> = {
   'codex-acp': {
     name: 'Codex',
@@ -200,7 +206,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { command: ['auth', 'status'] },
     login: { args: ['auth', 'login', '--claudeai'], code: 'collect', rejected: 'Invalid code' },
     key: CLAUDE_KEY,
-    air: ['asyncTasks', 'sessionFailure'],
+    air: ['asyncTasks', ENDS_AT_RESULT, 'sessionFailure'],
     stream: null,
   },
   'grok-build': {

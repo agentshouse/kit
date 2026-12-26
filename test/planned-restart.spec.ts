@@ -34,6 +34,7 @@ import { callUpdate, deployed, PLACED, released, servedAgain, serveRelease } fro
 
 const FAST_PLACEMENTS = ['--import', fileURLToPath(new URL('./fast-placements.ts', import.meta.url))];
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
+const HOLDS_ANSWERS = ['--import', fileURLToPath(new URL('./held-answers.ts', import.meta.url))];
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
 const COUNTED = { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
 const CUT = '@gate more\n@say more\n@wait';
@@ -278,6 +279,32 @@ it('goes on with a turn whose harness stopped waiting on its question while no K
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
   expect((await hosted.adapterLog()).filter((entry) => 'abandoned' in entry)).toMatchObject([{ abandoned: 'cancelled' }]);
   expect(hosted.interactions).toHaveLength(1);
+  await killed(hosted);
+});
+
+const RESULTED = [
+  emit('_claude/sdkMessage', { message: { type: 'result', origin: { kind: 'human' }, subtype: 'success', is_error: false, stop_reason: 'end_turn' } }),
+  emit('session/update', { update: { sessionUpdate: 'usage_update', used: 3, size: 9, cost: { amount: 0.1, currency: 'USD' } } }),
+];
+
+function subagentStarts(id: string): string {
+  return emit('session/update', { update: { sessionUpdate: 'tool_call', toolCallId: id, title: 'Find the failing specs', kind: 'think', status: 'pending', _meta: { claudeCode: { toolName: 'Agent' } } } });
+}
+
+it('takes over a Claude Code process whose adapter an earlier Kit had hold an ended answer open beside its sub-agent, and ends its turns at their results before and after', async () => {
+  const hosted = await claude({ node: HOLDS_ANSWERS });
+  directed(hosted, [subagentStarts('call-first'), '@say one', ...RESULTED, '@held', '@gate held'].join('\n'));
+  await until(() => ended(hosted)[0]);
+
+  await next(hosted, () => {
+    hosted.node = undefined;
+  });
+
+  expect(restartReports(hosted.house)).toEqual([{}, TAKEN]);
+  directed(hosted, [subagentStarts('call-second'), '@say two', ...RESULTED, '@held', '@gate held'].join('\n'));
+  await until(() => ended(hosted)[1]);
+  await settle();
+  expect(ended(hosted).map(({ body }) => outcome(body))).toEqual([{ text: 'one' }, { text: 'two' }]);
   await killed(hosted);
 });
 
