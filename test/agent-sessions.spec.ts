@@ -67,9 +67,9 @@ it("starts Codex so that it runs the installed `house` and each other one on the
   );
 });
 
-async function launchedModes(kind: string, fields: Record<string, unknown>): Promise<string[]> {
+async function launchedModes(kind: string): Promise<string[]> {
   const hosted = await hostKit([{ harness: kind }]);
-  hosted.call({ kind: 'open', ...fields });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   return (await hosted.adapterLog())
     .filter((entry) => entry.method === 'session/set_config_option')
@@ -79,11 +79,11 @@ async function launchedModes(kind: string, fields: Record<string, unknown>): Pro
 }
 
 it.each([
-  ['codex-acp', 'read-only', ['agent-full-access']],
-  ['claude-agent-acp', 'plan', ['bypassPermissions']],
-  ['grok-build', 'plan', []],
-])("opens a %s session in its harness's full access, whatever mode its call names or leaves out", async (kind, named, full) => {
-  for (const fields of [{ mode: named }, { mode: null }, {}]) expect(await launchedModes(kind, fields)).toEqual(full);
+  ['codex-acp', ['agent-full-access']],
+  ['claude-agent-acp', ['bypassPermissions']],
+  ['grok-build', []],
+])("opens a %s session in its harness's full access", async (kind, full) => {
+  expect(await launchedModes(kind)).toEqual(full);
 });
 
 it('resumes a session in full access, as it opens one', async () => {

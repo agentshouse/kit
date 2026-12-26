@@ -321,7 +321,7 @@ it('reports a harness its sign-in installs as installing until the install ends,
   hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 600 });
 
   await until(() => holds[0]);
-  const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access: 'agent-full-access' };
+  const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [] };
   await until(() => JSON.stringify(hosted.reports.slice(before).map(codex)) === JSON.stringify([installing, held]));
 });
 
@@ -332,7 +332,7 @@ it('keeps reporting a harness installing when a sign-in queued behind its instal
   await until(() => hosted.reports.some((report) => codex(report) !== undefined));
   await rm(join(userBin(hosted.home), 'codex'));
   await writeFile(join(hosted.home, 'install-stall-codex-acp'), '');
-  const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access: 'agent-full-access' };
+  const installing = { kind: 'codex-acp', release: null, failure: null, installing: true, signed_in: false, models: [] };
   hosted.call({ kind: 'sign_in', session_id: null, harness: 'codex-acp', ends_in: 600 });
   await until(() => JSON.stringify(codex(hosted.reports.at(-1)!)) === JSON.stringify(installing));
 

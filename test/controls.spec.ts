@@ -207,7 +207,7 @@ it('sets an option on the running process and relays the commands and options th
 it.each([
   ['codex-acp', 'agent-full-access', 'gpt-5.5', 'reasoning_effort', ['collaboration_mode', 'model', 'reasoning_effort']],
   ['claude-agent-acp', 'bypassPermissions', 'opus', 'effort', ['model', 'effort']],
-])("relays every option %s offers but its permission mode, which stays in full access", async (kind, launched, model, effort, relayed) => {
+])("relays every option %s offers but its mode, which stays in full access", async (kind, launched, model, effort, relayed) => {
   const hosted = await hostKit([{ harness: kind, model, effort: 'high' }]);
   hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
@@ -225,11 +225,6 @@ it.each([
   ]);
   const ids = (oneWayCall: Record<string, unknown>) => (oneWayCall.options as { id: string }[]).map((option) => option.id);
   expect(hosted.connection.oneWayCalls.filter(options).map(ids)).toEqual([relayed, relayed]);
-  const modes = hosted.connection.oneWayCalls
-    .filter((oneWayCall) => oneWayCall.type === 'state')
-    .map((oneWayCall) => (oneWayCall.state as { mode: string | null }).mode);
-  expect(modes.at(-1)).toBe(launched);
-  expect(new Set(modes.filter((mode) => mode !== null))).toEqual(new Set([launched]));
 });
 
 it('reports a question with the harness request unchanged and passes the answer back unchanged', async () => {

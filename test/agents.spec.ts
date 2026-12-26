@@ -45,8 +45,8 @@ function completeReports(): Record<string, unknown>[] {
   });
 }
 
-function installing(kind: string, full_access: string | null) {
-  return { kind, release: null, failure: null, installing: true, signed_in: false, models: [], modes: [], full_access };
+function installing(kind: string) {
+  return { kind, release: null, failure: null, installing: true, signed_in: false, models: [] };
 }
 
 function namedBefore(report: Record<string, unknown>, kind: string): unknown[] {
@@ -92,7 +92,7 @@ it('reports a present signed-in harness with its models beside another harness i
     (report.agents as { kind: string; signed_in: boolean }[]).some((agent) => agent.kind === 'codex-acp' && agent.signed_in),
   ));
   expect(report.agents).toEqual([
-    installing('claude-agent-acp', 'bypassPermissions'),
+    installing('claude-agent-acp'),
     expect.objectContaining({ kind: 'codex-acp', signed_in: true, models: expect.arrayContaining([expect.objectContaining({ model: 'gpt-5.5' })]) }),
   ]);
 });
@@ -104,11 +104,11 @@ it('reports a harness the login shell does not find as installing from the momen
   const installed = await until(() => completeReports()[0]);
 
   expect(installed.agents).toEqual([
-    { kind: 'claude-agent-acp', release: RELEASES['claude-agent-acp'], failure: null, signed_in: false, models: [], modes: [], full_access: 'bypassPermissions' },
+    { kind: 'claude-agent-acp', release: RELEASES['claude-agent-acp'], failure: null, signed_in: false, models: [] },
   ]);
   const earlier = namedBefore(installed, 'claude-agent-acp');
   expect(earlier.length).toBeGreaterThan(0);
-  expect(earlier).toEqual(earlier.map(() => installing('claude-agent-acp', 'bypassPermissions')));
+  expect(earlier).toEqual(earlier.map(() => installing('claude-agent-acp')));
 });
 
 it('pins in its package only the Codex and Claude Code adapters, no harness and no Grok Build package', () => {
@@ -116,7 +116,7 @@ it('pins in its package only the Codex and Claude Code adapters, no harness and 
   expect(Object.keys({ ...KIT_PACKAGE.dependencies, ...PINNED }).join(' ')).not.toMatch(/grok|@openai\/codex|claude-code/);
 });
 
-it("reports the release of each harness the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the harness's own default, the model and the effort the harness starts with, the modes and its full-access mode, with the operating system, the Kit release, its wire and its settings, and no transcription engine", async () => {
+it("reports the release of each harness the login shell finds, its sign-in state, the models its session options name, each with its name and efforts and none for the harness's own default, and the model and the effort the harness starts with, with the operating system, the Kit release, its wire and its settings, and no transcription engine", async () => {
   desired = ['codex-acp', 'claude-agent-acp', 'grok-build'];
   await signIn(...desired);
   await start();
@@ -142,13 +142,6 @@ it("reports the release of each harness the login shell finds, its sign-in state
         ],
         default_model: 'gpt-5.5',
         default_effort: 'medium',
-        modes: [
-          { mode: 'read-only', name: 'Read-only' },
-          { mode: 'workspace-write', name: 'Workspace access' },
-          { mode: 'agent', name: 'Auto review' },
-          { mode: 'agent-full-access', name: 'Full access' },
-        ],
-        full_access: 'agent-full-access',
       },
       {
         kind: 'claude-agent-acp',
@@ -163,14 +156,6 @@ it("reports the release of each harness the login shell finds, its sign-in state
         ],
         default_model: 'opus',
         default_effort: 'xhigh',
-        modes: [
-          { mode: 'default', name: 'Manual' },
-          { mode: 'acceptEdits', name: 'Accept edits' },
-          { mode: 'plan', name: 'Plan' },
-          { mode: 'auto', name: 'Auto' },
-          { mode: 'bypassPermissions', name: 'Bypass permissions' },
-        ],
-        full_access: 'bypassPermissions',
       },
       {
         kind: 'grok-build',
@@ -183,8 +168,6 @@ it("reports the release of each harness the login shell finds, its sign-in state
         ],
         default_model: 'grok-4.6',
         default_effort: 'medium',
-        modes: [],
-        full_access: null,
       },
     ],
   });
@@ -239,9 +222,9 @@ it("reports a harness whose official install failed with no release and the inst
 
   expect(failed.agents).toEqual([
     expect.objectContaining({ kind: 'codex-acp', release: RELEASES['codex-acp'] }),
-    { kind: 'claude-agent-acp', release: null, failure: 'Checksum verification failed', signed_in: false, models: [], modes: [], full_access: 'bypassPermissions' },
+    { kind: 'claude-agent-acp', release: null, failure: 'Checksum verification failed', signed_in: false, models: [] },
   ]);
-  expect(namedBefore(failed, 'claude-agent-acp')).toContainEqual(installing('claude-agent-acp', 'bypassPermissions'));
+  expect(namedBefore(failed, 'claude-agent-acp')).toContainEqual(installing('claude-agent-acp'));
   expect(kit!.stderr()).toContain('claude-agent-acp did not install: Checksum verification failed');
 
   await rm(join(home, 'install-fail'));
@@ -277,7 +260,7 @@ it('reports a harness whose install has not ended within the install deadline as
   const report = await until(() => completeReports()[0]);
 
   expect(report.agents).toEqual([
-    { kind: 'claude-agent-acp', release: null, failure: 'the install did not end within 900 seconds', signed_in: false, models: [], modes: [], full_access: 'bypassPermissions' },
+    { kind: 'claude-agent-acp', release: null, failure: 'the install did not end within 900 seconds', signed_in: false, models: [] },
   ]);
 });
 
@@ -305,13 +288,6 @@ it("reports a harness below its minimum with the version found, the minimum and 
       ],
       default_model: 'gpt-5.5',
         default_effort: 'medium',
-      modes: [
-        { mode: 'read-only', name: 'Read-only' },
-        { mode: 'workspace-write', name: 'Workspace access' },
-        { mode: 'agent', name: 'Auto review' },
-        { mode: 'agent-full-access', name: 'Full access' },
-      ],
-      full_access: 'agent-full-access',
     },
   ]);
 });
@@ -356,8 +332,6 @@ it('reports a model its harness refuses to select with no efforts before the Kit
       ],
       default_model: 'opus',
         default_effort: 'xhigh',
-      modes: expect.arrayContaining([{ mode: 'bypassPermissions', name: 'Bypass permissions' }]),
-      full_access: 'bypassPermissions',
     },
   ]);
   expect(kit!.stderr()).toContain('claude-agent-acp refused its model sonnet: Model switch blocked by a PreModelSwitch hook');

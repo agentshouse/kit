@@ -360,8 +360,6 @@ it("reads a harness whose link is repointed to another version, and reports that
       failure: null,
       signed_in: true,
       models: [{ model: 'grok-5', name: 'Grok 5', efforts: ['high'] }],
-      modes: [],
-      full_access: null,
       default_model: 'grok-5',
       default_effort: 'medium',
     },
@@ -600,14 +598,6 @@ it('reports a model its harness refuses to select, when it reads that harness ag
       failure: null,
       signed_in: true,
       models: [{ model: 'sonnet', name: 'Sonnet', efforts: ['low', 'medium', 'high', 'max'] }],
-      modes: [
-        { mode: 'default', name: 'Manual' },
-        { mode: 'acceptEdits', name: 'Accept edits' },
-        { mode: 'plan', name: 'Plan' },
-        { mode: 'auto', name: 'Auto' },
-        { mode: 'bypassPermissions', name: 'Bypass permissions' },
-      ],
-      full_access: 'bypassPermissions',
       default_effort: 'medium',
     },
   ]);

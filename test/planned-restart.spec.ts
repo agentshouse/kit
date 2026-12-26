@@ -1,4 +1,4 @@
-import type { Operation, Turn } from '@agentshouse/session-content';
+import { isTurn, type Operation, type Turn } from '@agentshouse/session-content';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
@@ -1541,6 +1541,43 @@ it('takes over a turn where the record of an earlier Kit names an unanswered que
   await gate(hosted, 'restarted');
 
   expect(idOf(await until(() => ended(hosted)[0]), 'turn')).toBe(turn);
+  await killed(hosted);
+});
+
+function notedEarlier(line: string): string {
+  if (!line.startsWith('n')) return line;
+  const at = line.indexOf('{');
+  const note = JSON.parse(line.slice(at)) as { state?: Record<string, unknown>; continues?: string; parts?: { type: string }[] };
+  if (note.state !== undefined) note.state = { ...note.state, suggestion: undefined, mode: 'plan' };
+  if (note.continues !== undefined) {
+    const spoken = note.parts!.map((part) => (part.type === 'text' ? { ...part, text: 'partial' } : part));
+    note.parts = [{ type: 'notice', kind: 'mode', text: 'plan' }, ...spoken] as { type: string }[];
+  }
+  return `${line.slice(0, at)}${JSON.stringify(note)}`.padEnd(line.length);
+}
+
+it('takes over a turn an earlier Kit noted with a mode, and reports none', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await writeFile(join(hosted.home, 'unscripted'), '@say again\n@gate go\n@say  on');
+  await running(hosted, `@say partial${' and more'.repeat(10)}`);
+  await until(async () => (await prompts(hosted))[1]);
+  await saying(hosted, 'again');
+
+  await next(hosted, async () => {
+    const { log } = await held(hosted);
+    const before = await readFile(log, 'utf8');
+    const earlier = before.split('\n').map(notedEarlier).join('\n');
+    expect(earlier).toContain('"mode":"plan"');
+    expect(earlier).toContain('"kind":"mode"');
+    expect(Buffer.byteLength(earlier)).toBe(Buffer.byteLength(before));
+    await writeFile(log, earlier);
+  });
+  await gate(hosted, 'go');
+
+  const end = await until(() => ended(hosted)[0]);
+  expect(parts(end)).toEqual([textPart('partial'), { type: 'notice', kind: 'retry', text: 'The connection was lost (try 1 of 3)' }, textPart('again on')]);
+  expect(isTurn((end.body as { content: unknown }).content)).toBe(true);
   await killed(hosted);
 });
 

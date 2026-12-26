@@ -495,7 +495,6 @@ it("reads a recorded Claude Code session's limits and turn duration into its sta
       duration: 18_282,
       model: 'session-model',
       effort: 'session-effort',
-      mode: 'bypassPermissions',
     }),
   );
   expect(states(hosted).map((state) => state.suggestion)).toContain('what did the sub-agent report?');
@@ -527,7 +526,6 @@ it("reads a recorded Codex session's limits, its turn's duration and diff and it
       ],
       duration: 22_836,
       files: { count: 1, added: 1, removed: 0 },
-      mode: 'agent-full-access',
     }),
   );
   await until(() => states(hosted).at(-1)?.suggestion === 'Show me the updated contents of notes.txt.');

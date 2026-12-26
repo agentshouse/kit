@@ -23,7 +23,7 @@ import type {
   KitQuestion,
   SecretCeremonyStep,
 } from '@agentshouse/kit-wire';
-import type { Background as BackgroundContent, Operation, Part, PartOf, SessionState, Tokens, Turn as TurnContent } from '@agentshouse/session-content';
+import { isPart, type Background as BackgroundContent, type Operation, type Part, type PartOf, type SessionState, type Tokens, type Turn as TurnContent } from '@agentshouse/session-content';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay, setImmediate as settled } from 'node:timers/promises';
 import { unlessAborted } from './abort.ts';
@@ -172,10 +172,13 @@ const QUIET: SessionState = {
   pull: null,
   model: null,
   effort: null,
-  mode: null,
   suggestion: null,
   running: [],
 };
+
+function reportedState(held: Record<string, unknown>): SessionState {
+  return Object.fromEntries(Object.entries(QUIET).map(([field, quiet]) => [field, held[field] ?? quiet])) as unknown as SessionState;
+}
 
 // A reader tells a working run from a stopped one by the minute, and House keeps no finer figure, so a run reports no oftener.
 const ACTIVITY_REPORT_MS = 60_000;
@@ -889,7 +892,7 @@ export class AgentSessions {
     const running = () => agentSession.running!;
     return {
       note: (note) => {
-        if ('state' in note) agentSession.state = note.state;
+        if ('state' in note) agentSession.state = reportedState(note.state);
         else if ('continues' in note) this.continues(agentSession, repeating, note);
         else if ('arrived' in note || 'run' in note || 'stopped' in note || 'ended' in note) {
           const turn = turns.get(note.turn ?? note.run ?? note.stopped ?? note.ended);
@@ -935,7 +938,7 @@ export class AgentSessions {
 
   private continues(agentSession: AgentSession, repeating: Repeating, note: Fields): void {
     const { subagents = [], jobs = [] } = note;
-    const turn = this.newTurn(agentSession, note.continues, note.parts, { subagents, jobs });
+    const turn = this.newTurn(agentSession, note.continues, note.parts.filter(isPart), { subagents, jobs });
     Object.assign(turn, { tries: note.tries, images: note.images, stopped: note.stopped, prompted: true, quietUntil: note.run ? Date.now() + ACTIVITY_REPORT_MS : Infinity });
     repeating.turns.set(turn.id, turn);
     agentSession.turns.add(turn);
@@ -1744,7 +1747,7 @@ export class AgentSessions {
       const value = options.find((option) => option.category === category)?.currentValue;
       return value === undefined ? null : String(value);
     };
-    this.stated(agentSession, { model: chosen('model'), effort: chosen(EFFORT), mode: chosen('mode') });
+    this.stated(agentSession, { model: chosen('model'), effort: chosen(EFFORT) });
   }
 
   private deliver<Act extends TurnAct>(
