@@ -115,7 +115,7 @@ async function kitSettings(hosted: Hosted, ...operands: string[]): Promise<{ sta
 
 async function knowingPrivateRoom(hosted: Hosted): Promise<void> {
   hosted.house.route('POST', '/kit/local-copies/selection/read', () => ({
-    body: { local_copy: { rooms: [{ room_ref: PRIVATE_ROOM, room_handle: 'private', level: 'search' }] } },
+    body: { local_copy: { rooms: [{ room_ref: PRIVATE_ROOM, room_handle: 'private', level: 'read' }] } },
   }));
   const opened = hosted.house.connections.length;
   hosted.connection.close(1012, 'deploy');
