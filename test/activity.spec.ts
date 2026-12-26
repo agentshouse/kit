@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until, type KitConnection } from './double.ts';
-import { hostKit, lastCall, waitedInBackground, type Hosted, type Hosting } from './environment.ts';
+import { hostKit, lastCall, signIn, waitedInBackground, type Hosted, type Hosting } from './environment.ts';
 import { alive, temporaryDirectory } from './kit.ts';
 
 type Reported = { turn: string; secret: boolean; background: boolean | 'runs' };
@@ -79,7 +79,10 @@ it('reports the process idle once its turn ends while what it started runs that 
   const hosted = await opened({
     environment: { KIT_PROCESS_READS: log },
     node: ['--import', PROCESS_READS],
-    prepare: (home) => writeFile(join(home, 'start-server'), ''),
+    prepare: async (home) => {
+      await signIn(home, 'claude-agent-acp');
+      await writeFile(join(home, 'start-server'), '');
+    },
   });
   const mcp = await logged(hosted, 'server');
   const idles = hosted.idles.length;

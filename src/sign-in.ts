@@ -85,27 +85,29 @@ export class SignIns {
   }
 
   private async signedIn(call: SignInCall, signal: AbortSignal): Promise<false> {
-    await (call.api_key === true ? this.keyed(call, signal) : this.login(call, signal));
+    if (await (call.api_key === true ? this.keyed(call, signal) : this.login(call, signal))) this.agents.signedInAgain(call.harness);
     if (!signal.aborted) await this.agents.recheck(call.harness, signal);
     return false;
   }
 
-  private async keyed(call: SignInCall, signal: AbortSignal): Promise<void> {
+  private async keyed(call: SignInCall, signal: AbortSignal): Promise<boolean> {
     const { name, key } = HARNESSES[call.harness]!;
     let secret = '';
     try {
       const harness = await this.agents.located(call.harness, signal);
       const given = await holdSecretInput(this.house, call.input_id, keySteps(name), () => !signal.aborted);
-      if (given === null || signal.aborted) return;
+      if (given === null || signal.aborted) return false;
       secret = given.key!.trim();
       await key.write(secret, endpointOf(given.endpoint!), harness, signal);
+      return true;
     } catch (error) {
       const cause = secret === '' ? causeOf(error) : causeOf(error).replaceAll(secret, 'the key');
       if (!signal.aborted) process.stderr.write(`kit: the ${call.harness} sign-in failed: ${cause}\n`);
+      return false;
     }
   }
 
-  private async login(call: SignInCall, signal: AbortSignal): Promise<void> {
+  private async login(call: SignInCall, signal: AbortSignal): Promise<boolean> {
     let harness: string;
     let env: NodeJS.ProcessEnv;
     try {
@@ -113,9 +115,9 @@ export class SignIns {
       env = await harnessEnvironment(call.harness);
     } catch (error) {
       if (!signal.aborted) process.stderr.write(`kit: the ${call.harness} sign-in failed: ${causeOf(error)}\n`);
-      return;
+      return false;
     }
-    if (signal.aborted) return;
+    if (signal.aborted) return false;
     const login = HARNESSES[call.harness]!.login;
     const child = spawn(harness, login.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -160,5 +162,6 @@ export class SignIns {
     });
     signal.removeEventListener('abort', stop);
     if (failed !== null && !signal.aborted) process.stderr.write(`kit: the ${call.harness} sign-in failed: ${failed}\n`);
+    return failed === null;
   }
 }

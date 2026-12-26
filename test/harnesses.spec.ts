@@ -221,14 +221,14 @@ it('reads a harness once, its sign-in and models, when a Session installs it aft
   expect(await probes(hosted)).toBe(1);
 });
 
-it("starts no second harness, reads no models and reports nothing when a Session opens on a harness the Kit read, though its sign-in and models changed since, reading that sign-in for the launch alone", async () => {
-  const hosted = await hostKit([{ harness: 'codex-acp' }]);
-  await report(hosted, (agents) => agents.length === 1);
+it("starts no second harness, reads no models and reports nothing when a Session opens on a harness the Kit reported signed in, though its models changed since, reading its sign-in for the launch alone", async () => {
+  const hosted = await hostKit([{ harness: 'codex-acp' }], { prepare: (home) => signIn(home, 'codex-acp') });
+  await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
   await idled(hosted, 0);
   const reports = reported(hosted).length;
   const adapters = await starts(hosted, 'adapter');
   const statuses = await starts(hosted, 'status');
-  await signIn(hosted.home, 'codex-acp');
+  const read = await probes(hosted);
   await mkdir(join(hosted.home, 'models'));
   await writeFile(join(hosted.home, 'models', 'codex-acp'), JSON.stringify([{ id: 'gpt-6', name: '6', efforts: ['high'] }]));
 
@@ -239,7 +239,7 @@ it("starts no second harness, reads no models and reports nothing when a Session
 
   expect(await starts(hosted, 'adapter')).toBe(adapters + 1);
   expect(await starts(hosted, 'status')).toBe(statuses + 1);
-  expect(await probes(hosted)).toBe(0);
+  expect(await probes(hosted)).toBe(read);
   expect(reported(hosted)).toHaveLength(reports);
 });
 
