@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { agentInstructions } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { settle, until } from './double.ts';
-import { clocked, headOf, hostKit, lastCall, roleOf, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
+import { clocked, headOf, hostKit, lastCall, ProtocolRefusal, roleOf, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
 import { cleared, temporaryDirectory } from './kit.ts';
 import { asides } from './refused-writes.ts';
 import { earlierFolder, serveRooms, type Room, type Rooms } from './rooms.ts';
@@ -309,6 +309,24 @@ it("writes the files of a Session's own folder again once the Room's instruction
   rooms.open = [garden];
   expect((await rooms.download([notes])).status).toBe(0);
   expect(await rules(folder)).toBe(RULES(OWN_RULES));
+});
+
+it("says of a Room below the Keep level whose instructions House does not answer that the files of its Sessions' own folders are kept, in a download and in Kit's log, and names no folder of that Room", async () => {
+  const { hosted, rooms, notes, garden } = await belowKeep([{}, {}]);
+  await opened(hosted, 1, garden);
+  await opened(hosted, 2, garden);
+  hosted.tools.info = () => {
+    throw new ProtocolRefusal(401, { code: -32000, message: 'token_rejected: sign in again', data: { code: 'token_rejected', retryable: false } });
+  };
+  const own = 'sessions/chat-1/garden, sessions/chat-2/garden';
+  const kept = 'AGENTS.md kept as it was: House no longer accepts this computer; run house login\n';
+
+  expect(await rooms.download([notes])).toMatchObject({ status: 0, stdout: `${notes.root}, ${own}: ${kept}` });
+  noticed(hosted, garden);
+
+  await until(() => (hosted.kit.stderr().includes(`kit: ${own}: ${kept}`) ? true : undefined));
+  expect(hosted.kit.stderr()).not.toContain(garden.root);
+  expect(await rules(ownFolder(hosted, 'chat-1', 'garden'))).toBe(RULES(INSTRUCTIONS));
 });
 
 it("resumes a Session of a Room below the Keep level in its own folder after Kit's restart, after the Room was renamed and after it was raised to the Keep level, whose copy the next Session starts in", async () => {

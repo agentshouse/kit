@@ -391,6 +391,8 @@ interface DueRead {
   root: string;
   // The Room's folder, or null where only Sessions in folders of their own read its instructions.
   folder: string | null;
+  // Those folders, where the Room has none.
+  own?: readonly string[];
   key: string | null;
 }
 
@@ -477,8 +479,21 @@ function logged(error: unknown): void {
   process.stderr.write(`kit: ${causeOf(error)}\n`);
 }
 
+function shownIn(folders: readonly string[]): string[] {
+  return folders.map((folder) => relative(workspaceRoot(), folder));
+}
+
+// The folders that hold a Room's instructions, as a message names them.
+function namesOf({ root, own }: DueRead): string[] {
+  return own === undefined ? [root] : shownIn(own);
+}
+
+function filesKept(names: readonly string[], cause: string): string {
+  return `${names.join(', ')}: AGENTS.md kept as it was: ${cause}`;
+}
+
 function ownKept(folders: readonly string[], error: unknown): string {
-  return `${folders.map((folder) => relative(workspaceRoot(), folder)).join(', ')}: AGENTS.md kept as it was: ${houseCause(error)}`;
+  return filesKept(shownIn(folders), houseCause(error));
 }
 
 function skillsKept(root: string, error: unknown): string {
@@ -2038,7 +2053,7 @@ export class LocalCopies {
         const { promise: ended } = this.readEnded;
         const room = await unlessAborted(this.exclusive(`${ROOMS}${ref}`, () => this.roomNow(ref)), over);
         if (room === null || this.readHere.has(ref)) return;
-        root = room.root;
+        root = namesOf(room).join(', ');
         const refused = this.unheard.get(ref);
         const cause = this.unreadable.get(ref) ?? (refused !== undefined && refused.last >= readBy ? refused.cause : null);
         if (cause !== null) return unread(cause);
@@ -2069,8 +2084,8 @@ export class LocalCopies {
     if (record !== undefined && record.lost !== true && stands(join(heldRooms(), record.name), true)) {
       return { ref, root: rootOf(handle ?? record.name), folder: join(heldRooms(), record.name), key: null };
     }
-    const [own] = await this.ownFoldersIn(ref);
-    return own === undefined ? null : { ref, root: rootOf(handle ?? basename(own)), folder: null, key: null };
+    const own = await this.ownFoldersIn(ref);
+    return own.length === 0 ? null : { ref, root: rootOf(handle ?? basename(own[0]!)), folder: null, own, key: null };
   }
 
   // A Room below the Keep level has a folder only while a Session that opened there works in it.
@@ -2715,7 +2730,8 @@ export class LocalCopies {
         const copy = this.copies.get(key);
         const record = this.folders.get(ref);
         if (!this.hasFolder(ref, copy?.repository ?? (record === undefined ? null : join(heldRooms(), record.name)))) {
-          if ((await this.ownFoldersIn(ref)).length > 0) await looked({ ref, root: rootOf(handle), folder: null, key: null }, async () => ({ files: {} }));
+          const own = await this.ownFoldersIn(ref);
+          if (own.length > 0) await looked({ ref, root: rootOf(handle), folder: null, own, key: null }, async () => ({ files: {} }));
           continue;
         }
         if (copy !== undefined && (await exists(copy.repository))) {
@@ -2770,10 +2786,10 @@ export class LocalCopies {
       this.unanswered(room.ref, error);
       // The Room's instructions were written, and its skills were not answered for.
       if (error instanceof SkillsUnanswered) unskilled.push(error.message);
-      else unread.set(houseCause(error), [...(unread.get(houseCause(error)) ?? []), room.root]);
+      else unread.set(houseCause(error), [...(unread.get(houseCause(error)) ?? []), ...namesOf(room)]);
     });
     this.readUnread();
-    const lines = [...unread].map(([cause, roots]) => `${roots.sort().join(', ')}: AGENTS.md kept as it was: ${cause}`);
+    const lines = [...unread].map(([cause, names]) => filesKept(names.sort(), cause));
     return [...lines, ...unskilled.sort()];
   }
 
@@ -2864,7 +2880,7 @@ export class LocalCopies {
         this.instructedFrom.delete(ref);
         return;
       }
-      kept = (error) => (error instanceof SkillsUnanswered ? error.message : `${room.root}: AGENTS.md kept as it was: ${houseCause(error)}`);
+      kept = (error) => (error instanceof SkillsUnanswered ? error.message : filesKept(namesOf(room), houseCause(error)));
       const unskilled = await this.written(room, this.owner, (this.skillsReading ??= roomSkillsReading(0)));
       if (unskilled !== null) logged(unskilled);
     };

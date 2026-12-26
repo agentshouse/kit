@@ -7,7 +7,7 @@ import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
 import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting } from './environment.ts';
 import { next } from './holders.ts';
-import { earlierFolder, heldBack, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { digest, earlierFolder, heldBack, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const FIRST = 'Water on Monday.';
 const SECOND = 'Water on Tuesday.';
@@ -401,6 +401,8 @@ it("keeps the AGENTS.md it wrote for a Room it holds no copy of where it ends wh
   held(hosted, slow);
   await hosted.restart();
   await until(async () => (await instructed(open)).includes(SECOND) || undefined);
+  const recorded = async () => (JSON.parse(await readFile(join(hosted.home, 'local-copies', 'folders.json'), 'utf8')) as Record<string, { generated?: Record<string, string> }>)[open.ref]?.generated?.['AGENTS.md'];
+  await until(async () => (await recorded()) === digest(await instructed(open)) || undefined);
 
   await hosted.restart();
   // Two seconds are ample for the Kit to look at the folder it finds.
