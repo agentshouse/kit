@@ -202,7 +202,7 @@ place_links() {
   names=$(named "${placed[@]}")
   case ":$PATH:" in
     *":$writable:"*) printf 'Placed %s in %s.\n' "$names" "$writable" ;;
-    *) printf 'Placed %s in %s, which is not on your PATH; add %s to your PATH to run %s by name.\n' "$names" "$writable" "$writable" "$names" ;;
+    *) printf 'Placed %s in %s, which is not on your PATH. To run %s by name, run this first, and add it to your shell\342\200\231s profile to keep it: export PATH="%s:$PATH"\n' "$names" "$writable" "$names" "$writable" ;;
   esac
 }
 
