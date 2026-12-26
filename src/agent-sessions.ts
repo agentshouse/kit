@@ -48,6 +48,7 @@ import { folderThenHead, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
 import { commandOf, JobWindows, type HeldJob } from './job-windows.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
+import { ReadWait } from './refused.ts';
 import { unreached } from './hold.ts';
 import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
@@ -485,6 +486,7 @@ class AgentSession {
   prompted: string | null = null;
   kills = 0;
   killed = new AbortController();
+  reads = new ReadWait();
   engineLeft = false;
   cutByChange = false;
   readonly untaken = new Set<string>();
@@ -1094,6 +1096,7 @@ export class AgentSessions {
 
   private async open(agentSession: AgentSession, call: KitCallOf<'open'>): Promise<{ result: Promise<KitCallResult> }> {
     await this.stop(agentSession);
+    agentSession.reads = new ReadWait();
     const opening: Opening = { room_ref: call.room_ref, name: call.name, ...(call.run === undefined ? {} : { run: call.run }) };
     const launch =
       agentSession.launch ??
@@ -1276,7 +1279,12 @@ export class AgentSessions {
     let result: KitCallResult = {};
     let started = false;
     let prompt: ContentBlock[];
+    agentSession.reads = new ReadWait();
     try {
+      if (agentSession.running !== null) {
+        this.starts(agentSession, 'harness_session');
+        await this.kit.copies.instructionsCurrent(agentSession.id, agentSession.killed.signal, agentSession.reads);
+      }
       if (agentSession.running?.adapter.gone() === true) await this.afterEnd(agentSession, async () => undefined);
       if (agentSession.running === null) {
         this.starts(agentSession, 'harness_session');
@@ -1518,7 +1526,7 @@ export class AgentSessions {
       if (agentSession.kills > 0) throw new Error(KILLED);
       place = await step(
         unplaced,
-        this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path), agentSession.killed.signal),
+        this.kit.copies.placed(agentSession.id, opening, route.agent_id, (path) => shellDocument(bridge, path), agentSession.killed.signal, agentSession.reads),
       );
       if (agentSession.kills > 0) throw new Error(KILLED);
     } catch (error) {

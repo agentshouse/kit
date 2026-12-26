@@ -5,9 +5,9 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { onTestFinished } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import { stringify } from 'yaml';
-import type { Answer, Received } from './double.ts';
+import { settle, until, type Answer, type Received } from './double.ts';
 import { ProtocolRefusal, type Hosted, type ToolResult } from './environment.ts';
 import { accountOf, cleared, stop } from './kit.ts';
 import { uploadTool, type Store } from './store.ts';
@@ -644,11 +644,14 @@ export interface Rooms {
   omitted: Set<string>;
   dropping: number;
   dropsSelections: number;
-  refusesSelections: Answer[];
+  refusesSelections: (Answer | Promise<Answer>)[];
   dropsEdits: number;
   refusesBatches: Answer[];
   refusesUploads: Answer[];
   refusesReads: Answer[];
+  refusesDiscoveries: (Answer | Promise<Answer | undefined> | undefined)[];
+  refusesEnumerates: (Answer | undefined)[];
+  refusesRooms: Map<string, Answer>;
   reads: boolean[];
   pass: number;
   prepared: unknown[];
@@ -724,6 +727,9 @@ export function serveRooms(hosted: Hosted): Rooms {
     refusesBatches: [],
     refusesUploads: [],
     refusesReads: [],
+    refusesDiscoveries: [],
+    refusesEnumerates: [],
+    refusesRooms: new Map(),
     reads: [],
     pass: Infinity,
     prepared: [],
@@ -849,9 +855,11 @@ export function serveRooms(hosted: Hosted): Rooms {
       },
     };
   });
-  hosted.house.route('POST', '/kit/door/rooms/discover', (request) => {
+  hosted.house.route('POST', '/kit/door/rooms/discover', async (request) => {
     const { prefixes } = request.body as { prefixes: string[] };
     if (prefixes.length > state.maxPrefixes) return INVALID;
+    const refused = await state.refusesDiscoveries.shift();
+    if (refused !== undefined) return refused;
     return {
       body: {
         bounds: { max_authored_file_bytes: state.authoredFileBytes, max_prefixes: state.maxPrefixes },
@@ -891,8 +899,11 @@ export function serveRooms(hosted: Hosted): Rooms {
       positions: { authority: string; position: string; log_epoch: string; page?: { through: string; read: number } }[];
     };
     if (prefixes.length > state.maxPrefixes || positions.length > state.maxPrefixes) return INVALID;
+    const refused = state.refusesEnumerates.shift();
+    if (refused !== undefined) return refused;
     if (state.reads.shift() === false) return { status: 503, body: { error: { code: 'house_unavailable', retryable: true } } };
     const known = positions.map((position) => ({ ...position, room: rooms.find((candidate) => candidate.ref === position.authority)! }));
+    for (const { room } of known) if (state.refusesRooms.has(room.ref)) return state.refusesRooms.get(room.ref)!;
     if (known.some(({ room }) => state.unreadable.has(room.ref))) {
       return { status: 503, body: { error: { code: 'house_unavailable', retryable: true } } };
     }
@@ -1075,6 +1086,21 @@ function readsRoomRoot(received: Received): boolean {
 
 export function roomRootReads(hosted: Hosted): string[] {
   return hosted.mcp.filter(readsRoomRoot).map((received) => (received.body as { params: { arguments: { path: string } } }).params.arguments.path);
+}
+
+// House refuses the Kit's first calls and three in a row after them, so that Kit makes none by itself until the seconds named are over.
+export async function heldBack(hosted: Hosted, rooms: Rooms, seconds: number, first: () => Promise<void> = async () => undefined): Promise<void> {
+  const refusals = Array.from({ length: 100 }, (): Answer => ({ status: 503, body: { error: { ...OVERLOADED.error, retry_after: seconds } } }));
+  rooms.refusesSelections = refusals;
+  await first();
+  await settle();
+  for (const ref of ['r_one', 'r_two', 'r_three']) {
+    const left = refusals.length;
+    hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: ref });
+    await until(() => refusals.length < left || undefined);
+  }
+  await settle();
+  rooms.refusesSelections = [];
 }
 
 export function fileCalls(hosted: Hosted): Received[] {
