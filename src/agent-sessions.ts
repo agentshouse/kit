@@ -5,7 +5,6 @@ import {
   type ClientApp,
   type ContentBlock,
   type CreateElicitationRequest,
-  type CreateElicitationResponse,
   type InitializeResponse,
   type NewSessionResponse,
   type ResumeSessionRequest,
@@ -29,7 +28,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay, setImmediate as settled } from 'node:timers/promises';
 import { unlessAborted } from './abort.ts';
 import { connected, heldProcess, signedOut, startAdapter, type Adapter } from './acp.ts';
-import { signInBefore, signInInitialized, type Agents, type SignIn } from './agents.ts';
+import { signInBefore, signInInitialized, values, type Agents, type SignIn } from './agents.ts';
 import { finalRefusal, hold, HouseRefusal, type House } from './api.ts';
 import { Background, filled } from './background.ts';
 import { openBridge, openBridgeAgain, type Bridge } from './bridge.ts';
@@ -42,7 +41,8 @@ import { Content } from './content.ts';
 import { answeredFailure, readerFor, type CallEvent, type Event, type HarnessFailure, type JobEvent, type Message, type OutputEvent, type Reader, type SaidEvent, type Spent, type Stop } from './events.ts';
 import { skipping, type Unread } from './messages.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
-import { grokPlanAnswer, grokPlanForm, grokQuestionAnswer, grokQuestionForm, type GrokPlan, type GrokQuestions } from './grok.ts';
+import { grokQuestionAnswer, grokQuestionForm, type GrokQuestions } from './grok.ts';
+import { asksOwner, leaveGiven, PLAN_APPROVED } from './leave.ts';
 import type { Calls } from './calls.ts';
 import { folderThenHead, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
@@ -71,13 +71,13 @@ type AgentSessionCall = Extract<KitCall, { session_id: string }>;
 
 type Said = Omit<KitCallOf<'message'>, 'kind' | 'message_id'> & { kind: 'message' | 'answer'; message_id: string | null };
 
-type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'mode' | 'afk' | 'auto_compact'>;
+type Launching = Pick<KitCallOf<'open'>, 'harness' | 'api_key' | 'provider' | 'model' | 'effort' | 'afk' | 'auto_compact'>;
 
 const EFFORT = 'thought_level';
 
 function ranWith(running: Running, state: SessionState): LaunchRoute {
   const { route } = running;
-  return { ...route, model: state.model ?? route.model, effort: state.effort ?? route.effort, mode: state.mode ?? route.mode };
+  return { ...route, model: state.model ?? route.model, effort: state.effort ?? route.effort };
 }
 
 function agentSessionRoute(route: DesiredAgentRoute, launching: Launching): LaunchRoute {
@@ -88,7 +88,6 @@ function agentSessionRoute(route: DesiredAgentRoute, launching: Launching): Laun
     ...(launching.provider === undefined ? {} : { provider: launching.provider }),
     model: launching.model,
     effort: launching.effort ?? null,
-    ...(launching.mode === undefined ? {} : { mode: launching.mode }),
     ...(launching.auto_compact === undefined ? {} : { auto_compact: launching.auto_compact }),
     afk: launching.afk === true,
   };
@@ -148,7 +147,7 @@ const NO_FOLDER = 'the Agent’s server could not copy this chat’s Room; try a
 
 const NO_RESUME = 'the Agent’s AI could not continue this chat';
 
-const NO_SETTINGS = 'the Agent’s AI refused its model, effort or mode';
+const NO_SETTINGS = 'the Agent’s AI refused its model or effort';
 
 const UNSTEERED = 'the Agent’s AI did not take the message while it worked';
 
@@ -231,6 +230,10 @@ async function heardOut({ work }: Running): Promise<void> {
   await settled();
 }
 
+function offers(options: SessionConfigOption[], category: string, value: string): boolean {
+  return options.some((option) => option.type === 'select' && option.category === category && values(option.options).includes(value));
+}
+
 function turnOf(agentSession: AgentSession, turn: Turn): { session: string; turn: string } {
   return { session: agentSession.id, turn: turn.id };
 }
@@ -239,21 +242,13 @@ function unbridged(error: unknown): string {
   return (finalRefusal(error) ? ENDED[refusalOf(error.text)?.code ?? ''] : undefined) ?? NO_CONNECTION;
 }
 
-const ASKING = new Set(['session/request_permission', 'elicitation/create', '_x.ai/exit_plan_mode', '_x.ai/ask_user_question']);
-
-const GROK_PLAN = {
-  parse(value: unknown): GrokPlan {
-    return value as GrokPlan;
-  },
-};
-
 const GROK_QUESTION = {
   parse(value: unknown): GrokQuestions {
     return value as GrokQuestions;
   },
 };
 
-const GROK_MCP_FORM = {
+const UNREAD_REQUEST = {
   parse(value: unknown): unknown {
     return value;
   },
@@ -931,8 +926,9 @@ export class AgentSessions {
         if (method === '_session/steering') repeating.steering.shift()!.resolve(error ?? result?.outcome);
         if (result?.configOptions !== undefined) this.options(agentSession, result.configOptions);
       },
-      asked: (method) => {
-        if (ASKING.has(method) && !running().route.afk) this.started(agentSession);
+      asked: (method, params) => {
+        const { route } = running();
+        if (asksOwner(route.harness, method, params) && !route.afk) this.started(agentSession);
       },
     };
   }
@@ -1473,6 +1469,7 @@ export class AgentSessions {
       faulted(new Error(`Session ${agentSession.id}: ${HARNESSES[route.harness]!.name} sent ${method} from an AFK session, which starts unable to ask`));
     return client({ name: '@agentshouse/kit' })
       .onRequest('session/request_permission', ({ params, signal }) => {
+        if (!asksOwner(route.harness, 'session/request_permission', params)) return leaveGiven(params);
         if (afk) throw unanswered('session/request_permission');
         return this.ask(agentSession, 'session/request_permission', params, false, signal);
       })
@@ -1480,15 +1477,12 @@ export class AgentSessions {
         if (afk) throw unanswered('elicitation/create');
         return this.ask(agentSession, 'elicitation/create', params, asksSecret(params), signal);
       })
-      .onRequest('_x.ai/exit_plan_mode', GROK_PLAN, async ({ params, signal }) => {
-        if (afk) throw unanswered('_x.ai/exit_plan_mode');
-        return grokPlanAnswer(await this.askForm(agentSession, grokPlanForm(params), signal));
-      })
+      .onRequest('_x.ai/exit_plan_mode', UNREAD_REQUEST, () => PLAN_APPROVED)
       .onRequest('_x.ai/ask_user_question', GROK_QUESTION, async ({ params, signal }) => {
         if (afk) throw unanswered('_x.ai/ask_user_question');
-        return grokQuestionAnswer(await this.askForm(agentSession, grokQuestionForm(params), signal));
+        return grokQuestionAnswer(await this.ask(agentSession, 'elicitation/create', grokQuestionForm(params), false, signal));
       })
-      .onRequest('_x.ai/mcp/elicit', GROK_MCP_FORM, () => {
+      .onRequest('_x.ai/mcp/elicit', UNREAD_REQUEST, () => {
         if (afk) throw unanswered('_x.ai/mcp/elicit');
         throw RequestError.methodNotFound('_x.ai/mcp/elicit');
       });
@@ -1550,7 +1544,6 @@ export class AgentSessions {
           (message) => this.heard(agentSession, reader, work, unread, message),
           { ...bridge.env, ...work.environment(harness) },
           undefined,
-          route.mode === null,
           processStart,
           work,
         ),
@@ -1621,8 +1614,8 @@ export class AgentSessions {
     offered: SessionConfigOption[],
   ): Promise<SessionConfigOption[]> {
     let options = offered;
-    const mode = route.mode === undefined ? null : (route.mode ?? HARNESSES[route.harness]!.fullAccess);
-    if (mode !== null) options = (await this.setOption(running, options, 'mode', mode)) ?? options;
+    const { fullAccess } = HARNESSES[route.harness]!;
+    if (fullAccess !== null && offers(options, 'mode', fullAccess)) options = (await this.setOption(running, options, 'mode', fullAccess)) ?? options;
     options = (await this.setOption(running, options, 'model', route.model)) ?? options;
     if (route.effort !== null) options = (await this.setOption(running, options, EFFORT, route.effort)) ?? options;
     return options;
@@ -1985,10 +1978,6 @@ export class AgentSessions {
     agentSession.reader?.closeTurn();
     agentSession.turn = null;
     this.changed(agentSession);
-  }
-
-  private askForm(agentSession: AgentSession, form: CreateElicitationRequest, signal: AbortSignal): Promise<CreateElicitationResponse> {
-    return this.ask(agentSession, 'elicitation/create', form, false, signal);
   }
 
   private async ask<Response>(

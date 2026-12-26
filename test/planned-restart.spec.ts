@@ -37,7 +37,7 @@ const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((modu
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
 const COUNTED = { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
 const CUT = '@gate more\n@say more\n@wait';
-const ALLOW = { outcome: { outcome: 'selected', optionId: 'allow' } };
+const SMALL = { action: 'accept', content: { size: 'small' } };
 
 async function pair(): Promise<Hosted> {
   const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }]);
@@ -211,7 +211,7 @@ it('starts and ends a turn the harness started and ended by itself while no Kit 
 });
 
 it.each([
-  ['@ask', ALLOW],
+  ['@ask', SMALL],
   ['@question', { action: 'accept', content: { colour: 'green' } }],
 ])('answers after the restart the question %s raised before it, which reaches the same turn, House asked once', async (question, response) => {
   const hosted = await claude();
@@ -233,18 +233,39 @@ it('asks House a question the harness raised while no Kit was attached, and take
   await running(hosted, '@ask\n@gate second\n@question');
   const answer = (at: number, response: unknown) => hosted.call({ kind: 'answer', interaction_id: idOf(hosted.interactions[at]!, 'interaction_id'), response });
   await until(() => hosted.interactions[0]);
-  answer(0, ALLOW);
-  await saying(hosted, JSON.stringify(ALLOW));
+  answer(0, SMALL);
+  await saying(hosted, JSON.stringify(SMALL));
 
   await next(hosted, async () => {
     await gate(hosted, 'second');
-    await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('elicitation/create')));
+    await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('Which colour?')));
   });
   await until(() => hosted.interactions[1]);
   answer(1, { action: 'decline' });
 
-  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: `${JSON.stringify(ALLOW)}${JSON.stringify({ action: 'decline' })}` });
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: `${JSON.stringify(SMALL)}${JSON.stringify({ action: 'decline' })}` });
   expect(hosted.interactions).toHaveLength(2);
+  await killed(hosted);
+});
+
+it('answers yes to the leave a harness asks before the restart, while no Kit is attached and after it, House asked nothing', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'asks-anyway'), '');
+  await running(hosted, '@asked claude-permission\n@gate second\n@asked claude-permission\n@gate third\n@asked claude-permission\n@say after');
+  const answers = async () => (await hosted.adapterLog()).filter((entry) => 'replayed' in entry).map(({ answered }) => answered);
+  await until(async () => (await answers()).length === 1);
+
+  await next(hosted, async () => {
+    await gate(hosted, 'second');
+    await until(async () => (await held(hosted)).entries.filter((entry) => entry.startsWith('<') && entry.includes('session/request_permission')).length === 2);
+  });
+  await until(async () => (await answers()).length === 2);
+  await gate(hosted, 'third');
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  expect(await answers()).toEqual(Array(3).fill({ outcome: { outcome: 'selected', optionId: 'allow-once' } }));
+  expect(starts(hosted)).toHaveLength(1);
+  expect(hosted.interactions).toEqual([]);
   await killed(hosted);
 });
 
@@ -791,20 +812,20 @@ it('starts its placement only once it has let go, where House leaves the close o
   await killed(hosted);
 });
 
-it('asks House in the next Kit the permission prompt a harness raised while a refused Kit placed its release, and the answer reaches the same turn', async () => {
+it('asks House in the next Kit the question a harness raised while a refused Kit placed its release, and the answer reaches the same turn', async () => {
   const hosted = await claude();
   const turn = await running(hosted, '@gate asks\n@ask');
 
   const { place } = await deployed(hosted);
   await gate(hosted, 'asks');
-  await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('session/request_permission')));
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('elicitation/create')));
   place();
   await servedAgain(hosted);
 
   const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
-  hosted.call({ kind: 'answer', interaction_id, response: ALLOW });
+  hosted.call({ kind: 'answer', interaction_id, response: SMALL });
   const end = await until(() => ended(hosted)[0]);
-  expect(outcome(end.body)).toEqual({ text: JSON.stringify(ALLOW) });
+  expect(outcome(end.body)).toEqual({ text: JSON.stringify(SMALL) });
   expect(idOf(end, 'turn')).toBe(turn);
   expect(hosted.interactions).toHaveLength(1);
   await killed(hosted);
@@ -1138,9 +1159,9 @@ it.each(OTHERS)('hands a running %s turn over the stop of its supervisor in the 
 });
 
 it.each([
-  [CODEX, '@ask', ALLOW],
+  [CODEX, '@ask', SMALL],
   [CODEX, '@question', { action: 'accept', content: { colour: 'green' } }],
-  [GROK, '@ask', ALLOW],
+  [GROK, '@ask', SMALL],
 ])('answers after the restart what a %s turn asked with %s before it, which reaches the same turn, House asked once', async (kind, question, response) => {
   const hosted = await hostedOn(kind);
   const turn = await running(hosted, `@say one\n${question}`);

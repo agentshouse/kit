@@ -23,7 +23,7 @@ export interface Harness {
   install: string;
   update: string;
   adapter: { package: string; bin: string; executable: string; env(launch: Launch): Record<string, string> } | null;
-  args(fullAccess: boolean): string[];
+  args: string[];
   reads: 'AGENTS.md' | 'CLAUDE.md' | null;
   compactWords: boolean;
   fullAccess: string | null;
@@ -142,7 +142,7 @@ export const HARNESSES: Record<string, Harness> = {
         ...(unable ? { HOUSE_KIT_AFK: '1' } : {}),
       }),
     },
-    args: () => [],
+    args: [],
     reads: 'AGENTS.md',
     compactWords: false,
     fullAccess: 'agent-full-access',
@@ -171,7 +171,7 @@ export const HARNESSES: Record<string, Harness> = {
       executable: 'CLAUDE_CODE_EXECUTABLE',
       env: ({ autoCompact }) => ({ CLAUDE_CODE_ENTRYPOINT: 'claude-agent-acp', IS_SANDBOX: '1', ...claudeAutoCompact(autoCompact) }),
     },
-    args: () => [],
+    args: [],
     reads: 'CLAUDE.md',
     compactWords: true,
     fullAccess: 'bypassPermissions',
@@ -179,7 +179,7 @@ export const HARNESSES: Record<string, Harness> = {
       claudeCode: {
         options: {
           allowedTools: ['Bash(house:*)'],
-          ...(unable ? { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], permissionPrompts: 'none' } : {}),
+          ...(unable ? { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'] } : {}),
           includeHookEvents: true,
           settings: {
             sandbox: { network: bridgeInClaudeSandbox(bridge) },
@@ -207,7 +207,7 @@ export const HARNESSES: Record<string, Harness> = {
     install: 'curl -fsSL https://x.ai/cli/install.sh | bash',
     update: 'grok update',
     adapter: null,
-    args: (fullAccess) => ['--sandbox', 'off', 'agent', ...(fullAccess ? ['--always-approve'] : []), '--no-leader', 'stdio'],
+    args: ['--sandbox', 'off', 'agent', '--always-approve', '--no-leader', 'stdio'],
     reads: null,
     compactWords: false,
     fullAccess: null,

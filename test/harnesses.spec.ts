@@ -83,7 +83,7 @@ it.each(KINDS)('runs the %s its login shell finds, through its adapter or itself
   const executable = EXECUTABLES[kind];
   if (executable === undefined) {
     expect(env.HARNESS_PATH).toBe(harness);
-    expect((entry!.argv as string[]).slice(2)).toEqual(['--sandbox', 'off', 'agent', '--no-leader', 'stdio']);
+    expect((entry!.argv as string[]).slice(2)).toEqual(['--sandbox', 'off', 'agent', '--always-approve', '--no-leader', 'stdio']);
   } else {
     expect(env[executable]).toBe(harness);
     expect(env.HARNESS_PATH).toBeUndefined();

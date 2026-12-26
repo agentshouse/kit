@@ -118,14 +118,13 @@ export async function startAdapter(
   events: Events = () => null,
   added: Record<string, string> = {},
   signal?: AbortSignal,
-  fullAccess = false,
   launch: Launch = PLAIN_LAUNCH,
   work: HarnessStream | null = null,
 ): Promise<Adapter> {
   const adapter = HARNESSES[kind]!.adapter;
   const command: HeldCommand = {
     command: adapter === null ? harness : adapterCommand(kind),
-    args: HARNESSES[kind]!.args(fullAccess),
+    args: HARNESSES[kind]!.args,
     cwd,
     env: { ...(await harnessEnvironment(kind)), ...(adapter === null ? {} : { ...adapter.env(launch), [adapter.executable]: harness }), ...added },
     stream: HARNESSES[kind]!.stream,

@@ -132,7 +132,7 @@ it('does not count a turn waiting on a question as idle while its harness report
   expect(hosted.idles).toHaveLength(2);
 
   const { interaction_id } = question.body as { interaction_id: string };
-  hosted.call({ kind: 'answer', interaction_id, response: { outcome: { outcome: 'cancelled' } } });
+  hosted.call({ kind: 'answer', interaction_id, response: { action: 'cancel' } });
   await until(() => ended(hosted)[0]);
   hosted.call({ kind: 'message', text: '@jobdone job-1', first: false });
   await until(() => hosted.idles[2]);

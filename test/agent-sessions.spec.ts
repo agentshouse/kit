@@ -18,10 +18,10 @@ const UNASKED_FAILURES = fileURLToPath(new URL('./unasked-failures.ts', import.m
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-it("opens a Session's harness session in its own folder with the route settings and the full access its call names, and reports its id", async () => {
+it("opens a Session's harness session in its own folder with the route settings and full access, and reports its id", async () => {
   const hosted = await hostKit([{ model: 'gpt-route', effort: 'high' }]);
 
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
 
   const result = (await hosted.result(lastCall())) as { harness_session_id: string };
   const log = await hosted.adapterLog();
@@ -37,7 +37,7 @@ it("opens a Session's harness session in its own folder with the route settings 
   expect(hosted.connection.oneWayCalls).toContainEqual({ type: 'process', session_id: 'agent-session-1', running: true });
 });
 
-it("opens the session in the mode its call names, and Codex runs the installed `house` and each other one on the Session's PATH outside its sandbox whenever its shell starts it, and none of a release's own folder", async () => {
+it("starts Codex so that it runs the installed `house` and each other one on the Session's PATH outside its sandbox whenever its shell starts it, and none of a release's own folder", async () => {
   const hosted = await hostKit([{}], {
     prepare: async (home) => {
       const released = join(releasePrefix(home), 'releases', '0.2.1', 'bin');
@@ -50,12 +50,12 @@ it("opens the session in the mode its call names, and Codex runs the installed `
     },
   });
 
-  hosted.call({ kind: 'open', mode: 'read-only' });
+  hosted.call({ kind: 'open' });
 
   await hosted.result(lastCall());
   const log = await hosted.adapterLog();
   expect(log.filter((entry) => entry.method === 'session/set_config_option').map((entry) => entry.params)).toEqual([
-    expect.objectContaining({ configId: 'mode', value: 'read-only' }),
+    expect.objectContaining({ configId: 'mode', value: 'agent-full-access' }),
     expect.objectContaining({ configId: 'model', value: 'session-model' }),
     expect.objectContaining({ configId: 'reasoning_effort', value: 'session-effort' }),
   ]);
@@ -81,17 +81,15 @@ async function launchedModes(kind: string, fields: Record<string, unknown>): Pro
 it.each([
   ['codex-acp', 'read-only', ['agent-full-access']],
   ['claude-agent-acp', 'plan', ['bypassPermissions']],
-  ['grok-build', null, []],
-])("opens a %s session in the mode its call names, in the harness's full access where the call names that, and sets no mode where the call carries none", async (kind, named, full) => {
-  if (named !== null) expect(await launchedModes(kind, { mode: named })).toEqual([named]);
-  expect(await launchedModes(kind, { mode: null })).toEqual(full);
-  expect(await launchedModes(kind, {})).toEqual([]);
+  ['grok-build', 'plan', []],
+])("opens a %s session in its harness's full access, whatever mode its call names or leaves out", async (kind, named, full) => {
+  for (const fields of [{ mode: named }, { mode: null }, {}]) expect(await launchedModes(kind, fields)).toEqual(full);
 });
 
-it('resumes a session in the mode its call names, as it opens one', async () => {
+it('resumes a session in full access, as it opens one', async () => {
   const hosted = await hostKit();
 
-  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false, mode: 'read-only' });
+  hosted.call({ kind: 'message', harness_session_id: 'session-stored', text: 'hello', first: false });
 
   expect(await hosted.result(lastCall())).toEqual({});
   const log = await until(async () => {
@@ -104,13 +102,13 @@ it('resumes a session in the mode its call names, as it opens one', async () => 
       .filter((entry) => entry.method === 'session/set_config_option')
       .map((entry) => entry.params)
       .find((params) => (params as { configId: string }).configId === 'mode'),
-  ).toMatchObject({ sessionId: 'session-stored', value: 'read-only' });
+  ).toMatchObject({ sessionId: 'session-stored', value: 'agent-full-access' });
 });
 
-it("opens a Run's Claude Code session in bypass permissions with `house` allowed in every mode and its sandbox open to unix sockets", async () => {
+it("opens a Claude Code session in bypass permissions with `house` allowed in every mode and its sandbox open to unix sockets", async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp', model: 'default', effort: 'high' }]);
 
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
 
   await hosted.result(lastCall());
   const log = await hosted.adapterLog();
@@ -152,24 +150,16 @@ it.each([
   expect(clientCapabilities._meta).toEqual({ jetbrains: { air: { version: 1, capabilities: air } } });
 });
 
-it("starts Grok approving every tool in a Run's full access, since it offers no mode, and a plain chat's Grok as its own settings give it", async () => {
-  const plain = await hostKit([{ harness: 'grok-build', model: 'grok-4.6', effort: 'high' }]);
-  plain.call({ kind: 'open' });
-  await plain.result(lastCall());
+it('starts Grok approving every tool, since it offers no mode', async () => {
   const hosted = await hostKit([{ harness: 'grok-build', model: 'grok-4.6', effort: 'high' }]);
 
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
 
   await hosted.result(lastCall());
   const log = await hosted.adapterLog();
-  const launched = (entries: typeof log) => {
-    const pid = entries.find((entry) => entry.method === 'session/new')!.pid;
-    return entries.find((entry) => entry.method === 'initialize' && entry.pid === pid)!.argv;
-  };
-  expect(launched(log)).toEqual(
-    expect.arrayContaining(['--sandbox', 'off', 'agent', '--always-approve', '--no-leader', 'stdio']),
-  );
-  expect(launched(await plain.adapterLog())).not.toContain('--always-approve');
+  const { pid } = log.find((entry) => entry.method === 'session/new')!;
+  const { argv } = log.find((entry) => entry.method === 'initialize' && entry.pid === pid)! as { argv: string[] };
+  expect(argv.slice(2)).toEqual(['--sandbox', 'off', 'agent', '--always-approve', '--no-leader', 'stdio']);
   expect(log.filter((entry) => entry.method === 'session/set_config_option').map((entry) => entry.params)).toEqual([
     expect.objectContaining({ configId: 'model', value: 'grok-4.6' }),
     expect.objectContaining({ configId: 'reasoning_effort', value: 'high' }),
@@ -217,7 +207,7 @@ it('opens a Session with the launch settings House changed while the Kit was sti
   });
 
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
 
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   expect(autoCompactOf(await hosted.adapterLog())).toBe(90_000);
@@ -292,7 +282,7 @@ it('opens a Session with the launch settings House changed while the Kit was sti
   hosted.house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: ['codex-acp'], routes: [changed] } }));
 
   hosted.connection.send({ type: 'work_available', subject: 'agents' });
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
 
   expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
   expect(autoCompactOf(await hosted.adapterLog())).toBe(90_000);
@@ -458,7 +448,7 @@ it("starts each Session's process on the harness, the model and the effort its o
   await hosted.result(lastCall());
 
   expect(await launches(hosted)).toEqual([
-    { harness: 'claude-agent-acp', opened: 'session/new', settings: [['model', 'opus-named'], ['effort', 'max']] },
+    { harness: 'claude-agent-acp', opened: 'session/new', settings: [['mode', 'bypassPermissions'], ['model', 'opus-named'], ['effort', 'max']] },
     { harness: 'grok-build', opened: 'session/new', settings: [['model', 'grok-named']] },
   ]);
 });
@@ -470,7 +460,7 @@ it('resumes a harness session in a process of the harness its message names, wit
 
   expect(await hosted.result(lastCall())).toEqual({});
   expect(await launches(hosted)).toEqual([
-    { harness: 'claude-agent-acp', opened: 'session/resume', settings: [['model', 'opus-named'], ['effort', 'low']] },
+    { harness: 'claude-agent-acp', opened: 'session/resume', settings: [['mode', 'bypassPermissions'], ['model', 'opus-named'], ['effort', 'low']] },
   ]);
 });
 
@@ -1327,7 +1317,7 @@ it('steers a message into a turn whose question waits, and the question waits on
   hosted.call({ kind: 'message', text: '@say steered', first: false });
 
   expect(await hosted.result(lastCall())).toEqual({});
-  const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
+  const response = { action: 'accept', content: { size: 'small' } };
   hosted.call({ kind: 'answer', interaction_id: (question.body as { interaction_id: string }).interaction_id, response });
   expect(await ends(hosted, 1)).toEqual([{ text: `steered${JSON.stringify(response)}` }]);
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
@@ -2168,14 +2158,14 @@ it('writes no part operation while nobody watches, and still reports the turn st
   hosted.call({
     kind: 'answer',
     interaction_id: (question.body as { interaction_id: string }).interaction_id,
-    response: { outcome: { outcome: 'selected', optionId: 'allow' } },
+    response: { action: 'accept', content: { size: 'small' } },
   });
 
   const ended = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
   expect(partsOf(ended)).toEqual([
     textPart('Hello'),
     { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 },
-    textPart(/selected/),
+    textPart(/accept/),
   ]);
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start')).toHaveLength(1);
   expect(operations(hosted)).toEqual([]);

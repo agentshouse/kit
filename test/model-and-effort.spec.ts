@@ -38,9 +38,10 @@ const STARTS = new Set(['session/new', 'session/resume']);
 
 const SESSION = new Set([...STARTS, 'session/set_config_option', 'session/prompt']);
 
-function setting(entry: Entry): string {
+function setting(entry: Entry): string[] {
+  if (entry.method !== 'session/set_config_option') return [];
   const { configId, value } = entry.params as { configId: string; value: unknown };
-  return `${configId}=${String(value)}`;
+  return configId === 'mode' ? [] : [`${configId}=${String(value)}`];
 }
 
 function beforePrompt(entries: Entry[], index: number): string[] {
@@ -48,12 +49,12 @@ function beforePrompt(entries: Entry[], index: number): string[] {
   const start = entries.findLastIndex((entry, at) => at < prompt && STARTS.has(entry.method as string));
   return entries.slice(start, prompt).flatMap((entry) => {
     if (STARTS.has(entry.method as string)) return [entry.method as string];
-    return entry.method === 'session/set_config_option' ? [setting(entry)] : [];
+    return setting(entry);
   });
 }
 
 function settings(entries: Entry[], after = 0): string[] {
-  return entries.slice(after).flatMap((entry) => (entry.method === 'session/set_config_option' ? [setting(entry)] : []));
+  return entries.slice(after).flatMap(setting);
 }
 
 function launched(case_: Kind, model: string, effort: string): string[] {
@@ -310,6 +311,6 @@ it("refuses an `open` whose model the harness refuses, and logs the harness's wo
 
   hosted.call({ kind: 'open', model: 'gpt-refused' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI refused its model, effort or mode' });
+  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI refused its model or effort' });
   expect(hosted.kit.stderr()).toContain('Model switch blocked by a PreModelSwitch hook: gpt-refused is not allowed');
 });

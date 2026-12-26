@@ -59,7 +59,7 @@ it("reports each change of a process's turn and background work once, both parts
   const question = await until(() => hosted.interactions[0]);
   await reporting(hosted, { turn: 'asking', secret: false, background: false });
   const { interaction_id } = question.body as { interaction_id: string };
-  hosted.call({ kind: 'answer', interaction_id, response: { outcome: { outcome: 'cancelled' } } });
+  hosted.call({ kind: 'answer', interaction_id, response: { action: 'cancel' } });
   await until(() => ended(hosted)[0]);
   await reporting(hosted, IDLE);
   await settle();

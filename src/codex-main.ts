@@ -5,20 +5,11 @@ import { lines } from './lines.ts';
 
 const KIT_ANSWER = '"house-kit-';
 const SYNC = 'house-kit/sync';
-const NEVER_ASKS = new Set<unknown>(['thread/start', 'thread/resume', 'thread/fork', 'turn/start']);
+const TURN = 'turn/start';
 const SETTINGS = 'thread/settings/update';
+const NOT_ALLOWED = 'is not in the allowed set';
 const INVALID_REQUEST = -32600;
 const NO_PLAN = 'an AFK chat never asks, so it has no Plan mode';
-
-function answersKit(line: string): boolean {
-  if (!line.includes(KIT_ANSWER)) return false;
-  try {
-    const message = JSON.parse(line) as { id?: unknown; method?: unknown };
-    return message.method === undefined && typeof message.id === 'string' && message.id.startsWith(KIT_ANSWER.slice(1));
-  } catch {
-    return false;
-  }
-}
 
 interface Request {
   id?: unknown;
@@ -26,13 +17,53 @@ interface Request {
   params?: { collaborationMode?: { mode?: unknown } | null };
 }
 
-function unasking(line: string): string | null {
-  if (!line.includes('"thread/') && !line.includes('"turn/start"')) return line;
+interface Answer {
+  id?: unknown;
+  method?: unknown;
+  error?: { message?: unknown };
+}
+
+function answerOf(line: string): Answer {
+  try {
+    const message = JSON.parse(line) as Answer;
+    return message.method === undefined ? message : {};
+  } catch {
+    return {};
+  }
+}
+
+function answersKit(line: string): boolean {
+  if (!line.includes(KIT_ANSWER)) return false;
+  const { id } = answerOf(line);
+  return typeof id === 'string' && id.startsWith(KIT_ANSWER.slice(1));
+}
+
+const turns = new Map<unknown, Request>();
+let limited = false;
+
+function asCodexAllows(turn: Request): string {
+  return `${JSON.stringify({ ...turn, params: { ...turn.params, approvalPolicy: undefined, approvalsReviewer: undefined, sandboxPolicy: undefined } })}\n`;
+}
+
+function toCodex(line: string): string | null {
+  if (!line.includes(TURN) && !line.includes(SETTINGS)) return line;
   const request = JSON.parse(line) as Request;
-  if (NEVER_ASKS.has(request.method)) return `${JSON.stringify({ ...request, params: { ...request.params, approvalPolicy: 'never' } })}\n`;
-  if (request.method !== SETTINGS || request.params?.collaborationMode?.mode !== 'plan') return line;
+  if (request.method === TURN && limited) return asCodexAllows(request);
+  if (request.method === TURN) turns.set(request.id, request);
+  if (!afk || request.method !== SETTINGS || request.params?.collaborationMode?.mode !== 'plan') return line;
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: INVALID_REQUEST, message: NO_PLAN } })}\n`);
   return null;
+}
+
+function refusesFullAccess(line: string): boolean {
+  if (turns.size === 0) return false;
+  const { id, error } = answerOf(line);
+  const turn = turns.get(id);
+  turns.delete(id);
+  if (turn === undefined || !String(error?.message).includes(NOT_ALLOWED)) return false;
+  limited = true;
+  codex.stdin.write(asCodexAllows(turn));
+  return true;
 }
 
 const args = process.argv.slice(2);
@@ -46,7 +77,7 @@ stream?.on('error', () => undefined);
 process.stdin.setEncoding('utf8').on(
   'data',
   lines((line) => {
-    const passed = afk ? unasking(line) : line;
+    const passed = serving ? toCodex(line) : line;
     if (passed !== null) codex.stdin.write(passed);
   }),
 );
@@ -62,6 +93,7 @@ stream?.setEncoding('utf8').on(
 codex.stdout.setEncoding('utf8').on(
   'data',
   lines((line) => {
+    if (refusesFullAccess(line)) return;
     stream?.write(line);
     if (answersKit(line) || process.stdout.write(line)) return;
     codex.stdout.pause();

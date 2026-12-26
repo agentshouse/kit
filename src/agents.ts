@@ -43,7 +43,7 @@ function choices(options: SessionConfigSelectOptions) {
   return options.flatMap((entry) => ('group' in entry ? entry.options : [entry]));
 }
 
-function values(options: SessionConfigSelectOptions): string[] {
+export function values(options: SessionConfigSelectOptions): string[] {
   return choices(options).map((entry) => entry.value);
 }
 

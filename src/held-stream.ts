@@ -112,7 +112,7 @@ export interface Repeat {
   note(note: Fields): void;
   request(method: string, params: Fields): void;
   answered(method: string, params: Fields, answer: Message & { error?: unknown }): void;
-  asked(method: string): void;
+  asked(method: string, params: Fields): void;
 }
 
 interface TakenOver {
@@ -177,7 +177,7 @@ export function takenOver(held: HeldProcess, own: OwnEntry[], logged: number, po
     const { pass, act, gone, ...ends } = channel(held, events, harness, (message) => (repeating ? void made.push(message) : send(message)));
     const passing: Passing = (message) => {
       const { id, method } = message;
-      if (method !== undefined) return closed.has(id) ? repeat.asked(method) : pass(message);
+      if (method !== undefined) return closed.has(id) ? repeat.asked(method, message.params ?? {}) : pass(message);
       if (typeof id === 'string' && id.startsWith(prefix)) return pass({ ...message, id: Number(id.slice(prefix.length)) });
       const asked = open.get(id);
       open.delete(id);

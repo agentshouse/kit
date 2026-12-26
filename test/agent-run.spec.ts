@@ -741,7 +741,7 @@ it("takes no call for a Session whose process its Sandbox's stop ended with the 
   await until(() => !alive(harness));
   hosted.call({ kind: 'message', ...idle, text: '@say lost', first: false });
   const lost = [lastCall()];
-  hosted.call({ kind: 'answer', ...asking, interaction_id, response: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  hosted.call({ kind: 'answer', ...asking, interaction_id, response: { action: 'accept', content: { size: 'small' } } });
   lost.push(lastCall());
   await settle();
   release.resolve();

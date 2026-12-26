@@ -65,7 +65,7 @@ it('tells the end of a turn whose process died once the answer to its question c
   await died(hosted);
   expect(ends(hosted)).toEqual([]);
 
-  hosted.call({ kind: 'answer', harness_session_id: session, interaction_id: question.interaction_id, request: question.request, response: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  hosted.call({ kind: 'answer', harness_session_id: session, interaction_id: question.interaction_id, request: question.request, response: { action: 'accept', content: { size: 'small' } } });
 
   await until(() => ends(hosted).length === 2);
   expect(ends(hosted)[0]).toEqual({ failed: 'exited' });

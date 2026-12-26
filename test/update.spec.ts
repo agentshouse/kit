@@ -319,7 +319,7 @@ it('keeps running for a release whose process holders speak another interface wh
   await settle();
   expect(alive(hosted.kit.pid)).toBe(true);
   const { interaction_id } = question.body as { interaction_id: string };
-  hosted.call({ kind: 'answer', interaction_id, response: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  hosted.call({ kind: 'answer', interaction_id, response: { action: 'accept', content: { size: 'small' } } });
 
   expect(await hosted.kit.exited).toBe(1);
   expect(ended(hosted)).toHaveLength(1);

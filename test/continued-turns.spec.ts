@@ -339,7 +339,7 @@ it("starts the process of a Session that cannot ask again after a rejected promp
   const chosen = log.filter((entry) => entry.method === 'session/set_config_option' && entry.pid === again).map((entry) => entry.params);
   expect((initialized.params as { clientCapabilities: Record<string, unknown> }).clientCapabilities.elicitation).toBeUndefined();
   expect((resumed.params as { _meta: unknown })._meta).toMatchObject({
-    claudeCode: { options: { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], permissionPrompts: 'none' } },
+    claudeCode: { options: { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'] } },
   });
   expect((initialized.env as Record<string, string>).CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('150000');
   expect(chosen).toEqual(expect.arrayContaining([expect.objectContaining({ value: 'default' }), expect.objectContaining({ value: 'high' })]));
@@ -616,7 +616,7 @@ it('starts the process of a Session that cannot ask again unable to ask, with th
   const chosen = log.filter((entry) => entry.method === 'session/set_config_option' && entry.pid === again).map((entry) => entry.params);
   expect((initialized.params as { clientCapabilities: Record<string, unknown> }).clientCapabilities.elicitation).toBeUndefined();
   expect((resumed.params as { _meta: unknown })._meta).toMatchObject({
-    claudeCode: { options: { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], permissionPrompts: 'none' } },
+    claudeCode: { options: { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'] } },
   });
   expect((initialized.env as Record<string, string>).CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('150000');
   expect(chosen).toEqual(expect.arrayContaining([expect.objectContaining({ value: 'default' }), expect.objectContaining({ value: 'high' })]));

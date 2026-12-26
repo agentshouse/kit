@@ -32,8 +32,7 @@ function recorded(fixture: string): { method: string; params: Record<string, any
 interface Recording {
   route?: AgentOverrides;
   collaboration?: string;
-  questions?: number;
-  responses?: unknown[];
+  asks?: true;
 }
 
 function endedOf(received: Received): Ended {
@@ -43,22 +42,13 @@ function endedOf(received: Received): Ended {
 async function replayed(fixture: string, count = 1, recording: Recording = {}): Promise<Replayed> {
   const hosted = await hostKit([{ harness: KINDS[fixture.split('-')[0]!]!, ...recording.route }]);
   if (recording.collaboration !== undefined) await writeFile(join(hosted.home, 'collaboration'), recording.collaboration);
-  hosted.call({ kind: 'open', mode: null });
+  if (recording.asks) await writeFile(join(hosted.home, 'asks-anyway'), '');
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   hosted.watch(true);
   hosted.call({ kind: 'message', text: `@gate admitted\n@replay ${fixture}`, first: false });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
   await writeFile(join(hosted.home, 'admitted'), '');
-  for (let index = 0; index < (recording.questions ?? 0); index++) {
-    const { interaction_id, request } = (await until(() => hosted.interactions[index])).body as {
-      interaction_id: string;
-      request: { params: { options: { optionId: string; kind: string }[] } };
-    };
-    const response =
-      recording.responses?.[index] ??
-      { outcome: { outcome: 'selected', optionId: request.params.options.find((option) => option.kind.startsWith('allow'))!.optionId } };
-    hosted.call({ kind: 'answer', interaction_id, response });
-  }
   const ended = await until(() => {
     const found = hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
     return found.length === count ? found : undefined;
@@ -127,7 +117,7 @@ function update(update: Record<string, unknown>): string {
 
 async function said(kind: string, text: string): Promise<Ended> {
   const hosted = await hostKit([{ harness: kind }]);
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   hosted.watch(true);
   hosted.call({ kind: 'message', text, first: false });
@@ -169,7 +159,7 @@ function emitted(fixture: string, lines: readonly Record<string, any>[]): string
 
 async function composed(kind: string, script: (hosted: Hosted) => Promise<string[]>, hosting: Hosting = {}): Promise<{ hosted: Hosted; ended: Ended }> {
   const hosted = await hostKit([{ harness: kind }], hosting);
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   hosted.watch(true);
   hosted.call({ kind: 'message', text: (await script(hosted)).join('\n'), first: false });
@@ -444,7 +434,7 @@ it.each([
   "counts in the session's state the two files a turn %s recorded edits with their lines, and the background shell and sub-agent it leaves running by kind, with no path or label",
   async (kind, files) => {
     const hosted = await hostKit([{ harness: kind }]);
-    hosted.call({ kind: 'open', mode: null });
+    hosted.call({ kind: 'open' });
     await hosted.result(lastCall());
     hosted.watch(true);
     hosted.call({ kind: 'message', text: (await COMPOSED[kind]!(hosted)).join('\n'), first: false });
@@ -584,14 +574,14 @@ it.each(['claude-compact', 'codex-compact', 'grok-compact'])('marks the compacti
 });
 
 it.each([
-  ['claude-plan', { questions: 1, route: { model: 'haiku', effort: 'high' } }, ['default'], 1],
-  ['codex-plan', { questions: 1, collaboration: 'plan' }, ['Implement this plan?', 'default'], 2],
-  ['grok-plan', { questions: 1, responses: ['approved'] }, ['plan', 'default'], 1],
-] as const)("marks the plan approval recorded in %s and the mode it left plan mode for, and sends no plan, reasoning or plan update", async (fixture, recording, modes, count) => {
-  const { turns } = await replayed(fixture, count, recording as Recording);
+  ['claude-plan', { asks: true, route: { model: 'haiku', effort: 'high' } }, 1],
+  ['codex-plan', { asks: true, collaboration: 'plan' }, 2],
+  ['grok-plan', { asks: true }, 1],
+] as const)('goes on past the plan approval recorded in %s, and sends no plan, reasoning, plan update or changed mode', async (fixture, recording, count) => {
+  const { hosted, turns } = await replayed(fixture, count, recording as Recording);
 
-  expect(partsOf(turns).filter((part) => part.type === 'notice')).toEqual(modes.map((text) => ({ type: 'notice', kind: 'mode', text })));
-  expect(new Set(types(partsOf(turns)))).toEqual(new Set(['counts', 'notice', 'text']));
+  expect(hosted.interactions).toEqual([]);
+  expect(new Set(types(partsOf(turns)))).toEqual(new Set(['counts', 'text']));
   expect(JSON.stringify(partsOf(turns).filter((part) => part.type === 'text'))).not.toContain('# Plan: create hello.txt');
 });
 
@@ -674,7 +664,7 @@ it("marks an image House did not save with House's refusal as an error notice", 
     status: 410,
     body: { error: { code: 'upload_expired', message: 'upload_expired: this upload is gone; run the same command again to start a new one', retryable: false } },
   }));
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
 
   hosted.call({ kind: 'message', text: emittedImage(), first: false });
@@ -701,7 +691,7 @@ it('streams the text after an image and declares the next image while the first 
     else await until(() => streamed(hosted, 'image', 'version-1'));
     return { body: await hosted.store.finish(upload, part_sha256) };
   });
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   hosted.watch(true);
 
@@ -724,7 +714,7 @@ it('keeps writing the text an image was saved in the middle of', async () => {
     const { upload, part_sha256 } = request.body as { upload: string; part_sha256: unknown };
     return { body: await hosted.store.finish(upload, part_sha256) };
   });
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   hosted.watch(true);
 
@@ -755,7 +745,7 @@ function switched(value: string): string {
 
 it("marks every model switch Claude Code makes after the Kit asked for a model, a switch back to that model included, and carries the model in the session's state", async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   hosted.call({ kind: 'option', model: 'sonnet' });
   await hosted.result(lastCall());
@@ -772,7 +762,7 @@ it("marks every model switch Claude Code makes after the Kit asked for a model, 
 
 it('marks a model switch Claude Code makes to a model the Kit asked for and the harness refused', async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }]);
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   await writeFile(join(hosted.home, 'refuse-model'), 'opus');
   hosted.call({ kind: 'option', model: 'opus' });
