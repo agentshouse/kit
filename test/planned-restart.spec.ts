@@ -1,4 +1,4 @@
-import type { Operation, Turn } from '@agentshouse/session-content';
+import type { Operation, SessionState, Turn } from '@agentshouse/session-content';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
@@ -155,6 +155,25 @@ it('keeps the time each text of a turn first arrived through the takeover', asyn
   expect(first).toBeLessThanOrEqual(read);
   expect(second).toBeGreaterThanOrEqual(read);
   expect(second).toBeLessThan(back);
+  await killed(hosted);
+});
+
+it('shows the window Claude Code compacts at on through the takeover, which its adapter names no more', async () => {
+  const usage = (used: number, size: number, more = {}) =>
+    emit('session/update', { update: { sessionUpdate: 'usage_update', used, size, _meta: { '_claude/model': 'claude-opus-5-6' }, ...more } });
+  const hosted = await claude();
+  directed(hosted, `${usage(10, 600_000)}\n${usage(20, 1_000_000, { cost: { amount: 0.1, currency: 'USD' } })}`);
+  await until(() => ended(hosted)[0]);
+  await running(hosted, `@say one\n@gate two\n${usage(30, 1_000_000)}\n@gate three`);
+  await saying(hosted, 'one');
+
+  await next(hosted);
+  await gate(hosted, 'two');
+
+  const state = await until(() => hosted.house.connections.at(-1)!.oneWayCalls.findLast((call) => call.type === 'state' && (call.state as SessionState).context?.used === 30));
+  expect((state.state as SessionState).context).toEqual({ used: 30, window: 600_000, breakdown: [] });
+  await gate(hosted, 'three');
+  await until(() => ended(hosted)[1]);
   await killed(hosted);
 });
 

@@ -616,6 +616,7 @@ class ClaudeReader extends Reader {
   private readonly wakeups = new Set<string>();
   private readonly resumedAs = new Map<string, Named>();
   private readonly lived = new Map<string, Lifetimes | null>();
+  private readonly compactsAt = new Map<string | undefined, { told: number; window: number; readonly of: Map<number, number> }>();
   private breakdown: readonly { readonly name: string; readonly tokens: number }[] = [];
   private stop: Stop | null = null;
   private resulted = false;
@@ -643,7 +644,22 @@ class ClaudeReader extends Reader {
   }
 
   protected override used(update: Fields): Partial<SessionState> {
-    return { context: { used: update.used, window: update.size, breakdown: this.breakdown } };
+    return { context: { used: update.used, window: this.window(update._meta?.['_claude/model'], update.size, update.cost !== undefined), breakdown: this.breakdown } };
+  }
+
+  // Claude Code reports the window it compacts at apart from a model's whole one, which a turn's result names, and its adapter passes on the one it read last, under one name for a model and its 1M version.
+  private window(model: string | undefined, told: number, result: boolean): number {
+    const held = this.compaction(model);
+    held.window = result ? Math.min(held.window, told) : (held.of.get(told) ?? told);
+    if (result) held.of.set(told, held.window);
+    held.told = told;
+    return held.window;
+  }
+
+  private compaction(model: string | undefined): { told: number; window: number; readonly of: Map<number, number> } {
+    const held = this.compactsAt.get(model) ?? { told: 0, window: Infinity, of: new Map<number, number>() };
+    this.compactsAt.set(model, held);
+    return held;
   }
 
   protected override update(update: Fields, parent: string | null): Event[] {
@@ -747,7 +763,11 @@ class ClaudeReader extends Reader {
     const usage = sdk.context_usage as Fields | undefined;
     if (usage === undefined) return said;
     this.breakdown = (usage.categories as Fields[]).map((category) => ({ name: category.name, tokens: category.tokens }));
-    return [...said, { kind: 'state', state: { context: { used: usage.total_tokens, window: usage.raw_max_tokens, breakdown: this.breakdown } } }];
+    // Its report names a model's 1M version so, where every other frame names the model alone.
+    const held = this.compaction(usage.model.replace('[1m]', ''));
+    held.window = usage.raw_max_tokens;
+    held.of.set(held.told, held.window);
+    return [...said, { kind: 'state', state: { context: { used: usage.total_tokens, window: held.window, breakdown: this.breakdown } } }];
   }
 
   private user(sdk: Fields): Event[] {
