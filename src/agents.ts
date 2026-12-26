@@ -566,6 +566,7 @@ export class Agents {
       wire: KIT_WIRE,
       ...(reinstall() === undefined ? {} : { reinstall: reinstall() }),
       settings: await heldSettings(),
+      own_folders: true as const,
       agents,
       ...(hostKey === null ? {} : { ssh_host_key: hostKey }),
     };

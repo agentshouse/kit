@@ -1,8 +1,9 @@
 import { SESSION_META_KEY } from '@agentshouse/kit-wire';
+import { agentInstructions } from '@agentshouse/skills';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
@@ -675,6 +676,21 @@ export interface Rooms {
   answeringEnumerate: (() => Promise<void>) | null;
   beforeChunks: ((prefixes: string[]) => Promise<void>) | null;
   edits(): Received[];
+}
+
+// What an earlier Kit left of a Room it kept no copy of: a folder of the two files, and the place of the Session that opened there, where one did.
+export async function earlierFolder(hosted: Hosted, room: Room, agentSession?: string): Promise<void> {
+  const records = join(hosted.home, 'local-copies');
+  const files = { 'AGENTS.md': `${agentInstructions().join('\n')}\n\nAn earlier rule.\n`, 'CLAUDE.md': '@AGENTS.md\n' };
+  await chmod(dirname(room.repository), 0o755);
+  await mkdir(room.repository);
+  for (const [name, text] of Object.entries(files)) await writeFile(join(room.repository, name), text, { mode: 0o444 });
+  const folders = JSON.parse(await readFile(join(records, 'folders.json'), 'utf8').catch(() => '{}')) as Record<string, unknown>;
+  folders[room.ref] = { name: room.handle, generated: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, digest(text)])) };
+  await writeFile(join(records, 'folders.json'), JSON.stringify(folders));
+  if (agentSession === undefined) return;
+  await mkdir(join(records, 'places'), { recursive: true });
+  await writeFile(join(records, 'places', `${agentSession}.json`), JSON.stringify({ session: room.repository, room: room.ref }));
 }
 
 function prefixed(rooms: Room[], prefixes: string[]): Room[] {

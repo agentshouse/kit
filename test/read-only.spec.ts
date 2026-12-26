@@ -6,7 +6,7 @@ import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
 import { hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, filesUnder, runKit, temporaryDirectory } from './kit.ts';
-import { house, manifestPath, serveRooms, type HouseRun, type Room, type Rooms } from './rooms.ts';
+import { earlierFolder, house, manifestPath, serveRooms, type HouseRun, type Room, type Rooms } from './rooms.ts';
 import { asides, bytesUnder, tried, writableUnder } from './refused-writes.ts';
 
 const REFUSED_ASIDES = fileURLToPath(new URL('./refused-asides.ts', import.meta.url));
@@ -59,11 +59,12 @@ function sentTo(hosted: Hosted, text: string): unknown[] {
   return hosted.house.requests.filter((request) => JSON.stringify(request.body ?? null).includes(text));
 }
 
-it("refuses an ordinary account's write, new file, rename and delete in a Room's folder, its skills and generated files included, in a Room held at the Open level too, and lands the Room's next text with the mark standing again", async () => {
+it("refuses an ordinary account's write, new file, rename and delete in a Room's folder, its skills and generated files included, in the folder of a Room below the Keep level a Session opened in too, and lands the Room's next text with the mark standing again", async () => {
   const { hosted, rooms, garden } = await staged();
   const club = rooms.room('club');
   club.instructions = INSTRUCTIONS;
   rooms.open = [club];
+  await hosted.restart(() => earlierFolder(hosted, club, 'agent-session-9'));
   expect((await rooms.download([garden])).status).toBe(0);
   const all = join(hosted.workspace, 'rooms');
   const before = await bytesUnder(all);

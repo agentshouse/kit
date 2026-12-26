@@ -1,4 +1,4 @@
-import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentInstructions } from '@agentshouse/skills';
@@ -6,7 +6,8 @@ import { expect, it, onTestFinished } from 'vitest';
 import { settle, until } from './double.ts';
 import { clocked, headOf, hostKit, lastCall, roleOf, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
 import { cleared, temporaryDirectory } from './kit.ts';
-import { serveRooms, type Room, type Rooms } from './rooms.ts';
+import { asides } from './refused-writes.ts';
+import { earlierFolder, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const INSTRUCTIONS = 'Write dates as YYYY-MM-DD.\n';
 const ENUMERATE = '/kit/door/changes/enumerate';
@@ -244,28 +245,175 @@ it("reads the folder's AGENTS.md for a harness that reads neither file where a r
   expect(await prompt(hosted, 1)).toBe(`${agentInstructions().join('\n')}\n\n${INSTRUCTIONS.trimEnd()}\n\n${roleOf('Agent 1')}\n@say again`);
 });
 
-it("runs a Session in a Room held at the Open level in its folder holding the two files alone, one with no Room in sessions/<its name> holding the two files alone, and starts none in a Room no longer reached, saying why", async () => {
-  const hosted = await hostKit([{}, {}, {}]);
-  const rooms = serveRooms(hosted);
+// One Room at the Keep level, and one below it.
+async function belowKeep(agents: AgentOverrides[], hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; notes: Room; garden: Room }> {
+  const { hosted, rooms, notes } = await staged(agents, hosting);
   const garden = rooms.room('garden');
   garden.put('beds.md', 'Two beds\n');
   garden.instructions = INSTRUCTIONS;
-  const elsewhere = rooms.room('elsewhere');
   rooms.open = [garden];
-  expect((await rooms.download([])).status).toBe(0);
+  return { hosted, rooms, notes, garden };
+}
+
+function ownFolder(hosted: Hosted, name: string, room: string): string {
+  return join(hosted.workspace, 'sessions', name, room);
+}
+
+function rules(folder: string): Promise<string> {
+  return readFile(join(folder, 'AGENTS.md'), 'utf8');
+}
+
+const RULES = (text: string) => `${agentInstructions().join('\n')}\n\n${text}`;
+
+it("starts a chat and a Run of a Room below the Keep level each in a folder of its own whose path ends in the Room's handle, holding what info of the Room answered, makes no folder of that Room, runs one with no Room in sessions/<its name>, and starts none in a Room no longer reached, saying why", async () => {
+  const { hosted, rooms, notes, garden } = await belowKeep([{}, {}, {}, {}, {}]);
+  garden.instructions = 'Follow [the plan](rooms/garden/plans/q4.md).\n';
+  const elsewhere = rooms.room('elsewhere');
 
   await opened(hosted, 1, garden);
-  await opened(hosted, 2, null);
-  hosted.call({ kind: 'open', session_id: 'agent-session-3', agent_id: 'agent-3', room_ref: elsewhere.ref, name: 'chat-3' });
+  await opened(hosted, 2, garden, true, 'digest-1');
+  await opened(hosted, 3, notes);
+  await opened(hosted, 4, null);
+  hosted.call({ kind: 'open', session_id: 'agent-session-5', agent_id: 'agent-5', room_ref: elsewhere.ref, name: 'chat-5' });
   expect(await hosted.result(lastCall())).toMatchObject({ refused: "this Environment does not reach the chat's Room, so Kit has no folder to start it in" });
-  await turn(hosted, 2, '@say hello', { first: true, head: headOf('Agent 2') });
 
-  const own = join(hosted.workspace, 'sessions', 'chat-2');
-  expect(await cwds(hosted, 'session/new')).toEqual([garden.repository, own]);
+  const [chat, run] = [ownFolder(hosted, 'chat-1', 'garden'), ownFolder(hosted, 'digest-1', 'garden')];
+  const alone = join(hosted.workspace, 'sessions', 'chat-4');
+  expect(await cwds(hosted, 'session/new')).toEqual([chat, run, notes.repository, alone]);
+  expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.'))).toEqual(['notebook']);
+  for (const folder of [chat, run]) {
+    expect((await readdir(folder)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+    expect(await rules(folder)).toBe(RULES('Follow [the plan](../../../rooms/garden/plans/q4.md).\n'));
+  }
+  expect((await readdir(alone)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  await expect(readdir(join(hosted.workspace, 'sessions', 'chat-5'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await turn(hosted, 4, '@say hello', { first: true, head: headOf('Agent 4') });
+  expect(await prompt(hosted, 0)).toBe(`${headOf('Agent 4')}\n@say hello`);
+});
+
+it("writes the files of a Session's own folder again once the Room's instructions change, gives them to a harness that reads neither file, and leaves House's lines alone there once the Room is no longer reached", async () => {
+  const { hosted, rooms, notes, garden } = await belowKeep([{ harness: 'grok-build' }]);
+  const folder = ownFolder(hosted, 'chat-1', 'garden');
+  await opened(hosted, 1, garden);
+  await turn(hosted, 1, '@say first', { first: true, head: headOf('Agent 1', hosted.workspace) });
+  expect(await prompt(hosted, 0)).toBe(`${RULES(INSTRUCTIONS).trimEnd()}\n\n${roleOf('Agent 1')}\n@say first`);
+
+  garden.instructions = OWN_RULES;
+  noticed(hosted, garden);
+
+  await until(async () => ((await rules(folder)) === RULES(OWN_RULES) ? true : undefined));
+  rooms.open = [];
+  expect((await rooms.download([notes])).status).toBe(0);
+  expect(await rules(folder)).toBe(`${agentInstructions().join('\n')}\n`);
+
+  rooms.open = [garden];
+  expect((await rooms.download([notes])).status).toBe(0);
+  expect(await rules(folder)).toBe(RULES(OWN_RULES));
+});
+
+it("resumes a Session of a Room below the Keep level in its own folder after Kit's restart, after the Room was renamed and after it was raised to the Keep level, whose copy the next Session starts in", async () => {
+  const { hosted, rooms, notes, garden } = await belowKeep([{}, {}]);
+  const folder = ownFolder(hosted, 'chat-1', 'garden');
+  const session = await opened(hosted, 1, garden);
+  await turn(hosted, 1, '@say first');
+  await writeFile(join(folder, 'draft.md'), 'my draft\n');
+
+  garden.instructions = OWN_RULES;
+  garden.rehandle('orchard');
+  await hosted.restart();
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+  expect(await rules(folder)).toBe(RULES(OWN_RULES));
+
+  rooms.open = [];
+  expect((await rooms.download([notes, garden])).status).toBe(0);
+  expect(await readFile(join(garden.repository, 'beds.md'), 'utf8')).toBe('Two beds\n');
+  expect(await killed(hosted, 1)).toEqual({});
+  await turn(hosted, 1, '@say raised', { harness_session_id: session });
+  await opened(hosted, 2, garden);
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([folder, folder]);
+  expect((await cwds(hosted, 'session/new')).at(-1)).toBe(garden.repository);
+  expect(await placeOf(hosted, 1)).toEqual({ session: folder, own: garden.ref });
+  expect((await readdir(folder)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md', 'draft.md']);
+});
+
+it("opens a Session anew, as after a change of its Engine, in its own folder under the name its Room has now, with what stood in it, and in the Room's folder once the Room was raised to the Keep level", async () => {
+  const { hosted, rooms, notes, garden } = await belowKeep([{}]);
+  await opened(hosted, 1, garden);
+  await writeFile(join(ownFolder(hosted, 'chat-1', 'garden'), 'draft.md'), 'my draft\n');
+  garden.rehandle('orchard');
+  const renamed = ownFolder(hosted, 'chat-1', 'orchard');
+
+  expect(await killed(hosted, 1)).toEqual({});
+  await opened(hosted, 1, garden);
+
+  expect((await readdir(join(hosted.workspace, 'sessions', 'chat-1'))).sort()).toEqual(['orchard']);
+  expect(await readFile(join(renamed, 'draft.md'), 'utf8')).toBe('my draft\n');
+  expect(await rules(renamed)).toBe(RULES(INSTRUCTIONS));
+
+  rooms.open = [];
+  rooms.answered = [notes, garden];
+  expect(await killed(hosted, 1)).toEqual({});
+  await opened(hosted, 1, garden);
+
+  expect((await cwds(hosted, 'session/new')).slice(1)).toEqual([renamed, garden.repository]);
+  expect(await placeOf(hosted, 1)).toEqual({ session: garden.repository, room: garden.ref });
+});
+
+it("goes on with a Session in the Local copy of a Room lowered below the Keep level while it works there, its two files kept current, and starts the next Session of that Room in a folder of its own", async () => {
+  const { hosted, rooms, notes } = await staged([{}, {}]);
+  notes.instructions = INSTRUCTIONS;
+  const session = await opened(hosted, 1, notes);
+  await turn(hosted, 1, '@say first');
+
+  rooms.answered = [];
+  rooms.open = [notes];
+  notes.instructions = OWN_RULES;
+  noticed(hosted, notes);
+  await until(async () => ((await rules(notes.repository)) === RULES(OWN_RULES) ? true : undefined));
+  await turn(hosted, 1, '@say on');
+  await opened(hosted, 2, notes);
+
+  const own = ownFolder(hosted, 'chat-2', 'notebook');
+  expect(await cwds(hosted, 'session/new')).toEqual([notes.repository, own]);
+  expect(await rules(own)).toBe(RULES(OWN_RULES));
+  await hosted.restart();
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+  expect(await cwds(hosted, 'session/resume')).toEqual([notes.repository]);
+  expect((await readdir(notes.repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md', 'plan.md']);
+
+  hosted.call({ kind: 'kill', session_id: 'agent-session-1', agent_id: 'agent-1', deleted: true });
+  await hosted.result(lastCall());
+  expect((await rooms.download([])).status).toBe(0);
+  expect(await readdir(notes.repository)).toEqual(['plan.md']);
+});
+
+it("resumes a Session that opened in the folder an earlier Kit made for a Room below the Keep level there, with its two files, and takes away the one no Session opened in", async () => {
+  const { hosted, rooms, notes } = await staged([{}]);
+  const garden = rooms.room('garden');
+  garden.instructions = INSTRUCTIONS;
+  const shed = rooms.room('shed');
+  rooms.answered = [notes, garden];
+  const session = await opened(hosted, 1, garden);
+  await turn(hosted, 1, '@say first');
+
+  await hosted.restart(async () => {
+    const records = join(hosted.home, 'local-copies', 'rooms');
+    for (const name of await readdir(records)) if (name.includes(garden.ref)) await rm(join(records, name));
+    await cleared(garden.repository);
+    await earlierFolder(hosted, garden, 'agent-session-1');
+    await earlierFolder(hosted, shed);
+    rooms.answered = [notes];
+    rooms.open = [garden, shed];
+  });
+  await turn(hosted, 1, '@say again', { harness_session_id: session });
+
+  expect(await cwds(hosted, 'session/resume')).toEqual([garden.repository]);
   expect((await readdir(garden.repository)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  expect((await readdir(own)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
-  await expect(readdir(join(hosted.workspace, 'sessions', 'chat-3'))).rejects.toMatchObject({ code: 'ENOENT' });
-  expect(await prompt(hosted, 0)).toBe(`${headOf('Agent 2')}\n@say hello`);
+  expect(await rules(garden.repository)).toBe(RULES(INSTRUCTIONS));
+  await until(async () => ((await readdir(join(hosted.workspace, 'rooms'))).includes('shed') ? undefined : true));
+  expect(await asides(hosted.workspace, 'garden')).toEqual([]);
+  expect(await asides(hosted.workspace, 'shed')).toEqual([]);
 });
 
 it("refuses a Session's opening when House answers the selection it reads for the Room with a 5xx, as a chat whose Room could not be copied, asking it once", async () => {
@@ -387,7 +535,7 @@ it("resumes a Session whose Room was renamed and its folder taken off the comput
   expect(await placeOf(hosted, 1)).toEqual({ session: renamed, room: notes.ref });
 });
 
-it("starts and resumes Sessions in the folder of a Room lowered to the Open level, then renamed after its folder was taken off the computer", async () => {
+it("resumes a Session in the folder of a Room lowered below the Keep level, then renamed after its folder was taken off the computer, and starts the next one in a folder of its own", async () => {
   const { hosted, rooms, notes } = await staged([{}, {}]);
   const session = await opened(hosted, 1, notes);
   await turn(hosted, 1, '@say first');
@@ -401,12 +549,12 @@ it("starts and resumes Sessions in the folder of a Room lowered to the Open leve
   await opened(hosted, 2, notes);
   await turn(hosted, 1, '@say again', { harness_session_id: session });
 
-  expect((await cwds(hosted, 'session/new')).at(-1)).toBe(renamed);
+  expect((await cwds(hosted, 'session/new')).at(-1)).toBe(ownFolder(hosted, 'chat-2', 'renamed-notes'));
   expect(await cwds(hosted, 'session/resume')).toEqual([renamed]);
   expect((await readdir(renamed)).sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
 });
 
-it.each(['keep', 'open'] as const)("resumes a Session in its own Room's folder where, its folder taken off the computer, another Room took the name it had, a Room at the %s level, and leaves that Room its documents", async (level) => {
+it.each(['keep', 'open'] as const)("resumes a Session in its own Room's folder where, its folder taken off the computer, another Room took the name it had, its own at the %s level, and leaves that Room its documents", async (level) => {
   const { hosted, rooms, notes, garden } = await unarrived([{}]);
   expect((await rooms.download([garden, notes])).status).toBe(0);
   const session = await opened(hosted, 1, notes);

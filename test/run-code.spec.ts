@@ -209,6 +209,28 @@ it("gives a Run the clone's folder on whatever branch it has checked out, a new 
   expect(worktrees(clone)).toHaveLength(5);
 });
 
+it("gives a Run in a Room below the Keep level its new worktree beside the clone, starting its harness in a folder of its own and again there once resumed", async () => {
+  const { hosted, rooms, garden } = await staged([CLAUDE]);
+  const app = await origin();
+  const clone = cloned(hosted, app.url);
+  rooms.open = [garden];
+  const list = 'cat rooms/garden/settings/repositories.md';
+  hosted.tools.shell = (args) => (args.command === list ? shelled(listing([{ url: app.url }])) : shelled('', 1, ['path_not_found']));
+
+  const id = await session(hosted, 1, garden, 'imp-1', app.url, { kind: 'new_worktree', branch: 'feat/one' });
+  await turn(hosted, 1, '@say first');
+  expect(await killed(hosted, 1)).toEqual({});
+  await turn(hosted, 1, '@say again', { harness_session_id: id });
+
+  const [own, worktree] = [join(hosted.workspace, 'sessions', 'imp-1', 'garden'), join(`${clone}.worktrees`, 'feat', 'one')];
+  for (const method of ['session/new', 'session/resume'] as const) {
+    expect(await cwdOf(hosted, method, 0)).toBe(own);
+    expect(await codeOf(hosted, method, 0)).toEqual([worktree]);
+  }
+  expect(git(worktree, 'branch', '--show-current')).toBe('feat/one');
+  expect(existsSync(garden.repository)).toBe(false);
+});
+
 it("leaves a Run not started, naming the cause, where its clone is missing or its origin names another repository, the Room's list no longer names it or the Room is out of reach, Git's fetch fails or its new branch is one the clone holds, or the existing worktree passed is no worktree of the clone on that branch", async () => {
   const { hosted, notes, garden } = await staged([{}, {}, {}, {}, {}, {}, {}, {}]);
   const app = await origin();

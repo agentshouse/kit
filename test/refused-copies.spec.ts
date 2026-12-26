@@ -130,7 +130,7 @@ it('asks House for nothing by itself once it refused three copies in a row, unti
   expect(next.path).toBe(SELECTION);
   expect(next.at - refused[2]!.at).toBeGreaterThanOrEqual(10_000);
 
-  await Promise.all(made.map((room) => instructed(room, 60_000)));
+  await Promise.all(rooms.answered.map((room) => instructed(room, 60_000)));
 }, 120_000);
 
 it('brings each change of a Room at once while House refuses the first copies of four others each time', async () => {
@@ -243,7 +243,7 @@ const TOO_BUSY = (seconds: number): ToolResult => ({ isError: true, content: [{ 
 
 it('asks for the list of Rooms before it reads on after three refused reads in a row, twice as late once three more were refused', async () => {
   const { hosted, rooms, made } = await hostRooms(12);
-  rooms.open = made;
+  rooms.answered = made;
   const info = hosted.tools.info!;
   // The reads in rounds: those of one round follow each other at once, and House names five seconds.
   const rounds: number[][] = [];

@@ -7,7 +7,7 @@ import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
 import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting } from './environment.ts';
 import { next } from './holders.ts';
-import { heldBack, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
+import { earlierFolder, heldBack, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const FIRST = 'Water on Monday.';
 const SECOND = 'Water on Tuesday.';
@@ -396,6 +396,7 @@ it("keeps the AGENTS.md it wrote for a Room it holds no copy of where it ends wh
   }) as [Room, Room];
   rooms.open = [open];
   expect((await rooms.download([slow])).status).toBe(0);
+  await hosted.restart(() => earlierFolder(hosted, open, 'agent-session-9'));
   open.instructions = `${SECOND}\n`;
   held(hosted, slow);
   await hosted.restart();
