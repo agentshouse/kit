@@ -287,11 +287,20 @@ async function stopping(method: string, params: StopsJob, id: string): Promise<J
   return refusal !== null || job?.update.canStop === false ? undefined : job;
 }
 
-async function interrupted(client: AgentContext, sessionId: string): Promise<void> {
-  if (kind !== 'claude-agent-acp' || sparing.has(sessionId)) return;
-  for (const tool_use_id of subagents) {
-    await notified(client, '_claude/sdkMessage', { sessionId, message: { type: 'system', subtype: 'task_notification', tool_use_id, status: 'stopped', summary: 'The sub-agent was stopped' } });
+async function subagentCancelled(client: AgentContext, job: Job, subagentId: string): Promise<void> {
+  const child = job.update.child_session_id as string;
+  for (const own of [...jobs.values()].filter(({ sessionId }) => sessionId === child)) await killed(client, own);
+  await notified(client, '_x.ai/session_notification', { sessionId: job.sessionId, update: { sessionUpdate: 'subagent_finished', subagent_id: subagentId, child_session_id: child, status: 'cancelled', error: 'Subagent was cancelled' } });
+}
+
+async function interrupted(client: AgentContext, sessionId: string, meta: Record<string, unknown> | null | undefined): Promise<void> {
+  if (kind === 'claude-agent-acp' && !sparing.has(sessionId)) {
+    for (const tool_use_id of subagents) {
+      await notified(client, '_claude/sdkMessage', { sessionId, message: { type: 'system', subtype: 'task_notification', tool_use_id, status: 'stopped', summary: 'The sub-agent was stopped' } });
+    }
   }
+  if (kind !== 'grok-build' || meta?.cancelSubagents === false) return;
+  for (const [id, job] of [...jobs]) if (job.update.sessionUpdate === 'subagent_spawned') await subagentCancelled(client, job, id);
 }
 
 async function killed(client: AgentContext, { sessionId, update: { task_id, command } }: Job): Promise<void> {
@@ -898,7 +907,7 @@ const app = agent({ name: 'adapter-double' })
   })
   .onNotification('session/cancel', async ({ params, client }) => {
     log({ method: 'session/cancel', params });
-    await interrupted(client, params.sessionId);
+    await interrupted(client, params.sessionId, params._meta);
     enters(ownTurns.get(params.sessionId), { with: 'cancel' });
     cancelled.get(params.sessionId)?.();
     cancelled.delete(params.sessionId);
@@ -936,9 +945,7 @@ const app = agent({ name: 'adapter-double' })
     const { subagentId } = params;
     const job = await stopping('_x.ai/subagent/cancel', params, subagentId);
     if (job === undefined) return { result: { subagentId, cancelled: false, outcome: { kind: 'not_found' } } };
-    const child = job.update.child_session_id as string;
-    for (const own of [...jobs.values()].filter(({ sessionId }) => sessionId === child)) await killed(client, own);
-    await notified(client, '_x.ai/session_notification', { sessionId: job.sessionId, update: { sessionUpdate: 'subagent_finished', subagent_id: subagentId, child_session_id: child, status: 'cancelled', error: 'Subagent was cancelled' } });
+    await subagentCancelled(client, job, subagentId);
     return { result: { subagentId, cancelled: true, outcome: { kind: 'cancelled' } } };
   })
   .onRequest('_session/steering', STEERING, async ({ params, client }) => {

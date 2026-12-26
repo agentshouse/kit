@@ -1504,10 +1504,9 @@ export class AgentSessions {
   }
 
   private async cancel(agentSession: AgentSession): Promise<void> {
-    if (agentSession.running === null) return;
-    await agentSession.running.adapter.connection.agent.notify('session/cancel', {
-      sessionId: agentSession.running.sessionId,
-    });
+    const { running } = agentSession;
+    if (running === null) return;
+    await running.adapter.connection.agent.notify('session/cancel', { sessionId: running.sessionId, ...HARNESSES[running.route.harness]!.cancel });
   }
 
   private halt(agentSession: AgentSession): void {

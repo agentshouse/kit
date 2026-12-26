@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until } from './double.ts';
 import { emit, lastCall, type Hosted } from './environment.ts';
-import { CLAUDE, CODEX, ended, gate, hostedOn, started, stopped } from './holders.ts';
-import { contentOf, ends, update } from './jobs.ts';
+import { CLAUDE, CODEX, ended, gate, GROK, hostedOn, started, stopped } from './holders.ts';
+import { contentOf, ends, grokNotified, update } from './jobs.ts';
 
 const FAST_STOPS = ['--import', fileURLToPath(new URL('./fast-stops.ts', import.meta.url))];
 
@@ -82,14 +82,23 @@ it.each([CODEX, CLAUDE])('leaves a stopped %s turn whose process ends by itself 
 });
 
 const FIND = 'Find the failing specs';
+const GROK_CHILD = { subagent_id: 'subagent-1', child_session_id: '$SESSION-child' };
+
 const SUBAGENTS: Record<string, { starts: string[]; reports: string }> = {
   [CLAUDE]: {
     starts: [update({ sessionUpdate: 'tool_call', toolCallId: 'call-helper', title: FIND, kind: 'think', status: 'pending', _meta: { claudeCode: { toolName: 'Agent' } } })],
     reports: emit('_claude/sdkMessage', { message: { type: 'system', subtype: 'task_notification', tool_use_id: 'call-helper', status: 'completed', summary: 'Two specs fail' } }),
   },
+  [GROK]: {
+    starts: [
+      update({ sessionUpdate: 'tool_call', toolCallId: 'call-helper', title: FIND, status: 'pending', rawInput: { description: FIND }, _meta: { 'x.ai/tool': { name: 'spawn_subagent', kind: 'task' } } }),
+      grokNotified({ sessionUpdate: 'subagent_spawned', ...GROK_CHILD, description: FIND, subagent_type: 'general' }),
+    ],
+    reports: grokNotified({ sessionUpdate: 'subagent_finished', ...GROK_CHILD, status: 'completed', output: 'Two specs fail' }),
+  },
 };
 
-it.each([CLAUDE])('ends the answer %s is giving at a Stop, and leaves the sub-agent it runs in the background, which ends by itself later', async (kind) => {
+it.each([CLAUDE, GROK])('ends the answer %s is giving at a Stop, and leaves the sub-agent it runs in the background, which ends by itself later', async (kind) => {
   const hosted = await hostedOn(kind);
   const { starts, reports } = SUBAGENTS[kind]!;
   hosted.call({ kind: 'message', text: [...starts, '@say before', '@wait'].join('\n'), first: false });

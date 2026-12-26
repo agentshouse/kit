@@ -35,6 +35,7 @@ export interface Harness {
   signedIn: { command: string[] } | { initializeMeta: string; apiKey: string };
   login: { args: string[]; code: 'show' } | { args: string[]; code: 'collect'; rejected: string };
   key: KeySettings;
+  cancel: { _meta?: Record<string, unknown> };
   air: string[];
   stream: string | null;
 }
@@ -164,6 +165,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { command: ['login', 'status'] },
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: CODEX_KEY,
+    cancel: {},
     air: ['asyncTasks', 'nativeSubagentSessions', 'sessionFailure'],
     stream: 'HOUSE_KIT_CODEX_STREAM',
   },
@@ -207,6 +209,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { command: ['auth', 'status'] },
     login: { args: ['auth', 'login', '--claudeai'], code: 'collect', rejected: 'Invalid code' },
     key: CLAUDE_KEY,
+    cancel: {},
     air: ['asyncTasks', ENDS_AT_RESULT, 'sessionFailure'],
     stream: null,
   },
@@ -229,6 +232,7 @@ export const HARNESSES: Record<string, Harness> = {
     signedIn: { initializeMeta: 'defaultAuthMethodId', apiKey: 'xai.api_key' },
     login: { args: ['login', '--device-auth'], code: 'show' },
     key: GROK_KEY,
+    cancel: { _meta: { cancelSubagents: false } },
     air: ['asyncTasks'],
     stream: null,
   },
