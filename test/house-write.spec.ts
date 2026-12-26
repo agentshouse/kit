@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -129,6 +130,73 @@ it("creates a document and replaces one with the text of the local file house wr
   const { files } = await manifestOf(notes);
   expect(files['plan.md']!.revision).toBe(notes.revision('plan.md'));
   expect(files['beds/new.md']!.revision).toBe(notes.revision('beds/new.md'));
+});
+
+// Between the next write's sending and its answer House tells of a change, and the Kit's look for it lands. `another` is what another writer did by then, before House took the write or after it.
+function toldUnderTheWrite(hosted: Hosted, room: Room, another: () => void, order: 'before House took it' | 'after House took it' = 'before House took it'): void {
+  const update = hosted.tools.update!;
+  hosted.tools.update = async (args, request) => {
+    hosted.tools.update = update;
+    const taken = order === 'after House took it' ? await update(args, request) : undefined;
+    another();
+    room.put('sign.md', 'sign\n');
+    hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+    await until(() => existsSync(join(room.repository, 'sign.md')) || undefined);
+    return taken === undefined ? update(args, request) : taken;
+  };
+}
+
+it("holds a new document in the Room's folder when house write returns, where a change House told of was brought while the write was under way", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const draft = await drafted(stage, 'new.md', 'mine\n');
+  toldUnderTheWrite(hosted, notes, () => undefined);
+
+  expect(await house(hosted, '/', 'write', 'rooms/notebook/new.md', draft)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await text(notes.repository, 'new.md')).toBe('mine\n');
+});
+
+it("shows a move in the Room's folder when house update returns, where a change House told of was brought while the move was under way", async () => {
+  const { hosted, notes } = await staged();
+  toldUnderTheWrite(hosted, notes, () => undefined);
+
+  expect(await house(hosted, '/', 'update', updating([{ op: 'move', path: 'rooms/notebook/plan.md', to: 'rooms/notebook/moved.md' }]))).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await text(notes.repository, 'moved.md')).toBe('one\ntwo\nthree\n');
+  expect(existsSync(join(notes.repository, 'plan.md'))).toBe(false);
+});
+
+it("holds the merged text when house write returns, where another writer's earlier change of the document was brought while the write was under way", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const draft = await drafted(stage, 'plan.md', 'one\ntwo\nthree\nfour\n');
+  toldUnderTheWrite(hosted, notes, () => notes.put('plan.md', 'ONE\ntwo\nthree\n'));
+
+  expect(await house(hosted, '/', 'write', 'rooms/notebook/plan.md', draft)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(await text(notes.repository, 'plan.md')).toBe('ONE\ntwo\nthree\nfour\n');
+});
+
+it("shows a delete in the Room's folder when house update returns, where the text the delete names was brought while it was under way", async () => {
+  const { hosted, notes } = await staged();
+  const base = notes.put('plan.md', 'theirs\n');
+  toldUnderTheWrite(hosted, notes, () => undefined);
+
+  expect(await house(hosted, '/', 'update', updating([{ op: 'delete', path: 'rooms/notebook/plan.md', base }]))).toMatchObject({ status: 0, stderr: '' });
+
+  expect(existsSync(join(notes.repository, 'plan.md'))).toBe(false);
+});
+
+it("keeps a document absent that another writer deleted after House took the write, where that delete was brought before the write's answer", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const draft = await drafted(stage, 'new.md', 'mine\n');
+  toldUnderTheWrite(hosted, notes, () => notes.remove('new.md'), 'after House took it');
+
+  expect(await house(hosted, '/', 'write', 'rooms/notebook/new.md', draft)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(existsSync(join(notes.repository, 'new.md'))).toBe(false);
 });
 
 function replacing(path: string, revision: string, room = 'notebook'): RegExp {

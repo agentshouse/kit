@@ -1848,12 +1848,15 @@ export class LocalCopies {
     };
     const deleting = changes.flatMap((change) => (change.op === 'delete' ? [local(change.path)].filter((path) => path !== null) : []));
     let changed = false;
-    // A pass between the send and this write may have recorded something newer, which stays; the next notice brings whatever is still owed.
+    // A pass between the send and this write may have recorded something older or newer than it, so what it overtook is left as it is and asked of House again.
+    let again = false;
     const overtaken = (path: string, revision: string | null) => {
       if (before === undefined) return false;
       const now = files[path]?.revision;
       if (now === revision) return false;
-      return now !== before.files[path]?.revision || (now === undefined && revision !== null && copy.position !== before.position);
+      const passed = now !== before.files[path]?.revision || (now === undefined && revision !== null && copy.position !== before.position);
+      again ||= passed;
+      return passed;
     };
     const dropped = async (path: string) => {
       if (overtaken(path, null)) return;
@@ -1909,6 +1912,7 @@ export class LocalCopies {
       if (changed) await writeManifest(manifestOf(copy.key), manifest);
     }
     if (holed) await this.refilled(copy.key, asker);
+    if (again) lines.push(...(await this.broughtBack(this.copies.get(copy.key)!, asker)));
     return lines;
   }
 
