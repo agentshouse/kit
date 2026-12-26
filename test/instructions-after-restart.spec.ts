@@ -5,15 +5,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { until } from './double.ts';
-import { hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
+import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting } from './environment.ts';
 import { next } from './holders.ts';
 import { heldBack, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const FIRST = 'Water on Monday.';
 const SECOND = 'Water on Tuesday.';
 
-async function staged(count: number): Promise<{ hosted: Hosted; rooms: Rooms; made: Room[] }> {
-  const hosted = await hostKit([{}], { tools: { guide: catalogue([], () => ({})) } });
+async function staged(count: number, hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; made: Room[] }> {
+  const hosted = await hostKit([{}], { ...hosting, tools: { guide: catalogue([], () => ({})) } });
   const rooms = serveRooms(hosted);
   const made = Array.from({ length: count }, (_, index) => {
     const room = rooms.room(`room${index}`);
@@ -310,6 +310,30 @@ it('starts a turn on the new instructions soon after the read it waits for got n
 
   waits.resolve();
   await until(() => prompted(hosted, '@say watered'), 8_000);
+
+  expect(await instructed(room)).toContain(SECOND);
+}, 60_000);
+
+it('starts a turn at the time House named, though it refused the instructions of its Room for eight minutes', async () => {
+  const clock = await clocked();
+  const { hosted, made } = await staged(2, clock.hosting);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  room.instructions = `${SECOND}\n`;
+  let refusing = true;
+  const asked = busy(hosted, room, 2, () => refusing);
+  await next(hosted);
+  await until(() => asked.length > 0 || undefined);
+  // Half a second is ample for the refusal to reach the Kit.
+  await delay(500);
+  await clock.shift(8 * 60_000);
+  const before = asked.length;
+  await until(() => asked.length > before || undefined, 10_000);
+  await delay(500);
+  refusing = false;
+
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  await until(() => prompted(hosted, '@say watered'), 10_000);
 
   expect(await instructed(room)).toContain(SECOND);
 }, 60_000);

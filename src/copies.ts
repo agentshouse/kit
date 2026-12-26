@@ -84,6 +84,7 @@ const FOLDERS = 'folders.json';
 // What the reads of the Rooms' instructions wait beside: the instructions in the folders of chats without a Room, and the Rooms' skills.
 const OWN_FOLDERS = 'own folders';
 const ROOMS_SKILLS = 'skills';
+const LIST = 'list';
 const PRIVATE = 'private';
 const UNWRITTEN = 'unwritten';
 const UNKEPT: LocalCopyRoom['level'] = 'open';
@@ -998,7 +999,9 @@ export class LocalCopies {
   private skillsReading: RoomSkillsReading | null = null;
   private asks = 0;
   private readonly newestAsk = new Map<string, number>();
+  // The newest list of Rooms, and when it was asked for, or 0 where the next pass asks again.
   private chosen: LocalCopyRoom[] | null = null;
+  private chosenAt = 0;
   private reached: ReadonlyMap<string, string> | null = null;
   // What House serves of the Rooms asked about last, kept so that what a pass left is not asked about again.
   private readonly authorities = new Map<string, Authority>();
@@ -1449,13 +1452,23 @@ export class LocalCopies {
   }
 
   private async selection(): Promise<LocalCopyRoom[]> {
+    const [asked, at] = [++this.asks, Date.now()];
     const { local_copy: answer } = await this.house.act('local-copies/selection/read', {});
+    if (!this.newest(LIST, asked)) return this.chosen!;
     this.privateRoom = answer.rooms.find((room) => room.room_handle === PRIVATE)?.room_ref ?? null;
     const rooms = keepsCopies() ? answer.rooms : answer.rooms.map((room) => (room.level === 'keep' ? { ...room, level: UNKEPT } : room));
     this.kept = new Set(rooms.flatMap((room) => (room.level === 'keep' ? [room.room_ref] : [])));
     this.reached = new Map(rooms.map((room) => [room.room_ref, room.room_handle]));
     this.chosen = rooms;
+    this.chosenAt = at;
     return rooms;
+  }
+
+  // Whether an answer was asked for after the last one taken of its kind, which it then replaces.
+  private newest(kind: string, asked: number): boolean {
+    if ((this.newestAsk.get(kind) ?? 0) > asked) return false;
+    this.newestAsk.set(kind, asked);
+    return true;
   }
 
   private answered(asker: Asker, about: () => Among, work: (among: Among) => Promise<Answered>): Promise<Answered> {
@@ -1478,7 +1491,7 @@ export class LocalCopies {
       ({ refused }) => told(refused),
       (error: unknown) => {
         // A pass that threw may have reached no Room, so all it was about is gone on with, from the list of Rooms.
-        this.chosen = null;
+        this.chosenAt = 0;
         for (const work of among ?? [null]) this.leaves(work, error, asker, true);
         told(true);
       },
@@ -1523,7 +1536,8 @@ export class LocalCopies {
   private async fetched(refreshing: boolean, caller: Asker, fetching: Fetching, among: Among, goesOn = false): Promise<Answered> {
     if (refreshing) caller.patience = Date.now() + PASS_READS_MS;
     if (!goesOn) for (const ref of among ?? [...this.authorities.keys()]) this.authorities.delete(ref);
-    const rooms = (goesOn ? this.chosen : null) ?? (await this.asked(caller, () => this.selection()));
+    const told = Math.max(0, ...[...(among ?? [])].map((ref) => this.toldAt.get(ref) ?? 0));
+    const rooms = (goesOn && told < this.chosenAt ? this.chosen : null) ?? (await this.asked(caller, () => this.selection()));
     const about = (ref: string | null) => among === null || (ref !== null && among.has(ref));
     const reached = new Map(rooms.map((room) => [room.room_ref, room.room_handle]));
     const synced = new Map(rooms.filter((room) => room.level === 'keep').map((room) => [`${ROOMS}${room.room_ref}`, room.room_handle]));
@@ -2003,9 +2017,17 @@ export class LocalCopies {
   }
 
   private async ownInstructed(folders: readonly string[], asker: Asker | null): Promise<void> {
-    const read = () => everyRoomInstructions(0);
+    let asked = ++this.asks;
+    const read = () => {
+      asked = ++this.asks;
+      return everyRoomInstructions(0);
+    };
     const everyRoom = this.privateRoom === null ? null : await (asker === null ? read() : this.asked(asker, read));
-    for (const folder of folders) await kitFiles(folder, sessionInstructions(folder, everyRoom));
+    for (const folder of folders) {
+      await this.exclusive(folder, async () => {
+        if (this.newest(folder, asked)) await kitFiles(folder, sessionInstructions(folder, everyRoom));
+      });
+    }
   }
 
   private ownFolders(): string[] {
@@ -2098,8 +2120,7 @@ export class LocalCopies {
           if (now !== null) this.unread.add(ref);
           return null;
         }
-        if ((this.newestAsk.get(ref) ?? 0) > asked) return null;
-        this.newestAsk.set(ref, asked);
+        if (!this.newest(ref, asked)) return null;
         const unskilled = await this.writtenInto(now, text, approved, reading);
         this.readHere.add(ref);
         this.inVain.delete(ref);
@@ -2941,11 +2962,10 @@ export class LocalCopies {
   }
 
   private async reread(copy: Copy, caller: Asker, report: Report): Promise<Copy> {
+    // Not kept for the passes, since House may have told of the Room while it answered.
+    const { authorities } = await this.door<Discovery>('rooms/discover', { prefixes: [rootOf(copy.room_handle)] }, caller);
     this.authorities.delete(copy.room_ref);
-    await this.discovered(new Map([[copy.room_ref, copy.room_handle]]), caller, (_refs, error) => {
-      throw error;
-    });
-    const authority = this.authorities.get(copy.room_ref);
+    const authority = authorities.find((served) => served.room_ref === copy.room_ref);
     if (authority === undefined) throw new NotReady([copy.room_ref]);
     return this.received(copy, authority, caller, report);
   }

@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { expect, it } from 'vitest';
 import { catalogue } from './catalogue.ts';
 import { until, type Answer, type Received } from './double.ts';
-import { hostKit, installHeld, lastCall, ProtocolRefusal, shelled, signIn, type Hosted, type ToolResult } from './environment.ts';
+import { clocked, hostKit, installHeld, lastCall, ProtocolRefusal, shelled, signIn, type Hosted, type Hosting, type ToolResult } from './environment.ts';
 import { heldBack, house, OVERLOADED, roomRootReads, serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const NAMED_S = 20;
@@ -70,8 +70,8 @@ it('reads the instructions House was too busy for no sooner than the time it nam
   await until(async () => ((await readFile(join(garden.repository, 'AGENTS.md'), 'utf8').catch(() => '')).includes('Water the garden.') ? true : undefined));
 }, 90_000);
 
-async function hostRooms(count: number): Promise<{ hosted: Hosted; rooms: Rooms; made: Room[] }> {
-  const hosted = await hostKit([{}], { tools: { guide: catalogue([], () => ({})) } });
+async function hostRooms(count: number, hosting: Hosting = {}): Promise<{ hosted: Hosted; rooms: Rooms; made: Room[] }> {
+  const hosted = await hostKit([{}], { ...hosting, tools: { guide: catalogue([], () => ({})) } });
   const rooms = serveRooms(hosted);
   const made = Array.from({ length: count }, (_, index) => {
     const room = rooms.room(`room-${index}`);
@@ -289,6 +289,146 @@ it('asks again for one Room each time as soon as House named, while it answers o
   // Up to a quarter more than the two seconds, and a second for a slow computer.
   for (const [index, time] of asked.slice(1).entries()) expect(time - asked[index]!).toBeLessThan(3_500);
   expect(asked.length).toBeGreaterThanOrEqual(5);
+}, 60_000);
+
+it.each([
+  ['brings a change told of once House is well again', false, false],
+  ['brings a change told of while House still refuses it', true, false],
+  ['opens a chat asked for while House still refuses it', true, true],
+])('%s, at the time House named, for a Room House refused for eight minutes', async (_what, still, opens) => {
+  const clock = await clocked();
+  const { hosted, rooms, made } = await hostRooms(2, clock.hosting);
+  const [refused, other] = made as [Room, Room];
+  expect((await rooms.download([other])).status).toBe(0);
+  rooms.refusesRooms.set(refused.ref, busy(2));
+  rooms.answered = made;
+  await hosted.restart();
+  const tries = () => enumerated(hosted, refused).length;
+  await until(() => tries() > 0 || undefined);
+  // Half a second is ample for the refusal to reach the Kit.
+  await delay(500);
+  await clock.shift(8 * 60_000);
+  const before = tries();
+  await until(() => tries() > before || undefined, 10_000);
+  await delay(500);
+
+  if (!still) rooms.refusesRooms.clear();
+  const refusals = tries();
+  if (opens) hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: refused.ref, name: 'Plan' });
+  else noticed(hosted, refused);
+  if (still) {
+    await until(() => tries() > refusals || undefined, 10_000);
+    rooms.refusesRooms.clear();
+  }
+
+  await planned(refused, 'Plan\n', 10_000);
+  if (opens) expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+}, 60_000);
+
+const listOf = (...rooms: Room[]): Answer => ({ body: { local_copy: { rooms: rooms.map((room) => ({ room_ref: room.ref, room_handle: room.handle, level: 'keep' })) } } });
+
+it.each([
+  ['is answered', []],
+  ['is refused until the older one arrives', Array.from({ length: 10 }, () => busy(2))],
+])('keeps a Room added and a new name told of while an older list of Rooms is on its way, where the list asked for since %s', async (_since, refusals) => {
+  const { hosted, rooms, made } = await hostRooms(7);
+  const [added, renamed, ...others] = made as [Room, Room, ...Room[]];
+  const refused = others.slice(1);
+  expect((await rooms.download([renamed, others[0]!])).status).toBe(0);
+  for (const { ref } of refused) rooms.refusesRooms.set(ref, busy(3));
+  rooms.answered = [renamed, ...others];
+  await hosted.restart();
+  await until(() => enumerated(hosted).length > 2 || undefined);
+  const older = Promise.withResolvers<Answer>();
+  const answer = listOf(renamed, ...others);
+  rooms.refusesSelections = [older.promise];
+  await until(() => rooms.refusesSelections.length === 0 || undefined, 10_000);
+
+  rooms.refusesSelections = [...refusals];
+  rooms.answered = made;
+  renamed.rehandle('renamed');
+  noticed(hosted, added);
+  noticed(hosted, renamed);
+  if (refusals.length > 0) {
+    // Each of the two notices asks for the list.
+    await until(() => rooms.refusesSelections.length < refusals.length - 1 || undefined);
+    // Half a second is ample for the refusal to reach the Kit.
+    await delay(500);
+    rooms.refusesSelections = [];
+  } else await Promise.all([added, renamed].map((room) => instructed(room, 10_000)));
+  rooms.refusesRooms.clear();
+  older.resolve(answer);
+  // The Kit goes on with the refused copies on the list it holds; ten seconds after a notice it asks for a new one.
+  for (const room of refused) await planned(room, 'Plan\n', 5_000);
+  await delay(2_000);
+
+  for (const room of [added, renamed]) {
+    await planned(room, 'Plan\n', 1_000);
+    await instructed(room, 1_000);
+  }
+  expect(existsSync(join(hosted.workspace, 'rooms', 'room-1'))).toBe(false);
+}, 60_000);
+
+it('copies a Room added while the connection was gone, where the list of Rooms was refused at first after it', async () => {
+  const { hosted, rooms, made } = await hostRooms(2);
+  const [added, held] = made as [Room, Room];
+  expect((await rooms.download([held])).status).toBe(0);
+  rooms.answered = made;
+  rooms.refusesSelections = [busy(2)];
+
+  hosted.house.connections.at(-1)!.close(1012, 'deploy');
+
+  await until(async () => existsSync(join(added.repository, 'plan.md')) || undefined, 30_000);
+}, 60_000);
+
+it("takes what a Room lets the Kit write from the answer asked for last, where an opening's older one arrives after House told of the Room", async () => {
+  const { hosted, rooms, made } = await hostRooms(1);
+  const [room] = made as [Room];
+  expect((await rooms.download(made)).status).toBe(0);
+  await hosted.restart();
+  await instructed(room, 10_000);
+  // A second is ample for the Kit to end its own look at the folder.
+  await delay(1_000);
+  await missing(room);
+  const older = Promise.withResolvers<Answer>();
+  const answer: Answer = { body: { bounds: { max_authored_file_bytes: rooms.authoredFileBytes, max_prefixes: rooms.maxPrefixes }, authorities: [room.authority()] } };
+  rooms.refusesDiscoveries = [older.promise];
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: room.ref, name: 'Plan' });
+  await until(() => rooms.refusesDiscoveries.length === 0 || undefined, 10_000);
+
+  room.protected = [...room.protected, 'archive'];
+  noticed(hosted, room);
+  // A second is ample for the pass of the notice to reach the Room.
+  await delay(1_000);
+  older.resolve(answer);
+
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+  const record = join(hosted.home, 'local-copies/rooms', `${room.ref}.json`);
+  await until(async () => (JSON.parse(await readFile(record, 'utf8')) as { protected: string[] }).protected.includes('archive') || undefined, 5_000);
+}, 60_000);
+
+it('keeps the instructions for every Room read last in the folder of a chat with no Room, where an older read of them ends later', async () => {
+  const { hosted, rooms } = await hostRooms(0);
+  const own = rooms.room('private');
+  expect((await rooms.download([own])).status).toBe(0);
+  hosted.tools.shell = () => shelled('First.\n');
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', room_ref: null, name: 'Plan' });
+  expect(await hosted.result(lastCall())).toEqual({ harness_session_id: expect.any(String) });
+  const written = () => readFile(join(hosted.workspace, 'sessions', 'Plan', 'AGENTS.md'), 'utf8');
+  expect(await written()).toContain('First.');
+  const older = Promise.withResolvers<ToolResult>();
+  let asked = 0;
+  hosted.tools.shell = () => (asked++ === 0 ? older.promise : shelled('Third.\n'));
+  noticed(hosted, own);
+  await until(() => asked > 0 || undefined, 5_000);
+  noticed(hosted, own);
+  await until(async () => (await written()).includes('Third.') || undefined, 5_000);
+
+  older.resolve(shelled('Second.\n'));
+  // Half a second is ample for the Kit to write what it was answered.
+  await delay(500);
+
+  expect(await written()).toContain('Third.');
 }, 60_000);
 
 it("brings a Room's change at the time House named, after it was too busy for the list of changes, and no sooner for further notices", async () => {
