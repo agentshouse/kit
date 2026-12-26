@@ -41,6 +41,10 @@ export class Calls {
     this.save();
   }
 
+  returnRuns(): [string, Promise<void>][] {
+    return [...this.results].flatMap(([callId, result]) => ('output' in result ? [[callId, this.carry(callId, async () => ({ result }))]] : []));
+  }
+
   keepUnreturned(): void {
     for (const [callId, result] of this.returning) this.results.set(callId, result);
     if (this.returning.size > 0) this.save();

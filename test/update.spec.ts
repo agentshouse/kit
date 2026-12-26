@@ -6,12 +6,12 @@ import { expect, it } from 'vitest';
 import { HARNESSES, KIT_RELEASE, adapterArchive } from '../src/harnesses.ts';
 import { HOLDER_INTERFACE } from '../src/holder-interface.ts';
 import { idOf, settle, until } from './double.ts';
-import { bridgeOf, hostKit, installHeld, lastCall, releasePrefix, userBin, type Hosted } from './environment.ts';
+import { bridgeOf, hostKit, installHeld, lastCall, releasePrefix, UNSTORED, userBin, type Hosted } from './environment.ts';
 import { MODELS } from './fixtures/harnesses/session-options.ts';
 import { BINS, updatesRun } from './harness.ts';
 import { accountOf, alive, entriesUnder, runKit, stop, temporaryHome } from './kit.ts';
 import { next, started, stopped } from './holders.ts';
-import { ADAPTED, callUpdate, deployed, PLACED, placing, released, releasedOnNode, runnable, serveOtherInterface, serveRelease, sha256 } from './release.ts';
+import { ADAPTED, callUpdate, deployed, PLACED, placing, released, releasedOnNode, runnable, servedAgain, serveOtherInterface, serveRelease, sha256 } from './release.ts';
 
 const LATER = '0.2.1-c000000000003';
 const OLDER = '0.2.0-c000000000001';
@@ -667,6 +667,31 @@ it('waits for no function where House refuses its wire', async () => {
   place();
 
   expect(await hosted.kit.exited).toBe(1);
+});
+
+it('gives House through the next Kit the result of a function that ended once House refused its wire, and names that run as it connects', async () => {
+  const hosted = await hostKit();
+  const call = ran(hosted, `${untilGone(hosted)}; echo done; exit 3`);
+  await settle();
+  const { place } = await deployed(hosted);
+  let named = false;
+  hosted.house.route('POST', '/kit/kit-calls/results/return', (request) => {
+    if (!named) return UNSTORED;
+    hosted.results.push(request);
+    return { body: {} };
+  });
+  await writeFile(join(hosted.home, 'script-ends'), '');
+  await until(async () => (await readFile(join(hosted.home, 'call-results.json'), 'utf8').catch(() => '')).includes(call));
+  const earlier = hosted.house.connections.length;
+  place();
+
+  await servedAgain(hosted);
+
+  const next = await until(() => hosted.house.connections[earlier]);
+  expect(await until(() => next.oneWayCalls.find((frame) => frame.type === 'function_runs'))).toEqual({ type: 'function_runs', runs: [{ run: call, typed: 0 }] });
+  named = true;
+  expect(await hosted.result(call)).toEqual({ exit_code: 3, output: 'done\n', cut: false });
+  await until(async () => !(await readFile(join(hosted.home, 'call-results.json'), 'utf8')).includes(call));
 });
 
 const HELD_KILLS = fileURLToPath(new URL('./held-kills.ts', import.meta.url));
