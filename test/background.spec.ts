@@ -825,6 +825,15 @@ it.each([
   expect(hosted.background.flatMap(jobsAfter).at(-1)).toEqual(minutely('ended', null));
 });
 
+it('ends each turn a schedule opened at its own result, while a sub-agent works on', async () => {
+  const hosted = await opened(CLAUDE);
+
+  hosted.call({ kind: 'message', text: `@play ${FIRES_BESIDE} 0 36\n@unprompted 0 @play ${FIRES_BESIDE} 45 70`, first: false });
+
+  const [, ...fired] = await ends(hosted, 4);
+  expect(fired.map((end) => contentOf(end).parts)).toEqual([[textPart('d')], [textPart('f')], [textPart('h')]]);
+});
+
 function wakes(id: string, input: Record<string, unknown>, answer: Record<string, unknown>): string[] {
   const _meta = { claudeCode: { toolName: 'ScheduleWakeup' } };
   return [

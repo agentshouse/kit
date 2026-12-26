@@ -1,4 +1,4 @@
-import type { Operation, Turn } from '@agentshouse/session-content';
+import type { Operation, SessionState, Turn } from '@agentshouse/session-content';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { KIT_RELEASE } from '../src/harnesses.ts';
 import { processNaming } from '../src/kill.ts';
 import type { HandedOver } from '../src/planned-restart.ts';
-import { idOf, settle, until, type Received } from './double.ts';
+import { idOf, settle, until, without, type Received } from './double.ts';
 import {
   answersEnds,
   appRemote,
@@ -158,6 +158,25 @@ it('keeps the time each text of a turn first arrived through the takeover', asyn
   await killed(hosted);
 });
 
+it('shows the window Claude Code compacts at on through the takeover, which its adapter names no more', async () => {
+  const usage = (used: number, size: number, more = {}) =>
+    emit('session/update', { update: { sessionUpdate: 'usage_update', used, size, _meta: { '_claude/model': 'claude-opus-5-6' }, ...more } });
+  const hosted = await claude();
+  directed(hosted, `${usage(10, 600_000)}\n${usage(20, 1_000_000, { cost: { amount: 0.1, currency: 'USD' } })}`);
+  await until(() => ended(hosted)[0]);
+  await running(hosted, `@say one\n@gate two\n${usage(30, 1_000_000)}\n@gate three`);
+  await saying(hosted, 'one');
+
+  await next(hosted);
+  await gate(hosted, 'two');
+
+  const state = await until(() => hosted.house.connections.at(-1)!.oneWayCalls.findLast((call) => call.type === 'state' && (call.state as SessionState).context?.used === 30));
+  expect((state.state as SessionState).context).toEqual({ used: 30, window: 600_000, breakdown: [] });
+  await gate(hosted, 'three');
+  await until(() => ended(hosted)[1]);
+  await killed(hosted);
+});
+
 it('takes over a turn whose message and output hold the characters that end a line for some readers and not in the log', async () => {
   const hosted = await claude();
   const broken = 'one\u2028two\u2029three\rfour';
@@ -294,6 +313,79 @@ it('writes a steer the harness had not answered at the restart no second time, a
   await gate(hosted, 'go');
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'steeredfirst' });
   expect(await steers(hosted)).toEqual(['@say steered']);
+  await killed(hosted);
+});
+
+it.each([
+  ['at its next step', '; @step; @say after', [{ text: 'one' }, { text: 'steeredafter' }], [{}, {}]],
+  ['as the next turn where that turn takes no further step', '', [{ text: 'one' }, { text: '' }, { text: 'steered' }], [{}, {}, { message_id: expect.any(String) }]],
+])('takes over a message the harness had not begun at the restart, which goes into the turn Claude Code started by itself %s, written once', async (_where, rest, turns, started) => {
+  const hosted = await claude();
+  directed(hosted, `@say one\n@itself 0 @gate go${rest}`);
+  await until(() => starts(hosted)[1]);
+  directed(hosted, '@say steered');
+  const message = lastCall();
+  await until(async () => (await prompts(hosted)).includes('@say steered') || undefined);
+
+  await next(hosted);
+  hosted.call({ kind: 'message', input_id: message, text: '@say steered', first: false });
+  await settle();
+  expect(hosted.results.map((result) => idOf(result, 'call'))).not.toContain(message);
+  await gate(hosted, 'go');
+
+  expect(await hosted.result(message)).toEqual({});
+  await until(() => ended(hosted)[turns.length - 1]);
+  await settle();
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual(turns);
+  expect(starts(hosted).slice(1).map((start) => without(start, 'session', 'turn'))).toEqual(started.slice(1));
+  expect((await prompts(hosted)).slice(1)).toEqual(['@say steered']);
+  await killed(hosted);
+});
+
+it('takes over a message that went into a turn Claude Code started by itself while no Kit was attached', async () => {
+  const hosted = await claude();
+  directed(hosted, '@say one\n@itself 0 @gate go; @step; @gate over; @say after');
+  await until(() => starts(hosted)[1]);
+  directed(hosted, '@say steered');
+  const message = lastCall();
+  await until(async () => (await prompts(hosted)).includes('@say steered') || undefined);
+
+  await next(hosted, async () => {
+    await gate(hosted, 'go');
+    await saying(hosted, 'steered');
+  });
+  hosted.call({ kind: 'message', input_id: message, text: '@say steered', first: false });
+
+  expect(await hosted.result(message)).toEqual({});
+  await gate(hosted, 'over');
+  await until(() => ended(hosted)[1]);
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'one' }, { text: 'steeredafter' }]);
+  expect((await prompts(hosted)).slice(1)).toEqual(['@say steered']);
+  await killed(hosted);
+});
+
+it('takes over a turn Claude Code started by itself that went on after an error with a message and the ask to continue, each written once', async () => {
+  const hosted = await claude();
+  directed(hosted, '@say one\n@itself 0 @say before; @gate erring; @erred overloaded Overloaded');
+  await until(() => starts(hosted)[1]);
+  const text = '@say steered\n@gate on';
+  directed(hosted, text);
+  const message = lastCall();
+  await until(async () => (await prompts(hosted)).includes(text) || undefined);
+  const steers = async () => (await hosted.adapterLog()).filter(({ method }) => method === '_session/steering').map((entry) => entry.text);
+  await gate(hosted, 'erring');
+  await until(async () => (await steers()).length === 2 || undefined);
+
+  await next(hosted);
+  hosted.call({ kind: 'message', input_id: message, text, first: false });
+
+  expect(await hosted.result(message)).toEqual({});
+  await gate(hosted, 'on');
+  await until(() => ended(hosted)[1]);
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect((await prompts(hosted)).slice(1)).toEqual([text]);
+  expect(await steers()).toEqual([text, 'The AI answered with an error. Continue where you stopped.']);
   await killed(hosted);
 });
 
