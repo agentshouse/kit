@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import { catalogue, type OwnSkills } from './catalogue.ts';
 import { settle, until } from './double.ts';
 import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, runKit, unmarked } from './kit.ts';
-import { house, manifestOf, manifestPath, serveRooms, type Room, type RoomSkill, type Rooms } from './rooms.ts';
+import { heldBack, house, manifestOf, manifestPath, serveRooms, type Room, type Rooms, type RoomSkill } from './rooms.ts';
 
 const SKILL_SET = fileURLToPath(new URL('../node_modules/@agentshouse/skills/set/', import.meta.url));
 const [FIRST, SECOND] = listSkills().map((skill) => skill.name) as [string, string];
@@ -420,14 +421,40 @@ it("writes a Room's skills at a later pass once a House too busy for them has ro
   notes.approved = 2;
   notes.skills = [owned(EDITED_FILES)];
   const guide = hosted.tools.guide!;
-  hosted.tools.guide = (args, request) =>
-    args.op === 'skill' ? { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 61 s\n' }] } : guide(args, request);
-  expect(await rooms.download([notes])).toMatchObject({ status: 0 });
+  let refused = false;
+  hosted.tools.guide = (args, request) => {
+    if (args.op !== 'skill') return guide(args, request);
+    refused = true;
+    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 3 s\n' }] };
+  };
+  hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: notes.ref });
+  await until(() => refused || undefined);
 
   hosted.tools.guide = guide;
 
   await until(async () => isDeepStrictEqual(await written(notes.repository, OWNED).catch(() => null), EDITED_FILES) || undefined, 25_000);
 }, 40_000);
+
+it("follows a change of the Environment's skills in a Room's folder after House was too busy at the restart that found it", async () => {
+  const { hosted, rooms, notes } = await staged({}, [{ name: SECOND, files: {} }, owned()]);
+  await rooms.download([notes]);
+  const guide = hosted.tools.guide!;
+  let busy = true;
+  hosted.tools.guide = (args, request) =>
+    busy ? { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 3 s\n' }] } : guide(args, request);
+  await hosted.restart(async () => {
+    const settings = join(hosted.home, 'kit.json');
+    await writeFile(settings, JSON.stringify({ ...(JSON.parse(await readFile(settings, 'utf8')) as object), skills: [SECOND] }));
+  });
+  await until(() => hosted.kit.stderr().includes("the Rooms' skills kept as they were") || undefined);
+
+  busy = false;
+
+  await until(() => FOLDERS.every((skills) => !existsSync(join(notes.repository, skills, SECOND))) || undefined, 25_000);
+  await holds(notes.repository, OWNED, OWNED_FILES);
+  await recordedWhole(notes);
+  for (const skills of FOLDERS) expect(await readdir(join(notes.repository, skills))).toEqual([OWNED]);
+}, 60_000);
 
 it("writes a Room's skills at a download one of whose skill reads got no answer", async () => {
   const { hosted, rooms, notes } = await staged({}, [owned()]);
@@ -445,4 +472,27 @@ it("writes a Room's skills at a download one of whose skill reads got no answer"
   expect(await rooms.download([notes])).toMatchObject({ status: 0 });
 
   expect(await written(notes.repository, OWNED)).toEqual(EDITED_FILES);
+});
+
+it.each<[string, number, string]>([
+  ['whatever time House named to the Kit', 60, ''],
+  ['once House, too busy for that change itself, has time, and says that it waits', 0, 'house: House is busy; this waits and asks again\n'],
+])("brings the Rooms' folders in line with a changed choice of skills before the command ends, %s", async (_when, quiet, said) => {
+  const { hosted, rooms, notes } = await staged({ skills: [] }, [{ name: FIRST, files: { 'SKILL.md': 'House answers its first skill\n' } }]);
+  await rooms.download([notes]);
+  expect(await written(notes.repository, FIRST)).toEqual(await packaged(FIRST));
+  const guide = hosted.tools.guide!;
+  if (quiet > 0) await heldBack(hosted, rooms, quiet);
+  let refusals = quiet === 0 ? 1 : 0;
+  let choices = 0;
+  hosted.tools.guide = (args, request) => {
+    if (refusals === 0 || ++choices < 2) return guide(args, request);
+    refusals--;
+    return { isError: true, content: [{ type: 'text', text: 'house_overloaded: House is busy and changed nothing; call again in 2 s\n' }] };
+  };
+
+  const kit = runKit(['settings', 'skills', FIRST], { HOME: accountOf(hosted.home) });
+
+  expect([await kit.exited, kit.stderr()]).toEqual([0, said]);
+  await absent(join(notes.repository, '.agents', 'skills', FIRST));
 });
