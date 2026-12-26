@@ -289,6 +289,31 @@ it.each([
   expect(Date.now() - again).toBeLessThan(5_000);
 }, 90_000);
 
+it('starts a turn on the new instructions soon after the read it waits for got no answer', async () => {
+  const { hosted, made } = await staged(2);
+  const room = made[0]!;
+  await chat(hosted, room, 'agent-session-1');
+  room.instructions = `${SECOND}\n`;
+  const info = hosted.tools.info!;
+  const waits = Promise.withResolvers<void>();
+  let asked = 0;
+  hosted.tools.info = async (args, request) => {
+    if (args.path !== room.root || asked++ > 0) return info(args, request);
+    await waits.promise;
+    return null;
+  };
+  await next(hosted);
+  await until(() => asked > 0 || undefined);
+  hosted.call({ kind: 'message', text: '@say watered', first: false });
+  // A second is ample for the turn to reach its wait.
+  await delay(1_000);
+
+  waits.resolve();
+  await until(() => prompted(hosted, '@say watered'), 8_000);
+
+  expect(await instructed(room)).toContain(SECOND);
+}, 60_000);
+
 it('starts a turn on the new instructions at once, whatever time House named to the Kit', async () => {
   const { hosted, rooms, made } = await staged(2);
   const room = made[0]!;

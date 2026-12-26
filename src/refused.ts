@@ -1,10 +1,11 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { HouseRefusal } from './api.ts';
 import { BUSY, RanOut, saysWaiting, Unsettled } from './mcp.ts';
 import { busyWait, namedWait, refusalOf, retryable } from './refusals.ts';
 
 // What House gave no answer to, or refused with no time named, is asked again no sooner than this.
 const RETRY_FIRST_MS = 15_000;
+// Sooner where somebody waits for the call or House told of the change.
+const SOON_MS = 1_000;
 // The longest the wait after no answer grows, so a House that is back is asked within it.
 const RETRY_CAP_MS = 5 * 60_000;
 // The longest the wait of a House too busy for every call grows, the quarter that spreads the Kits included.
@@ -13,23 +14,37 @@ const BUSY_CAP_MS = 30_000;
 const READ_WAIT_MS = 30_000;
 // So many calls failed one after the other, with none answered between, say that House is busy or away for all of them, not for one.
 const FAILURES_IN_A_ROW = 3;
+// A Room House goes on refusing may be one it always refuses, so it waits at least this part of the time since its first refusal.
+const REFUSED_PART = 1 / 8;
 
-// How long after a failed call House may be asked again: the time a busy answer names, null where no answer came, undefined where House answered.
-export function againAfter(error: unknown): number | null | undefined {
+// What a call that failed says of the next one: whether House is busy, and the time it named, if any.
+export interface Wait {
+  busy: boolean;
+  named: number | null;
+}
+
+// Null where House answered.
+export function againAfter(error: unknown): Wait | null {
   if (error instanceof SkillsUnanswered) return againAfter(error.cause);
   const text = error instanceof HouseRefusal ? error.text : error instanceof Error ? error.message : String(error);
   const refusal = refusalOf(text);
+  const said = refusal === null ? null : busyWait(refusal);
   const busy = refusal !== null && BUSY.has(refusal.code);
-  const said = refusal === null ? null : (busyWait(refusal) ?? (busy ? RETRY_FIRST_MS : null));
-  if (error instanceof Unsettled) return error.after ?? said;
+  const wait = (named: number | null) => ({ busy: busy || named !== null, named });
+  if (error instanceof Unsettled) return wait(error.after ?? said);
   // The connection failed, or the answer broke off on its way.
-  if (error instanceof TypeError || error instanceof SyntaxError) return null;
-  if (error instanceof HouseRefusal) return (retryable(text) ?? error.status >= 500) ? (namedWait(text) ?? said) : undefined;
-  return busy ? said : undefined;
+  if (error instanceof TypeError || error instanceof SyntaxError) return wait(null);
+  if (error instanceof HouseRefusal) return (retryable(text) ?? error.status >= 500) ? wait(namedWait(text) ?? said) : null;
+  return busy ? wait(said) : null;
 }
 
 function unansweredWait(gone: number): number {
   return Math.min(RETRY_CAP_MS, Math.max(RETRY_FIRST_MS, gone));
+}
+
+// Where House named no time, each further wait is twice the one before.
+function waitOf({ named }: Wait, first: number, tried: number): number {
+  return named === null ? Math.min(RETRY_CAP_MS, first * 2 ** tried) : spread(named);
 }
 
 // Up to a quarter more than House names, so the Kits one busy moment refused do not return together.
@@ -50,87 +65,77 @@ export class Held extends Error {
   }
 }
 
-// Calls to House judged together: after failures in a row all of them wait, then one goes first, and its success opens the rest.
+// Calls to House judged together: failures in a row hold back all that goes by the line until a time, and then until the call that goes first, where there is one, is answered.
 export class Line {
   cause = '';
   busy = false;
   until = 0;
+  held = false;
   private failures = 0;
-  private since = 0;
-  private trying = false;
-  private turned = Promise.withResolvers<void>();
+  private rounds = 0;
+  private since: number | null = null;
+  private timer: NodeJS.Timeout | undefined;
+  private opened = Promise.withResolvers<void>();
+  private readonly first: () => Promise<unknown>;
   private readonly changed: () => void;
 
-  constructor(changed: () => void = () => undefined) {
+  constructor(first: () => Promise<unknown> = async () => undefined, changed: () => void = () => undefined) {
+    this.first = first;
     this.changed = changed;
-  }
-
-  // When the next call may go: at once, from a time, or not before the one that went first has ended.
-  get opens(): number {
-    if (!this.closed) return 0;
-    return this.trying ? Number.POSITIVE_INFINITY : this.until;
-  }
-
-  get open(): boolean {
-    return this.opens <= Date.now();
-  }
-
-  get closed(): boolean {
-    return this.failures >= FAILURES_IN_A_ROW;
   }
 
   // Resolves once a call may go, for an asker who waits until the time given.
   async turn(patience: number): Promise<void> {
-    while (!this.open) {
-      if (patience <= Date.now() || !(this.busy && (this.trying || this.until <= patience))) throw new Held(this);
+    while (this.held) {
+      if (!this.busy || this.until > patience) throw new Held(this);
       saysWaiting();
-      await this.changes();
+      await this.opened.promise;
     }
   }
 
-  // Resolves at the next time a call may go or the line changes.
-  async changes(): Promise<void> {
-    await Promise.race([this.turned.promise, ...(this.trying ? [] : [delay(Math.max(0, this.until - Date.now()), undefined, { ref: false })])]);
-  }
-
-  // House told of something, so where no answer came the next call goes at once, first for the others.
-  wanted(): void {
-    if (!this.closed || this.busy || this.trying) return;
-    this.until = Date.now();
-    this.turns();
-  }
-
-  // Told for each call as it goes; whether it goes first, for all that wait.
-  goes(): boolean {
-    if (!this.closed) return false;
-    this.trying = true;
-    return true;
+  async opens(): Promise<void> {
+    while (this.held) await this.opened.promise;
   }
 
   heard(): void {
-    const { closed } = this;
-    this.failures = 0;
-    this.trying = false;
-    if (closed) this.turns();
+    [this.failures, this.rounds, this.since] = [0, 0, null];
+    this.open();
   }
 
-  failed(cause: string, named: number | null, first: boolean): void {
-    if (this.closed && !first) return;
-    const now = Date.now();
-    if (this.failures === 0) this.since = now;
+  failed(cause: string, wait: Wait): void {
+    if (this.held) return;
     this.failures++;
-    [this.cause, this.busy] = [cause, named !== null];
-    if (!this.closed) return;
-    const round = this.failures - FAILURES_IN_A_ROW;
-    this.trying = false;
-    this.until = now + (named === null ? unansweredWait(now - this.since) : spread(Math.max(named, Math.min((BUSY_CAP_MS * 4) / 5, named * 2 ** round))));
-    this.turns();
+    this.since ??= Date.now();
+    if (this.failures < FAILURES_IN_A_ROW) return;
+    this.held = true;
+    this.opened = Promise.withResolvers();
+    this.cause = cause;
+    this.holds(wait);
   }
 
-  private turns(): void {
-    const { resolve } = this.turned;
-    this.turned = Promise.withResolvers();
-    resolve();
+  private holds({ busy, named }: Wait): void {
+    const now = Date.now();
+    const time = named ?? RETRY_FIRST_MS;
+    this.busy = busy;
+    this.until = now + (busy ? spread(Math.max(time, Math.min((BUSY_CAP_MS * 4) / 5, time * 2 ** this.rounds))) : unansweredWait(now - this.since!));
+    this.rounds++;
+    this.timer = setTimeout(() => void this.goesFirst(), this.until - now).unref();
+    this.changed();
+  }
+
+  // Its answer opens the line; only an answer to another call ends the spell.
+  private async goesFirst(): Promise<void> {
+    const wait = await this.first().then(() => null, againAfter);
+    if (wait === null) this.open();
+    else if (this.held) this.holds(wait);
+  }
+
+  private open(): void {
+    if (!this.held) return;
+    this.held = false;
+    this.failures = 0;
+    clearTimeout(this.timer);
+    this.opened.resolve();
     this.changed();
   }
 }
@@ -153,24 +158,30 @@ export class Refused {
   cause = '';
   last = 0;
   again = 0;
-  private busy = false;
-  private since: number | null = null;
+  // House told of the Room, or somebody waits for it, so it waits for its own time alone and not with the Kit.
+  told = false;
+  private named = false;
+  private tried = 0;
+  private since = 0;
 
-  noted(cause: string, named: number | null): void {
+  noted(cause: string, wait: Wait, told: boolean): void {
     const now = Date.now();
-    this.busy = named !== null;
-    this.since = named === null ? (this.since ?? now) : null;
+    this.told ||= told;
+    this.named = wait.named !== null;
     [this.cause, this.last] = [cause, now];
-    this.again = now + (named === null ? unansweredWait(now - this.since!) : spread(named));
+    if (this.tried === 0) this.since = now;
+    this.again = now + Math.max(waitOf(wait, this.told ? SOON_MS : RETRY_FIRST_MS, this.tried), Math.min(RETRY_CAP_MS, (now - this.since) * REFUSED_PART));
+    this.tried++;
   }
 
-  // House told of the Room, or somebody waits for it: only a time House named still holds it.
+  // Only a time House named still holds it.
   wanted(): void {
-    if (!this.busy) this.over();
+    this.told = true;
+    if (!this.named) this.over();
   }
 
   over(): void {
-    this.since = null;
+    this.tried = 0;
     this.again = 0;
   }
 }
@@ -187,11 +198,11 @@ export function nextTry(error: unknown, { patience, toTheEnd }: Patience, tried:
   const now = Date.now();
   if (now >= patience) return null;
   if (error instanceof Held) return error.busy && error.until <= patience ? now : null;
-  const named = againAfter(error);
-  if (named === undefined) return null;
-  // A person's call that got no answer is sent once more at once, unless House spent its own time on it.
-  if (named === null && !toTheEnd) return tried === 0 && worthAnotherTry(error) ? now : null;
-  const from = now + spread(named ?? RETRY_FIRST_MS);
+  const wait = againAfter(error);
+  if (wait === null) return null;
+  // A call of a command that got no answer is sent once more at once, unless House spent its own time on it.
+  if (!wait.busy && !toTheEnd) return tried === 0 && worthAnotherTry(error) ? now : null;
+  const from = now + waitOf(wait, SOON_MS, tried);
   return from <= patience ? from : toTheEnd ? patience : null;
 }
 

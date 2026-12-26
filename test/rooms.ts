@@ -644,13 +644,14 @@ export interface Rooms {
   omitted: Set<string>;
   dropping: number;
   dropsSelections: number;
-  refusesSelections: Answer[];
+  refusesSelections: (Answer | Promise<Answer>)[];
   dropsEdits: number;
   refusesBatches: Answer[];
   refusesUploads: Answer[];
   refusesReads: Answer[];
-  refusesDiscoveries: (Answer | undefined)[];
+  refusesDiscoveries: (Answer | Promise<Answer | undefined> | undefined)[];
   refusesEnumerates: (Answer | undefined)[];
+  refusesRooms: Map<string, Answer>;
   reads: boolean[];
   pass: number;
   prepared: unknown[];
@@ -728,6 +729,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     refusesReads: [],
     refusesDiscoveries: [],
     refusesEnumerates: [],
+    refusesRooms: new Map(),
     reads: [],
     pass: Infinity,
     prepared: [],
@@ -853,10 +855,10 @@ export function serveRooms(hosted: Hosted): Rooms {
       },
     };
   });
-  hosted.house.route('POST', '/kit/door/rooms/discover', (request) => {
+  hosted.house.route('POST', '/kit/door/rooms/discover', async (request) => {
     const { prefixes } = request.body as { prefixes: string[] };
     if (prefixes.length > state.maxPrefixes) return INVALID;
-    const refused = state.refusesDiscoveries.shift();
+    const refused = await state.refusesDiscoveries.shift();
     if (refused !== undefined) return refused;
     return {
       body: {
@@ -901,6 +903,7 @@ export function serveRooms(hosted: Hosted): Rooms {
     if (refused !== undefined) return refused;
     if (state.reads.shift() === false) return { status: 503, body: { error: { code: 'house_unavailable', retryable: true } } };
     const known = positions.map((position) => ({ ...position, room: rooms.find((candidate) => candidate.ref === position.authority)! }));
+    for (const { room } of known) if (state.refusesRooms.has(room.ref)) return state.refusesRooms.get(room.ref)!;
     if (known.some(({ room }) => state.unreadable.has(room.ref))) {
       return { status: 503, body: { error: { code: 'house_unavailable', retryable: true } } };
     }
@@ -1085,19 +1088,19 @@ export function roomRootReads(hosted: Hosted): string[] {
   return hosted.mcp.filter(readsRoomRoot).map((received) => (received.body as { params: { arguments: { path: string } } }).params.arguments.path);
 }
 
-// House refuses three calls in a row that Kit makes by itself, so that Kit sends nothing more until the seconds named are over, not even for a notice.
+// House refuses the Kit's first calls and three in a row after them, so that Kit makes none by itself until the seconds named are over.
 export async function heldBack(hosted: Hosted, rooms: Rooms, seconds: number, first: () => Promise<void> = async () => undefined): Promise<void> {
-  const noticed = (ref: string) => hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: ref });
-  const sent = () => hosted.mcp.length + hosted.house.requests.filter(({ path }) => path === '/kit/local-copies/selection/read' || path.startsWith('/kit/door/')).length;
-  rooms.refusesSelections = Array.from({ length: 3 }, () => ({ status: 503, body: { error: { ...OVERLOADED.error, retry_after: seconds } } }));
+  const refusals = Array.from({ length: 100 }, (): Answer => ({ status: 503, body: { error: { ...OVERLOADED.error, retry_after: seconds } } }));
+  rooms.refusesSelections = refusals;
   await first();
-  for (const ref of ['r_one', 'r_two', 'r_three']) noticed(ref);
-  await until(() => rooms.refusesSelections.length === 0 || undefined);
   await settle();
-  const before = sent();
-  noticed('r_four');
+  for (const ref of ['r_one', 'r_two', 'r_three']) {
+    const left = refusals.length;
+    hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: ref });
+    await until(() => refusals.length < left || undefined);
+  }
   await settle();
-  expect(sent()).toBe(before);
+  rooms.refusesSelections = [];
 }
 
 export function fileCalls(hosted: Hosted): Received[] {
