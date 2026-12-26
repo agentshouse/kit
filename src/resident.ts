@@ -332,6 +332,7 @@ export async function resident(): Promise<void> {
   agentSessions.reportedRestart();
   logged(agents.refresh());
   agents.updateHarnesses();
+  scripts.returnKept();
   connection = holdConnection({
     opened: () => {
       recordRestarts();

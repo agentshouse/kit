@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { idOf, settle, until, without, type Received } from './double.ts';
-import { hostKit, lastCall, type Hosted, type McpCall } from './environment.ts';
+import { idOf, settle, until, without, type KitConnection, type Received } from './double.ts';
+import { hostKit, lastCall, UNSTORED, type Hosted, type McpCall } from './environment.ts';
 import { accountOf, alive, filesUnder, stop } from './kit.ts';
 import { serveRooms } from './rooms.ts';
 
@@ -245,21 +245,86 @@ it('reports 128 plus the signal for a script a signal ended', async () => {
   expect(await ended(hosted, id)).toEqual({ exit_code: 137, output: 'before\n', cut: false });
 });
 
-it("ends every function run's whole process group when the Kit connection drops and reports each run lost", async () => {
+function counting(directory: string): string {
+  return `count=0; until [ -e ${directory}/enough ]; do count=$((count + 1)); echo "line $count"; echo $count > ${directory}/count; sleep 0.1; done; echo "last $count"`;
+}
+
+async function counted(directory: string): Promise<number> {
+  return Number(await readFile(join(directory, 'count'), 'utf8').catch(() => '0'));
+}
+
+function namedOn(connection: KitConnection): { run: string; typed: number }[] | undefined {
+  return connection.oneWayCalls.find((frame) => frame.type === 'function_runs')?.runs as { run: string; typed: number }[] | undefined;
+}
+
+it('runs every script on while House is away, names on the next connection each run whose result House has not taken, with how much typed into it has arrived, and gives House then what they printed meanwhile and how they ended', async () => {
+  const hosted = await hostKit([]);
+  expect(await until(() => namedOn(hosted.connection))).toEqual([]);
+  const directory = await scratch();
+  let away = true;
+  hosted.house.route('POST', '/kit/kit-calls/results/return', (request) => {
+    if (away) return UNSTORED;
+    hosted.results.push(request);
+    return { body: {} };
+  });
+  const ending = run(hosted, `until [ -e ${directory}/left ]; do sleep 0.1; done; echo done; exit 3`);
+  const printing = run(hosted, counting(directory));
+  const asking = run(hosted, `echo open; until [ -e ${directory}/enough ]; do sleep 0.1; done; echo "printed while away"; read -r first; read -r -p "Go on: " answer; echo "went on"`, { terminal: true });
+  await shown(hosted, asking, 'open');
+  for (const data of ['sa', 'm\r']) send(hosted, { type: 'wizard_input', wizard: asking, data });
+  await shown(hosted, asking, 'sam');
+
+  const comeBack = await hosted.house.leave();
+  await writeFile(join(directory, 'left'), '');
+  const before = await counted(directory);
+  await until(async () => (await counted(directory)) > before + 5);
+  await comeBack();
+  const again = await until(() => hosted.house.connections[1]);
+
+  const named = new Map((await until(() => namedOn(again)))!.map(({ run, typed }) => [run, typed]));
+  expect(named).toEqual(new Map([[ending, 0], [printing, 0], [asking, 4]]));
+  away = false;
+  await writeFile(join(directory, 'enough'), '');
+  await shown(hosted, asking, 'Go on: ');
+  again.send({ type: 'wizard_input', wizard: asking, data: 'yes\r' });
+  const last = await ended(hosted, printing);
+  const lines = await counted(directory);
+  expect(last).toEqual({ exit_code: 0, output: [...Array.from({ length: lines }, (_, index) => `line ${index + 1}`), `last ${lines}`, ''].join('\n'), cut: false });
+  expect(await ended(hosted, ending)).toEqual({ exit_code: 3, output: 'done\n', cut: false });
+  expect(await ended(hosted, asking)).toMatchObject({ exit_code: 0, output: expect.stringMatching(/^open\r\nprinted while away\r\n[^]*went on\r\n$/) });
+});
+
+it('sends on the next connection, after it named its runs, what a run with a terminal printed while House was away', async () => {
   const hosted = await hostKit([]);
   const directory = await scratch();
-  const piped = run(hosted, `sleep 300 & echo "child $!" > ${directory}/piped; echo "script $$" >> ${directory}/piped; wait`);
-  const terminal = run(hosted, TREE, { terminal: true });
-  const pids = [
-    ...pidsIn(await until(async () => (await readFile(join(directory, 'piped'), 'utf8').catch(() => '')).match(/script \d+/)?.input)),
-    ...pidsIn(await shown(hosted, terminal, 'script ')),
-  ];
-  expect(pids.every(alive)).toBe(true);
+  const id = run(hosted, `echo open; until [ -e ${directory}/away ]; do sleep 0.1; done; echo "printed while away"; touch ${directory}/printed; sleep 60`, { terminal: true });
+  await shown(hosted, id, 'open');
 
-  hosted.connection.transport.terminate();
+  const comeBack = await hosted.house.leave();
+  await writeFile(join(directory, 'away'), '');
+  await until(() => existsSync(join(directory, 'printed')));
+  await settle();
+  await comeBack();
+  const again = await until(() => hosted.house.connections[1]);
 
-  for (const id of [piped, terminal]) expect(await hosted.result(id)).toEqual({ refused: 'the Kit lost its connection to House' });
-  await until(() => !pids.some(alive));
+  await until(() => again.oneWayCalls.some((frame) => frame.type === 'wizard_output'));
+  expect(again.oneWayCalls.filter((frame) => frame.type === 'function_runs' || frame.type === 'wizard_output')).toEqual([
+    { type: 'function_runs', runs: [{ run: id, typed: 0 }] },
+    { type: 'wizard_output', wizard: id, data: 'printed while away\r\n' },
+  ]);
+});
+
+it('ends a run at its time cap though House is away, and reports the time cap once House is back', async () => {
+  const hosted = await hostKit([]);
+  const directory = await scratch();
+  const id = run(hosted, `echo "script $$" > ${directory}/script; echo started; sleep 300`, { time_cap: 2 });
+  const pid = await until(async () => Number(/script (\d+)/.exec(await readFile(join(directory, 'script'), 'utf8').catch(() => ''))?.[1]) || undefined);
+
+  const comeBack = await hosted.house.leave();
+  await until(() => !alive(pid));
+  await comeBack();
+
+  expect(await ended(hosted, id)).toEqual({ timed_out: true, output: 'started\n', cut: false });
 });
 
 it('starts a run id once however often House delivers it, answering each delivery that arrives while it holds the result', async () => {

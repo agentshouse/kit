@@ -51,6 +51,7 @@ interface Run {
   terminal: IPty | null;
   size: Size | null;
   typed: string[];
+  typedChars: number;
   unsent: string;
   waiting: ReturnType<typeof setTimeout> | null;
   ended: KitCallResult | null;
@@ -199,6 +200,7 @@ export class Scripts {
   private readonly waits: RunWaits;
   private readonly runs = new Map<string, Run>();
   private readonly carried = new Map<string, Promise<void>>();
+  private readonly functions = new Set<string>();
   private readonly answers: (Promise<void> | undefined)[] = [];
   private closed = false;
 
@@ -211,9 +213,12 @@ export class Scripts {
 
   start(call: ScriptCall): void {
     const carried = this.calls.carry(call.input_id, this.closed ? async () => ({ result: STOPPING }) : () => this.run(call.input_id, planned(call)));
-    this.carried.set(call.input_id, carried);
+    this.carries(call.input_id, carried, call.kind === 'run_function');
     if (this.closed) this.answers.push(carried);
-    void carried.finally(() => this.carried.delete(call.input_id));
+  }
+
+  returnKept(): void {
+    for (const [id, carried] of this.calls.returnRuns()) this.carries(id, carried, true);
   }
 
   running(): Promise<void>[] {
@@ -254,18 +259,24 @@ export class Scripts {
   }
 
   disconnected(): void {
-    for (const run of this.runs.values()) {
-      if (run.plan.terminal === 'page') this.waited(run, RETURN_MS);
-      else this.end(run, LOST);
-    }
+    for (const run of this.runs.values()) if (run.plan.terminal === 'page') this.waited(run, RETURN_MS);
   }
 
   connected(): void {
+    this.send({ type: 'function_runs', runs: [...this.functions].map((run) => ({ run, typed: this.runs.get(run)?.typedChars ?? 0 })) });
     for (const [id, run] of this.runs) {
-      if (run.waiting === null) continue;
-      this.waited(run, TAKEN_ON_MS);
+      if (run.waiting !== null) this.waited(run, TAKEN_ON_MS);
       if (run.unsent !== '' && this.send({ type: 'wizard_output', wizard: id, data: run.unsent })) run.unsent = '';
     }
+  }
+
+  private carries(id: string, carried: Promise<void>, isFunction: boolean): void {
+    this.carried.set(id, carried);
+    if (isFunction) this.functions.add(id);
+    void carried.finally(() => {
+      this.carried.delete(id);
+      this.functions.delete(id);
+    });
   }
 
   private async run(id: string, plan: Plan): Promise<Carried> {
@@ -282,6 +293,7 @@ export class Scripts {
       terminal: null,
       size,
       typed: [],
+      typedChars: 0,
       unsent: '',
       waiting: null,
       ended: null,
@@ -294,6 +306,7 @@ export class Scripts {
     try {
       const result = await Promise.race([this.ran(id, run), run.unstarted.promise]);
       if (result === null) await new Promise<never>(() => undefined);
+      if (this.closed && result !== null && 'output' in result) this.calls.keepResult(id, result);
       return { result: result!, release: plan.function !== null };
     } finally {
       this.runs.delete(id);
@@ -372,6 +385,7 @@ export class Scripts {
 
   private typed(run: Run, data: string): void {
     run.output?.typed(data);
+    run.typedChars += data.length;
     if (run.terminal === null) run.typed.push(data);
     else run.terminal.write(data);
   }
