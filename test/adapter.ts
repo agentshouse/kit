@@ -115,6 +115,8 @@ const steers = kind !== 'grok-build';
 let forms = true;
 const unprompted = new Set<string>();
 const unquestioned = new Set<string>();
+const sparing = new Set<string>();
+const subagents = new Set<string>();
 let holdsAnswers = true;
 const alwaysApproved = process.argv.includes('--always-approve');
 const approvals = new Map<string, unknown>();
@@ -126,7 +128,8 @@ const CODEX_MODES: Record<string, { approvalPolicy: string; approvalsReviewer: s
 };
 
 function launched(sessionId: string, meta: unknown): void {
-  const held = meta as { askUserQuestion?: unknown; claudeCode?: { options?: { permissionPrompts?: unknown } } } | null | undefined;
+  const held = meta as { askUserQuestion?: unknown; claudeCode?: { options?: { permissionPrompts?: unknown; perTaskStopAffordance?: unknown } } } | null | undefined;
+  if (held?.claudeCode?.options?.perTaskStopAffordance === true) sparing.add(sessionId);
   if (held?.claudeCode?.options?.permissionPrompts === 'none') unprompted.add(sessionId);
   if (held?.askUserQuestion === false) unquestioned.add(sessionId);
 }
@@ -269,6 +272,8 @@ async function notified(client: AgentContext, method: string, params: Record<str
   const { update } = params;
   if (JOB_STARTS.has(update?.sessionUpdate)) jobs.set(jobOf(update), { sessionId: params.sessionId, update });
   if (JOB_ENDS.has(update?.sessionUpdate)) jobs.delete(jobOf(update));
+  if (update?.sessionUpdate === 'tool_call' && update._meta?.claudeCode?.toolName === 'Agent') subagents.add(update.toolCallId);
+  if (params.message?.subtype === 'task_notification') subagents.delete(params.message.tool_use_id);
   await client.notify(method as 'session/update', params as never);
 }
 
@@ -280,6 +285,13 @@ async function stopping(method: string, params: StopsJob, id: string): Promise<J
   if (refusal === 'error') throw new RequestError(-32603, 'Internal error', { details: 'the task was not stopped' });
   const job = jobs.get(id);
   return refusal !== null || job?.update.canStop === false ? undefined : job;
+}
+
+async function interrupted(client: AgentContext, sessionId: string): Promise<void> {
+  if (kind !== 'claude-agent-acp' || sparing.has(sessionId)) return;
+  for (const tool_use_id of subagents) {
+    await notified(client, '_claude/sdkMessage', { sessionId, message: { type: 'system', subtype: 'task_notification', tool_use_id, status: 'stopped', summary: 'The sub-agent was stopped' } });
+  }
 }
 
 async function killed(client: AgentContext, { sessionId, update: { task_id, command } }: Job): Promise<void> {
@@ -884,8 +896,9 @@ const app = agent({ name: 'adapter-double' })
     if (option.category === 'collaboration_mode') collaboration = String(params.value);
     return { configOptions: options() };
   })
-  .onNotification('session/cancel', ({ params }) => {
+  .onNotification('session/cancel', async ({ params, client }) => {
     log({ method: 'session/cancel', params });
+    await interrupted(client, params.sessionId);
     enters(ownTurns.get(params.sessionId), { with: 'cancel' });
     cancelled.get(params.sessionId)?.();
     cancelled.delete(params.sessionId);

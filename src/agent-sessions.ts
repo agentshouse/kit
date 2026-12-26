@@ -1475,13 +1475,14 @@ export class AgentSessions {
     this.end(agentSession, turn, null);
   }
 
-  // Ends the process of a stopped turn still open after the time given it, not as a kill: the turn ends stopped and the chat resumes.
+  // Ends the process of a stopped turn still open after the time given it, not as a kill: the turn ends stopped and the chat resumes. The process stays while work it runs in the background goes on.
   private endStopped(agentSession: AgentSession): void {
     const running = agentSession.running;
     const open = [...agentSession.turns].filter((turn) => turn.stopped);
     if (running === null || open.length === 0) return;
     setTimeout(() => {
       if (this.leaving || agentSession.running !== running || open.every((turn) => turn.ended || turn.over)) return;
+      if ([...agentSession.jobs.values()].some(({ over }) => !over)) return this.endStopped(agentSession);
       running.forced = true;
       running.adapter.kill();
     }, STOPPED_MS).unref();

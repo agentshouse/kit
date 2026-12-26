@@ -188,6 +188,7 @@ export const HARNESSES: Record<string, Harness> = {
       claudeCode: {
         options: {
           allowedTools: ['Bash(house:*)'],
+          perTaskStopAffordance: true,
           ...(unable ? { disallowedTools: ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'], permissionPrompts: 'none' } : {}),
           includeHookEvents: true,
           settings: {

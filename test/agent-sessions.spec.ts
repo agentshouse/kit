@@ -120,6 +120,7 @@ it("opens a Run's Claude Code session in bypass permissions with `house` allowed
       claudeCode: {
         options: {
           allowedTools: ['Bash(house:*)'],
+          perTaskStopAffordance: true,
           settings: { sandbox: { network: { allowAllUnixSockets: true } } },
         },
       },

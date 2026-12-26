@@ -1,10 +1,11 @@
-import type { Turn } from '@agentshouse/session-content';
+import type { Turn, TurnBackground } from '@agentshouse/session-content';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until } from './double.ts';
-import { lastCall, type Hosted } from './environment.ts';
+import { emit, lastCall, type Hosted } from './environment.ts';
 import { CLAUDE, CODEX, ended, gate, hostedOn, started, stopped } from './holders.ts';
+import { contentOf, ends, update } from './jobs.ts';
 
 const FAST_STOPS = ['--import', fileURLToPath(new URL('./fast-stops.ts', import.meta.url))];
 
@@ -78,6 +79,50 @@ it.each([CODEX, CLAUDE])('leaves a stopped %s turn whose process ends by itself 
   process.kill(first!.pid as number, 'SIGKILL');
 
   expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: 'exited' }]);
+});
+
+const FIND = 'Find the failing specs';
+const SUBAGENTS: Record<string, { starts: string[]; reports: string }> = {
+  [CLAUDE]: {
+    starts: [update({ sessionUpdate: 'tool_call', toolCallId: 'call-helper', title: FIND, kind: 'think', status: 'pending', _meta: { claudeCode: { toolName: 'Agent' } } })],
+    reports: emit('_claude/sdkMessage', { message: { type: 'system', subtype: 'task_notification', tool_use_id: 'call-helper', status: 'completed', summary: 'Two specs fail' } }),
+  },
+};
+
+it.each([CLAUDE])('ends the answer %s is giving at a Stop, and leaves the sub-agent it runs in the background, which ends by itself later', async (kind) => {
+  const hosted = await hostedOn(kind);
+  const { starts, reports } = SUBAGENTS[kind]!;
+  hosted.call({ kind: 'message', text: [...starts, '@say before', '@wait'].join('\n'), first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await settle();
+
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+
+  const [stopped] = await ends(hosted, 1);
+  expect(contentOf(stopped!).subagents).toEqual([expect.objectContaining({ state: 'running' })]);
+  hosted.call({ kind: 'message', text: `${reports}\n@say after`, first: false });
+  expect(await turns(hosted, 2)).toEqual([{ said: 'before', failed: undefined }, { said: 'after', failed: undefined }]);
+  const told = () => hosted.background.flatMap(({ body }) => (body as { content: TurnBackground }).content.subagents ?? []);
+  await until(() => told().find(({ state }) => state !== 'running'));
+  expect(told().at(-1)).toMatchObject({ state: 'ended' });
+  const pids = new Set((await prompted(hosted)).map(({ pid }) => pid));
+  expect(pids.size).toBe(1);
+});
+
+it('leaves the process of a stopped turn that does not end while a command runs on in the background, and ends it once that command has ended', async () => {
+  const hosted = await hostedOn(CLAUDE, { node: FAST_STOPS });
+  await gate(hosted, 'hold-stop');
+  hosted.call({ kind: 'message', text: '@job shell-1\n@unprompted 10 @gate over; @jobdone shell-1\n@say before\n@wait', first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await settle();
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+
+  // Half a second past the two this Kit gives a stopped turn shows that it did not end the process.
+  await delay(2_500);
+  expect(ended(hosted)).toEqual([]);
+  await gate(hosted, 'over');
+
+  expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: undefined }]);
 });
 
 it('sends Codex nothing for a Stop once Codex has ended the answer its adapter still holds, and leaves its process', async () => {
