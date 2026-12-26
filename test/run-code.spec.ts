@@ -106,7 +106,7 @@ async function session(hosted: Hosted, index: number, room: Room, name: string, 
 }
 
 async function logged(hosted: Hosted, method: string): Promise<Record<string, unknown>[]> {
-  return (await hosted.adapterLog()).filter((entry) => entry.method === method);
+  return (await hosted.adapterLog()).filter((entry) => entry.method === method && (entry.params as { cwd?: string } | undefined)?.cwd !== hosted.home);
 }
 
 async function opening(hosted: Hosted, method: 'session/new' | 'session/resume', index: number): Promise<{ pid: number; params: Record<string, unknown> }> {
@@ -392,7 +392,7 @@ it.each([
   await session(hosted, 1, notes, 'imp-1', app.url, code);
   await turn(hosted, 1, '@say on', { first: true });
 
-  const sessions = (await logged(hosted, 'session/new')).filter(({ params }) => (params as { cwd: string }).cwd !== hosted.home);
+  const sessions = await logged(hosted, 'session/new');
   expect(sessions.map(({ kind, params }) => [kind, (params as { cwd: string }).cwd])).toEqual([
     [from, notes.repository],
     [to, notes.repository],

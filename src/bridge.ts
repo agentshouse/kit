@@ -10,7 +10,7 @@ import { FUNCTION_RUN_META_KEY, SESSION_GIT_HEADER, SESSION_META_KEY } from '@ag
 import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import { loginPath } from './harnesses.ts';
-import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, differingLines, UPDATE_PATH, withLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
+import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, UPDATE_PATH, withLines, writtenLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { installedHouse } from './placement.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
@@ -149,12 +149,20 @@ export async function environmentWrite(copies: LocalCopies | null, updating: Upd
   return written(labelled(ENVIRONMENT, enrolment.house, enrolment.credential, null), copies, updating);
 }
 
-async function written({ write }: Labelled, copies: LocalCopies | null, { message }: Updating): Promise<Forwarded> {
-  const based = copies === null ? message : await copies.based(message);
-  const before = copies === null ? undefined : await copies.recorded(based);
+async function written({ caller, write }: Labelled, copies: LocalCopies | null, { message }: Updating): Promise<Forwarded> {
+  if (copies === null) {
+    const forwarded = await write(message);
+    return withLines(forwarded, writtenLines(message, forwarded));
+  }
+  // Two terminals of one person look alike to Kit, so a call outside a Session and a run names no writer.
+  const by = caller.key === ENVIRONMENT.key ? null : caller.key;
+  const based = await copies.based(message);
+  const before = await copies.recorded(based);
+  const replaced = await copies.replacing(message, based, by);
   const forwarded = await write(based);
-  const answer = copies === null ? forwarded : await copies.updated(based, forwarded, before);
-  return withLines(answer, differingLines(based, forwarded));
+  copies.wrote(based, forwarded, by);
+  const answer = await copies.updated(based, forwarded, before);
+  return withLines(answer, writtenLines(based, forwarded, replaced));
 }
 
 interface Labelled {

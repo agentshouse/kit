@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSkills } from '@agentshouse/skills';
@@ -149,6 +149,32 @@ it("keeps each house another Kit home's Codex rule names and drops one that is g
 
   expect(exit).toBe(0);
   expect(await readFile(join(accountOf(home), '.codex', 'rules', 'house.rules'), 'utf8')).toBe(codexRule([otherKit, onPath]));
+});
+
+it.each([
+  ['credential.json', 'house logout, then house connect'],
+  ['disconnected.json', 'house connect'],
+])('refuses a --house other than the one %s records, starting no login and keeping that record, and takes it once house connect has named it', async (record, steps) => {
+  const [recorded, other] = [await startHouse(), await startHouse()];
+  const home = await temporaryHome();
+  const held = JSON.stringify({ house: recorded.origin, environment: 'environment-one', credential: 'ahk_held' });
+  await writeFile(join(home, record), held);
+  serveLogin(other, 'environment-two', 'ahk_second');
+
+  const refused = await logIn(other, home);
+
+  expect(refused.exit).toBe(1);
+  expect(refused.login.stderr()).toBe(
+    `house: this account's Kit is set up for ${recorded.origin}; to connect it to ${other.origin}, run ${steps} --house ${other.origin}, then house login\n`,
+  );
+  expect([...recorded.requests, ...other.requests]).toEqual([]);
+  expect(await readFile(join(home, record), 'utf8')).toBe(held);
+
+  await rm(join(home, 'credential.json'), { force: true });
+  await writeFile(join(home, 'building.json'), JSON.stringify({ house: other.origin }));
+
+  expect((await logIn(other, home)).exit).toBe(0);
+  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ house: other.origin, environment: 'environment-two' });
 });
 
 it("connects a create act's login code through the relay HOUSE_KIT_RELAY names and records none, so its resident calls House directly", async () => {

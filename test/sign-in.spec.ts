@@ -6,7 +6,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { updatesRun } from './harness.ts';
 import { DEVICE_LOGINS } from './device-login.ts';
 import { idOf, settle, until, without } from './double.ts';
-import { hostKit, lastCall, userBin, type Hosted, type Hosting } from './environment.ts';
+import { hostKit, lastCall, signIn, userBin, type Hosted, type Hosting } from './environment.ts';
 import { accountOf, alive, filesUnder, temporaryHome } from './kit.ts';
 import type { Started } from './started.ts';
 
@@ -630,4 +630,72 @@ it('ends a sign-in by key whose endpoint is no web address with that cause, writ
 
   expect(await readFile(join(accountOf(hosted.home), '.codex', 'config.toml'), 'utf8').catch(() => null)).toBeNull();
   await until(() => hosted.kit.stderr().includes('kit: the codex-acp sign-in failed: the endpoint is no http or https address'));
+});
+
+function told(hosted: Hosted): { signed_in: boolean; models: unknown[] } {
+  return (hosted.reports.at(-1)!.agents as { signed_in: boolean; models: unknown[] }[])[0]!;
+}
+
+async function toldSignedIn(hosted: Hosted, signedIn: boolean): Promise<void> {
+  await until(() => told(hosted)?.signed_in === signedIn);
+  expect(told(hosted).models.length > 0).toBe(signedIn);
+}
+
+async function signedInBefore(kind: string): Promise<Hosted> {
+  const hosted = await hostKit([{ harness: kind }], { prepare: (home) => signIn(home, kind) });
+  await toldSignedIn(hosted, true);
+  return hosted;
+}
+
+const SIGNED_OUT = 'the Agent’s AI is signed out; sign it in on its server';
+
+it.each(Object.keys(DEVICE_LOGINS))('reports %s signed out once a turn ends signed out, though its own check passes, and signed in once it answers a turn', async (kind) => {
+  const hosted = await signedInBefore(kind);
+
+  hosted.call({ kind: 'message', text: '@signedout', first: true });
+  await toldSignedIn(hosted, false);
+  hosted.call({ kind: 'message', text: '@signedout', first: false });
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/end').length === 2);
+  await settle();
+  expect(told(hosted).signed_in).toBe(false);
+
+  hosted.call({ kind: 'message', text: '@say back', first: false });
+  await toldSignedIn(hosted, true);
+});
+
+it.each(Object.keys(DEVICE_LOGINS))('reports %s signed out once a chat cannot start because it is, and signed in once it answers after a sign-in on the computer itself', async (kind) => {
+  const hosted = await signedInBefore(kind);
+  await rm(join(hosted.home, 'signed-in', kind));
+
+  hosted.call({ kind: 'message', text: '@say one', first: true });
+  expect(await hosted.result(lastCall())).toEqual({ refused: SIGNED_OUT });
+  await toldSignedIn(hosted, false);
+
+  await writeFile(join(hosted.home, 'signed-in', kind), '');
+  hosted.call({ kind: 'message', text: '@say two', first: true });
+  await toldSignedIn(hosted, true);
+});
+
+it('keeps reporting an AI signed out after a sign-in on its page that failed, and reports it signed in after one that finished', async () => {
+  const kind = 'codex-acp';
+  const hosted = await signedInBefore(kind);
+  hosted.house.route('POST', '/kit/secret-inputs/await', async () => {
+    // House holds the page a tenth of a second each time, so the ceremony is seen holding.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return { body: HELD };
+  });
+  hosted.call({ kind: 'message', text: '@signedout', first: true });
+  await toldSignedIn(hosted, false);
+
+  await finish(hosted, kind, 'access denied');
+  hosted.call({ kind: 'sign_in', session_id: null, harness: kind, ends_in: 600 });
+  const failed = lastCall();
+  expect(await hosted.result(failed)).toEqual({});
+  expect(reportBeforeResult(hosted, failed)).toMatchObject({ agents: [{ kind, signed_in: false }] });
+
+  await finish(hosted, kind);
+  hosted.call({ kind: 'sign_in', session_id: null, harness: kind, ends_in: 600 });
+  const finished = lastCall();
+  expect(await hosted.result(finished)).toEqual({});
+  expect(reportBeforeResult(hosted, finished)).toMatchObject({ agents: [{ kind, signed_in: true }] });
 });

@@ -1437,6 +1437,28 @@ it.each([
   await killed(hosted);
 });
 
+it('takes over the turn after one whose failed prompt was tried again on a new process and stopped before it went on there', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await gate(hosted, 'hold-resume');
+  const stopping = await running(hosted, '@say before');
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+  hosted.call({ kind: 'interrupt', turn_id: stopping });
+  await rm(join(hosted.home, 'hold-resume'));
+  await until(() => ended(hosted).length === 1);
+  directed(hosted, '@say one\n@gate go\n@say  two');
+  await saying(hosted, 'one');
+  expect((await held(hosted)).entries.some((entry) => entry.includes(JSON.stringify({ stopped: stopping })))).toBe(true);
+
+  await next(hosted);
+
+  takenOver(hosted, 'agent-session-1');
+  await gate(hosted, 'go');
+  await until(() => ended(hosted).length === 2);
+  expect(parts(ended(hosted)[1]!)).toEqual([textPart('one two')]);
+  await killed(hosted);
+});
+
 it('takes over a turn retried on a new process where House had not answered its start, and tells House the start before its end', async () => {
   const hosted = await claude();
   const left = leftUnanswered(hosted, 'turns/start', 2);
