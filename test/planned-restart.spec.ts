@@ -1,4 +1,4 @@
-import type { Operation, SessionState, Turn } from '@agentshouse/session-content';
+import { isTurn, type Operation, type SessionState, type Turn } from '@agentshouse/session-content';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
@@ -38,7 +38,7 @@ const HOLDS_ANSWERS = ['--import', fileURLToPath(new URL('./held-answers.ts', im
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
 const COUNTED = { type: 'counts', commands: 0, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
 const CUT = '@gate more\n@say more\n@wait';
-const ALLOW = { outcome: { outcome: 'selected', optionId: 'allow' } };
+const SMALL = { action: 'accept', content: { size: 'small' } };
 
 async function pair(): Promise<Hosted> {
   const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }]);
@@ -231,7 +231,7 @@ it('starts and ends a turn the harness started and ended by itself while no Kit 
 });
 
 it.each([
-  ['@ask', ALLOW],
+  ['@ask', SMALL],
   ['@question', { action: 'accept', content: { colour: 'green' } }],
 ])('answers after the restart the question %s raised before it, which reaches the same turn, House asked once', async (question, response) => {
   const hosted = await claude();
@@ -253,18 +253,39 @@ it('asks House a question the harness raised while no Kit was attached, and take
   await running(hosted, '@ask\n@gate second\n@question');
   const answer = (at: number, response: unknown) => hosted.call({ kind: 'answer', interaction_id: idOf(hosted.interactions[at]!, 'interaction_id'), response });
   await until(() => hosted.interactions[0]);
-  answer(0, ALLOW);
-  await saying(hosted, JSON.stringify(ALLOW));
+  answer(0, SMALL);
+  await saying(hosted, JSON.stringify(SMALL));
 
   await next(hosted, async () => {
     await gate(hosted, 'second');
-    await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('elicitation/create')));
+    await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('Which colour?')));
   });
   await until(() => hosted.interactions[1]);
   answer(1, { action: 'decline' });
 
-  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: `${JSON.stringify(ALLOW)}${JSON.stringify({ action: 'decline' })}` });
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: `${JSON.stringify(SMALL)}${JSON.stringify({ action: 'decline' })}` });
   expect(hosted.interactions).toHaveLength(2);
+  await killed(hosted);
+});
+
+it('answers yes to the leave a harness asks before the restart, while no Kit is attached and after it, House asked nothing', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'asks-anyway'), '');
+  await running(hosted, '@asked claude-permission\n@gate second\n@asked claude-permission\n@gate third\n@asked claude-permission\n@say after');
+  const answers = async () => (await hosted.adapterLog()).filter((entry) => 'replayed' in entry).map(({ answered }) => answered);
+  await until(async () => (await answers()).length === 1);
+
+  await next(hosted, async () => {
+    await gate(hosted, 'second');
+    await until(async () => (await held(hosted)).entries.filter((entry) => entry.startsWith('<') && entry.includes('session/request_permission')).length === 2);
+  });
+  await until(async () => (await answers()).length === 2);
+  await gate(hosted, 'third');
+
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  expect(await answers()).toEqual(Array(3).fill({ outcome: { outcome: 'selected', optionId: 'allow-once' } }));
+  expect(starts(hosted)).toHaveLength(1);
+  expect(hosted.interactions).toEqual([]);
   await killed(hosted);
 });
 
@@ -910,20 +931,20 @@ it('starts its placement only once it has let go, where House leaves the close o
   await killed(hosted);
 });
 
-it('asks House in the next Kit the permission prompt a harness raised while a refused Kit placed its release, and the answer reaches the same turn', async () => {
+it('asks House in the next Kit the question a harness raised while a refused Kit placed its release, and the answer reaches the same turn', async () => {
   const hosted = await claude();
   const turn = await running(hosted, '@gate asks\n@ask');
 
   const { place } = await deployed(hosted);
   await gate(hosted, 'asks');
-  await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('session/request_permission')));
+  await until(async () => (await held(hosted)).entries.some((entry) => entry.includes('elicitation/create')));
   place();
   await servedAgain(hosted);
 
   const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
-  hosted.call({ kind: 'answer', interaction_id, response: ALLOW });
+  hosted.call({ kind: 'answer', interaction_id, response: SMALL });
   const end = await until(() => ended(hosted)[0]);
-  expect(outcome(end.body)).toEqual({ text: JSON.stringify(ALLOW) });
+  expect(outcome(end.body)).toEqual({ text: JSON.stringify(SMALL) });
   expect(idOf(end, 'turn')).toBe(turn);
   expect(hosted.interactions).toHaveLength(1);
   await killed(hosted);
@@ -1257,9 +1278,9 @@ it.each(OTHERS)('hands a running %s turn over the stop of its supervisor in the 
 });
 
 it.each([
-  [CODEX, '@ask', ALLOW],
+  [CODEX, '@ask', SMALL],
   [CODEX, '@question', { action: 'accept', content: { colour: 'green' } }],
-  [GROK, '@ask', ALLOW],
+  [GROK, '@ask', SMALL],
 ])('answers after the restart what a %s turn asked with %s before it, which reaches the same turn, House asked once', async (kind, question, response) => {
   const hosted = await hostedOn(kind);
   const turn = await running(hosted, `@say one\n${question}`);
@@ -1661,6 +1682,43 @@ it('takes over a turn where the record of an earlier Kit names an unanswered que
   await gate(hosted, 'restarted');
 
   expect(idOf(await until(() => ended(hosted)[0]), 'turn')).toBe(turn);
+  await killed(hosted);
+});
+
+function notedEarlier(line: string): string {
+  if (!line.startsWith('n')) return line;
+  const at = line.indexOf('{');
+  const note = JSON.parse(line.slice(at)) as { state?: Record<string, unknown>; continues?: string; parts?: { type: string }[] };
+  if (note.state !== undefined) note.state = { ...note.state, suggestion: undefined, mode: 'plan' };
+  if (note.continues !== undefined) {
+    const spoken = note.parts!.map((part) => (part.type === 'text' ? { ...part, text: 'partial' } : part));
+    note.parts = [{ type: 'notice', kind: 'mode', text: 'plan' }, ...spoken] as { type: string }[];
+  }
+  return `${line.slice(0, at)}${JSON.stringify(note)}`.padEnd(line.length);
+}
+
+it('takes over a turn an earlier Kit noted with a mode, and reports none', async () => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await writeFile(join(hosted.home, 'unscripted'), '@say again\n@gate go\n@say  on');
+  await running(hosted, `@say partial${' and more'.repeat(10)}`);
+  await until(async () => (await prompts(hosted))[1]);
+  await saying(hosted, 'again');
+
+  await next(hosted, async () => {
+    const { log } = await held(hosted);
+    const before = await readFile(log, 'utf8');
+    const earlier = before.split('\n').map(notedEarlier).join('\n');
+    expect(earlier).toContain('"mode":"plan"');
+    expect(earlier).toContain('"kind":"mode"');
+    expect(Buffer.byteLength(earlier)).toBe(Buffer.byteLength(before));
+    await writeFile(log, earlier);
+  });
+  await gate(hosted, 'go');
+
+  const end = await until(() => ended(hosted)[0]);
+  expect(parts(end)).toEqual([textPart('partial'), { type: 'notice', kind: 'retry', text: 'The connection was lost (try 1 of 3)' }, textPart('again on')]);
+  expect(isTurn((end.body as { content: unknown }).content)).toBe(true);
   await killed(hosted);
 });
 

@@ -406,7 +406,7 @@ function notification(update: Record<string, unknown>): string {
   return emit('_x.ai/session_notification', { update });
 }
 
-it('reports a Grok Build turn that waits on a permission prompt as asking with no background work while nothing else runs', async () => {
+it('reports a Grok Build turn that waits on a question as asking with no background work while nothing else runs', async () => {
   const hosted = await opened('grok-build');
   const prompt = grokPrompt(recorded('grok-shell'));
 
@@ -415,7 +415,7 @@ it('reports a Grok Build turn that waits on a permission prompt as asking with n
   const question = await until(() => hosted.interactions[0]);
   await settle();
   expect(activities(hosted).at(-1)).toEqual({ turn: 'asking', secret: false, background: false });
-  const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
+  const response = { action: 'accept', content: { size: 'small' } };
   hosted.call({ kind: 'answer', interaction_id: (question.body as { interaction_id: string }).interaction_id, response });
   await until(() => ended(hosted)[0]);
 });

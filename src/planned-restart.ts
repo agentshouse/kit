@@ -11,7 +11,6 @@ export interface LaunchRoute extends DesiredAgentRoute {
   provider?: string;
   model: string;
   effort: string | null;
-  mode?: string | null;
   afk: boolean;
 }
 

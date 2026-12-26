@@ -11,24 +11,6 @@ export interface GrokQuestions {
   questions: GrokQuestion[];
 }
 
-export interface GrokPlan {
-  sessionId: string;
-  planContent: string;
-}
-
-const PLAN = 'plan';
-
-const PLAN_ABANDONED = 'abandoned';
-
-const PLAN_FIELD: ElicitationPropertySchema = {
-  type: 'string',
-  title: 'Approve this plan?',
-  oneOf: [
-    { const: 'approved', title: 'Approve' },
-    { const: PLAN_ABANDONED, title: 'Abandon' },
-  ],
-};
-
 function form(sessionId: string, message: string, properties: Record<string, ElicitationPropertySchema>): CreateElicitationRequest {
   return { mode: 'form', sessionId, message, requestedSchema: { type: 'object', properties } };
 }
@@ -51,20 +33,8 @@ function answerText(value: unknown): string {
   return Array.isArray(value) ? value.join(', ') : String(value);
 }
 
-function contentOf(response: CreateElicitationResponse): Record<string, unknown> {
-  return response.action === 'accept' ? ((response.content ?? {}) as Record<string, unknown>) : {};
-}
-
 export function grokQuestionAnswer(response: CreateElicitationResponse): object {
   if (response.action !== 'accept') return { outcome: 'cancelled' };
-  const answers = Object.entries(contentOf(response)).map(([question, value]) => [question, answerText(value)]);
+  const answers = Object.entries(response.content ?? {}).map(([question, value]) => [question, answerText(value)]);
   return { outcome: 'accepted', answers: Object.fromEntries(answers) };
-}
-
-export function grokPlanForm({ sessionId, planContent }: GrokPlan): CreateElicitationRequest {
-  return form(sessionId, planContent, { [PLAN]: PLAN_FIELD });
-}
-
-export function grokPlanAnswer(response: CreateElicitationResponse): object {
-  return { outcome: contentOf(response)[PLAN] ?? PLAN_ABANDONED };
 }

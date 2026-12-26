@@ -207,9 +207,9 @@ it('sets an option on the running process and relays the commands and options th
 it.each([
   ['codex-acp', 'agent-full-access', 'gpt-5.5', 'reasoning_effort', ['collaboration_mode', 'model', 'reasoning_effort']],
   ['claude-agent-acp', 'bypassPermissions', 'opus', 'effort', ['model', 'effort']],
-])("relays every option %s offers but its permission mode, which stays as a Run's session launched", async (kind, launched, model, effort, relayed) => {
+])("relays every option %s offers but its mode, which stays in full access", async (kind, launched, model, effort, relayed) => {
   const hosted = await hostKit([{ harness: kind, model, effort: 'high' }]);
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   const options = (oneWayCall: Record<string, unknown>) => oneWayCall.type === 'options';
   await until(() => hosted.connection.oneWayCalls.find(options));
@@ -225,11 +225,6 @@ it.each([
   ]);
   const ids = (oneWayCall: Record<string, unknown>) => (oneWayCall.options as { id: string }[]).map((option) => option.id);
   expect(hosted.connection.oneWayCalls.filter(options).map(ids)).toEqual([relayed, relayed]);
-  const modes = hosted.connection.oneWayCalls
-    .filter((oneWayCall) => oneWayCall.type === 'state')
-    .map((oneWayCall) => (oneWayCall.state as { mode: string | null }).mode);
-  expect(modes.at(-1)).toBe(launched);
-  expect(new Set(modes.filter((mode) => mode !== null))).toEqual(new Set([launched]));
 });
 
 it('reports a question with the harness request unchanged and passes the answer back unchanged', async () => {
@@ -243,25 +238,24 @@ it('reports a question with the harness request unchanged and passes the answer 
   expect(without(question, 'session', 'turn')).toEqual({
     interaction_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     request: {
-      method: 'session/request_permission',
+      method: 'elicitation/create',
       params: {
         sessionId: expect.any(String),
-        toolCall: { toolCallId: 'tool-1', title: 'Run a command' },
-        options: [
-          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-        ],
+        toolCallId: 'tool-1',
+        mode: 'form',
+        message: 'Which size?',
+        requestedSchema: { type: 'object', properties: { size: { type: 'string', title: 'Size' } }, required: ['size'] },
       },
     },
     secret: false,
   });
   const { interaction_id } = question.body as { interaction_id: string };
-  const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
+  const response = { action: 'accept', content: { size: 'small' } };
 
   hosted.call({ kind: 'answer', interaction_id, response });
 
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: JSON.stringify(response) });
-  hosted.call({ kind: 'answer', interaction_id, response: { outcome: { outcome: 'cancelled' } } });
+  hosted.call({ kind: 'answer', interaction_id, response: { action: 'cancel' } });
   expect(await hosted.result(lastCall())).toEqual({});
 });
 
@@ -316,7 +310,7 @@ it.each([0, 2500])(
     expect(await until(async () => (await abandoned())[0])).toMatchObject({ abandoned: 'cancelled' });
     expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
     const { interaction_id, request } = (await until(() => hosted.interactions[0])).body as { interaction_id: string; request: unknown };
-    const response = { outcome: { outcome: 'selected', optionId: 'allow' } };
+    const response = { action: 'accept', content: { size: 'small' } };
     hosted.call({ kind: 'answer', interaction_id, request, response });
 
     expect(await hosted.result(lastCall())).toEqual({});
@@ -326,7 +320,7 @@ it.each([0, 2500])(
     const prompts = (await hosted.adapterLog()).filter((entry) => entry.method === 'session/prompt');
     expect(prompts).toHaveLength(2);
     expect(prompts[1]!.text).toMatch(
-      /^The User answered a question you asked earlier\.\nQuestion: \{.*"title":"Run another command".*\}\nAnswer: \{"outcome":\{"outcome":"selected","optionId":"allow"\}\}$/,
+      /^The User answered a question you asked earlier\.\nQuestion: \{.*"message":"Which other size\?".*\}\nAnswer: \{"action":"accept","content":\{"size":"small"\}\}$/,
     );
   },
 );

@@ -95,7 +95,7 @@ async function opened(
   name: string,
   repository: { url: string; code: Code } | null,
 ): Promise<{ harness_session_id?: string; refused?: string }> {
-  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, repository }, mode: null });
+  hosted.call({ kind: 'open', session_id: `agent-session-${index}`, agent_id: `agent-${index}`, room_ref: room.ref, name, run: { name, repository } });
   return (await hosted.result(lastCall())) as { harness_session_id?: string; refused?: string };
 }
 

@@ -100,7 +100,7 @@ async function started(kind: string, command: string | null) {
   const origin = await startProvider(command);
   const folder = await home(origin);
   const { adapter, args, sessionMeta, fullAccess } = HARNESSES[kind]!;
-  const child = spawn(adapter === null ? harness(kind) : join(installed, kind, 'node_modules', '.bin', adapter.bin), args(true), {
+  const child = spawn(adapter === null ? harness(kind) : join(installed, kind, 'node_modules', '.bin', adapter.bin), args, {
     cwd: join(folder, 'work'),
     env: {
       PATH: process.env.PATH,

@@ -385,8 +385,6 @@ abstract class Reader {
         return this.tool(update, parent);
       case 'usage_update':
         return [{ kind: 'state', state: this.used(update) }];
-      case 'current_mode_update':
-        return [{ kind: 'notice', notice: 'mode', text: update.currentModeId }];
       case 'available_commands_update':
         return [{ kind: 'commands', commands: update.availableCommands }];
       case 'config_option_update':
@@ -858,7 +856,7 @@ class ClaudeReader extends Reader {
 }
 
 class CodexReader extends Reader {
-  protected override readonly watchedOptions: Record<string, NoticeKind> = { mode: 'mode', collaboration_mode: 'mode' };
+  protected override readonly watchedOptions: Record<string, NoticeKind> = {};
   private readonly children = new Set<string>();
   private readonly items = new Map<string, Fields>();
 
@@ -910,7 +908,7 @@ class CodexReader extends Reader {
 
   protected override own(message: Message): Event[] {
     if (message.method === 'session/request_permission' && message.params!.toolCall?.kind === 'switch_mode') {
-      return [{ kind: 'started' }, { kind: 'notice', notice: 'mode', text: message.params!.toolCall.title ?? '' }];
+      return [{ kind: 'started' }];
     }
     return super.own(message);
   }

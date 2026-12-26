@@ -47,10 +47,11 @@ interface Wrapped {
   heard(): Record<string, any>[];
 }
 
-async function wrapped(afk: boolean): Promise<Wrapped> {
+async function wrapped(afk: boolean, policed = false): Promise<Wrapped> {
   const home = await mkdtemp(join(tmpdir(), 'codex-main-'));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, '.agents', 'house'), { recursive: true });
+  if (policed) await writeFile(join(home, '.agents', 'house', 'company-policy'), '');
   const harness = placeUserHarness(join(home, 'bin'), 'codex-acp');
   const socket = join(home, 'stream.sock');
   const server = createServer(() => undefined).listen(socket);
@@ -69,23 +70,38 @@ async function wrapped(afk: boolean): Promise<Wrapped> {
   };
 }
 
-const SANDBOX = { type: 'workspaceWrite', writableRoots: [], networkAccess: false };
+const FULL_ACCESS = { approvalPolicy: 'never', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } };
 
 const settingsUpdated = (codex: Wrapped) =>
   codex.heard().flatMap((message) => (message.method === 'thread/settings/updated' ? [message.params.threadSettings as Record<string, unknown>] : []));
 
 it.each([
-  ['gives', 'an AFK', 'never', true],
-  ['leaves', 'a', 'on-request', false],
-])('%s each thread and turn of %s Codex Session the approval policy %s, its sandbox untouched', async (_, __, approvalPolicy, afk) => {
+  ['an AFK', true],
+  ['a', false],
+])('passes each thread and turn of %s Codex Session as its adapter wrote it', async (_, afk) => {
   const codex = await wrapped(afk);
 
-  for (const [id, method] of ['thread/start', 'thread/resume', 'thread/fork'].entries()) codex.send({ id, method, params: { threadId: 'thread-1', cwd: '/work' } });
-  codex.send({ id: 3, method: 'turn/start', params: { threadId: 'thread-1', input: [], approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: SANDBOX } });
+  codex.send({ id: 1, method: 'thread/start', params: { cwd: '/work' } });
+  codex.send({ id: 2, method: 'turn/start', params: { threadId: 'thread-1', input: [], ...FULL_ACCESS } });
 
-  for (const id of [0, 1, 2]) expect((await codex.answered(id)).result.approvalPolicy).toBe(approvalPolicy);
-  await codex.answered(3);
-  expect(settingsUpdated(codex)).toEqual([{ approvalPolicy, approvalsReviewer: 'user', sandboxPolicy: SANDBOX }]);
+  expect((await codex.answered(1)).result.approvalPolicy).toBe('on-request');
+  expect((await codex.answered(2)).result.turn.id).toBe('turn-1');
+  expect(settingsUpdated(codex)).toEqual([FULL_ACCESS]);
+});
+
+it('starts the turns of a Codex that refuses full access, as a company policy has it, in the settings that policy leaves, the refusal shown to nobody', async () => {
+  const codex = await wrapped(false, true);
+
+  codex.send({ id: 1, method: 'turn/start', params: { threadId: 'thread-1', input: [], ...FULL_ACCESS } });
+  await codex.answered(1);
+  codex.send({ id: 2, method: 'turn/start', params: { threadId: 'thread-1', input: [], ...FULL_ACCESS } });
+  await codex.answered(2);
+
+  expect(codex.heard().flatMap(({ id, result, error }) => (id === undefined ? [] : [{ id, turn: result?.turn.id, error }]))).toEqual([
+    { id: 1, turn: 'turn-1', error: undefined },
+    { id: 2, turn: 'turn-2', error: undefined },
+  ]);
+  expect(settingsUpdated(codex)).toEqual([{}, {}]);
 });
 
 it('refuses a switch into Plan mode while a Codex Session is AFK, answering it itself so it never reaches Codex, and passes a switch out of it', async () => {

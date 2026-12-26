@@ -33,7 +33,7 @@ const TASK = 'task-helper';
 
 async function opened(kind: string, hosting: Hosting = {}): Promise<Hosted> {
   const hosted = await hostKit([{ harness: kind }], hosting);
-  hosted.call({ kind: 'open', mode: null });
+  hosted.call({ kind: 'open' });
   await hosted.result(lastCall());
   return hosted;
 }

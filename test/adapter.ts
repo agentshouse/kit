@@ -1,4 +1,4 @@
-import { agent, ndJsonStream, RequestError, type AgentContext, type PromptResponse } from '@agentclientprotocol/sdk';
+import { agent, ndJsonStream, RequestError, type AgentContext, type ElicitationSchema, type PromptResponse, type SessionConfigOption, type SessionConfigSelectOption } from '@agentclientprotocol/sdk';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -95,7 +95,11 @@ let effort = models[0]!.effort ?? 'medium';
 let mode: string | undefined;
 const collaborating = join(home, 'collaboration');
 let collaboration = existsSync(collaborating) ? readFileSync(collaborating, 'utf8') : undefined;
-const options = () => SESSION_OPTIONS[kind]!(models, model, effort, mode, collaboration);
+const policed = existsSync(join(home, 'company-policy'));
+const BYPASS = 'bypassPermissions';
+const allowed = (option: SessionConfigOption): SessionConfigOption =>
+  option.id === 'mode' && option.type === 'select' ? { ...option, options: (option.options as SessionConfigSelectOption[]).filter(({ value }) => value !== BYPASS) } : option;
+const options = () => SESSION_OPTIONS[kind]!(models, model, effort, mode, collaboration).map((option) => (policed ? allowed(option) : option));
 const cancelled = new Map<string, () => void>();
 type Entered = { with: 'step'; done(): void } | { with: 'next' | 'cancel' };
 interface OwnTurn {
@@ -113,12 +117,11 @@ const WAKE_PROMPT = 'task-completed-1';
 let spent: Record<string, unknown> = {};
 const steers = kind !== 'grok-build';
 let forms = true;
-const unprompted = new Set<string>();
 const unquestioned = new Set<string>();
 const sparing = new Set<string>();
 const subagents = new Set<string>();
 let holdsAnswers = true;
-const alwaysApproved = process.argv.includes('--always-approve');
+const alwaysApproved = process.argv.includes('--always-approve') && !policed;
 const approvals = new Map<string, unknown>();
 const CODEX_MODES: Record<string, { approvalPolicy: string; approvalsReviewer: string; sandboxPolicy: Record<string, unknown> }> = {
   'read-only': { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly', networkAccess: false } },
@@ -128,9 +131,8 @@ const CODEX_MODES: Record<string, { approvalPolicy: string; approvalsReviewer: s
 };
 
 function launched(sessionId: string, meta: unknown): void {
-  const held = meta as { askUserQuestion?: unknown; claudeCode?: { options?: { permissionPrompts?: unknown; perTaskStopAffordance?: unknown } } } | null | undefined;
+  const held = meta as { askUserQuestion?: unknown; claudeCode?: { options?: { perTaskStopAffordance?: unknown } } } | null | undefined;
   if (held?.claudeCode?.options?.perTaskStopAffordance === true) sparing.add(sessionId);
-  if (held?.claudeCode?.options?.permissionPrompts === 'none') unprompted.add(sessionId);
   if (held?.askUserQuestion === false) unquestioned.add(sessionId);
 }
 
@@ -144,7 +146,7 @@ function asks(sessionId: string, method: string, params?: Record<string, unknown
   if (method === '_x.ai/ask_user_question') return !unquestioned.has(sessionId);
   if (method !== 'session/request_permission') return true;
   if (reviewsPlan(params)) return collaboration === 'plan';
-  return !alwaysApproved && !unprompted.has(sessionId) && approvals.get(sessionId) !== 'never';
+  return !alwaysApproved && mode !== BYPASS && approvals.get(sessionId) !== 'never';
 }
 
 // A ten-minute sleep and an idle tick each minute keep the job and its child alive past any spec that watches them.
@@ -202,13 +204,13 @@ async function codex(params: unknown): Promise<void> {
 
 async function threadOpen(method: 'thread/start' | 'thread/resume', sessionId: string, cwd: string): Promise<void> {
   const { result } = await codexRequest(method, { threadId: sessionId, cwd });
-  log({ threadOpened: method, approvalPolicy: result!.approvalPolicy });
   approvals.set(sessionId, result!.approvalPolicy);
 }
 
 async function turnStart(sessionId: string, text: string): Promise<void> {
   const input = [{ type: 'text', text, text_elements: [] }];
-  await codexRequest('turn/start', { threadId: sessionId, input, ...CODEX_MODES[mode ?? 'agent']! });
+  const { error } = await codexRequest('turn/start', { threadId: sessionId, input, ...CODEX_MODES[mode ?? 'agent']! });
+  if (error !== undefined) throw new RequestError(-32603, 'Internal error', { details: error.message });
 }
 
 async function plan(client: AgentContext, sessionId: string): Promise<PromptResponse> {
@@ -461,6 +463,8 @@ async function turnEnded(client: AgentContext, sessionId: string) {
   }
 }
 
+const SIZE: ElicitationSchema = { type: 'object', properties: { size: { type: 'string', title: 'Size' } }, required: ['size'] };
+
 interface FailurePolicy {
   category: string;
   actions: string[];
@@ -620,31 +624,20 @@ async function directive(
       for (const step of script.join(' ').split(';')) await directive(client, sessionId, step.trim());
     }, Number(delay));
   }
-  if (name === 'ask' && !asks(sessionId, 'session/request_permission')) log({ unasked: 'session/request_permission' });
+  if (name === 'ask' && !asks(sessionId, 'elicitation/create')) log({ unasked: 'elicitation/create' });
   else if (name === 'ask') {
-    const response = await client.request('session/request_permission', {
-      sessionId,
-      toolCall: { toolCallId: 'tool-1', title: 'Run a command' },
-      options: [
-        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-      ],
-    });
+    const response = await client.request('elicitation/create', { sessionId, toolCallId: 'tool-1', mode: 'form', message: 'Which size?', requestedSchema: SIZE });
     await say(client, sessionId, JSON.stringify(response));
   }
-  if (name === 'abandon' && !asks(sessionId, 'session/request_permission')) log({ unasked: 'session/request_permission' });
+  if (name === 'abandon' && !asks(sessionId, 'elicitation/create')) log({ unasked: 'elicitation/create' });
   else if (name === 'abandon') {
     const abandon = new AbortController();
     // The harness stops waiting on its question after the milliseconds its spec names.
     setTimeout(() => abandon.abort(), Number(argument));
     const outcome = await client
       .request(
-        'session/request_permission',
-        {
-          sessionId,
-          toolCall: { toolCallId: 'tool-2', title: 'Run another command' },
-          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
-        },
+        'elicitation/create',
+        { sessionId, toolCallId: 'tool-2', mode: 'form', message: 'Which other size?', requestedSchema: SIZE },
         { cancellationSignal: abandon.signal },
       )
       .then(

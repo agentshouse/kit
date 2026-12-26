@@ -11,7 +11,7 @@ import { heldSettings } from './settings.ts';
 
 type Model = ReportedAgentKind['models'][number];
 
-type Offer = Pick<ReportedAgentKind, 'signed_in' | 'api_key' | 'provider' | 'models' | 'modes'> & {
+type Offer = Pick<ReportedAgentKind, 'signed_in' | 'api_key' | 'provider' | 'models'> & {
   default_model: string | null;
   default_effort: string | null;
 };
@@ -30,7 +30,7 @@ export const MODEL_READ_MS = 10 * 60_000;
 
 const UNNAMED = { default_model: null, default_effort: null };
 
-const SIGNED_OUT: Offer = { signed_in: false, models: [], ...UNNAMED, modes: [] };
+const SIGNED_OUT: Offer = { signed_in: false, models: [], ...UNNAMED };
 
 const INSTALLING: Reading = { release: null, failure: null, installing: true, ...SIGNED_OUT };
 
@@ -43,7 +43,7 @@ function choices(options: SessionConfigSelectOptions) {
   return options.flatMap((entry) => ('group' in entry ? entry.options : [entry]));
 }
 
-function values(options: SessionConfigSelectOptions): string[] {
+export function values(options: SessionConfigSelectOptions): string[] {
   return choices(options).map((entry) => entry.value);
 }
 
@@ -97,10 +97,8 @@ async function models(kind: string, adapter: Adapter, known: Model[]): Promise<O
   const agent = adapter.connection.agent;
   const opened = await agent.request('session/new', { cwd: kitHome(), mcpServers: [] });
   let options = opened.configOptions ?? [];
-  const mode = select(options, 'mode');
-  const modes = mode === undefined ? [] : choices(mode.options).map(({ value, name }) => ({ mode: value, name }));
   const model = select(options, 'model');
-  if (model === undefined) return { models: [], ...UNNAMED, modes };
+  if (model === undefined) return { models: [], ...UNNAMED };
   const started = starting(model, select(options, 'thought_level'));
   const offered: Model[] = [];
   for (const { value, name } of named(model.options)) {
@@ -117,7 +115,7 @@ async function models(kind: string, adapter: Adapter, known: Model[]): Promise<O
     }
     offered.push({ model: value, name, efforts: effortsOf(select(options, 'thought_level')) });
   }
-  return { models: offered, ...started, modes };
+  return { models: offered, ...started };
 }
 
 function ended(signal: AbortSignal): Promise<never> {
@@ -171,7 +169,6 @@ async function offer(kind: string, harness: string, known: Offer, signal = Abort
       models: known.models,
       default_model: known.default_model,
       default_effort: known.default_effort,
-      modes: known.modes,
     };
   } finally {
     adapter?.retire();
@@ -189,8 +186,6 @@ function reported(kind: string, reading: Reading): ReportedAgentKind {
     signed_in: reading.signed_in,
     ...keyedOf(reading),
     models: reading.models,
-    modes: reading.modes,
-    full_access: HARNESSES[kind]!.fullAccess,
     ...(reading.default_model === null ? {} : { default_model: reading.default_model }),
     ...(reading.default_effort === null ? {} : { default_effort: reading.default_effort }),
   };

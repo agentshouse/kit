@@ -168,7 +168,7 @@ it.each<[string, string, (hosted: Hosted) => Promise<void>]>([
     '@ask',
     async (hosted) => {
       const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
-      hosted.call({ kind: 'answer', interaction_id, response: { outcome: { outcome: 'cancelled' } } });
+      hosted.call({ kind: 'answer', interaction_id, response: { action: 'cancel' } });
     },
   ],
 ])('keeps a process %s past the window and ends it once the window has passed since that turn ended', async (_turn, text, finish) => {

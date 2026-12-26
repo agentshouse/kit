@@ -8,6 +8,9 @@ const queues = new Map<string, number>();
 const THREAD_OPENS = new Set(['thread/start', 'thread/resume', 'thread/fork']);
 let turns = 0;
 const hung = existsSync(join(home, 'hung-app-server'));
+const policed = existsSync(join(home, 'company-policy'));
+const DISALLOWED =
+  'invalid thread settings override: invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite] (set by /etc/codex/requirements.toml)';
 
 appendFileSync(join(home, 'app-server.log'), `${JSON.stringify(process.argv.slice(2))}\n`);
 if (hung) {
@@ -36,7 +39,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const { threadId = `thread-${message.id}`, approvalPolicy = 'on-request' } = message.params;
     write({ jsonrpc: '2.0', id: message.id, result: { thread: { id: threadId }, approvalPolicy } });
   }
-  if (message.method === 'turn/start') {
+  if (message.method === 'turn/start' && policed && message.params.sandboxPolicy?.type === 'dangerFullAccess') {
+    write({ jsonrpc: '2.0', id: message.id, error: { code: -32600, message: DISALLOWED } });
+  } else if (message.method === 'turn/start') {
     const { threadId, approvalPolicy, approvalsReviewer, sandboxPolicy } = message.params;
     write({ jsonrpc: '2.0', method: 'thread/settings/updated', params: { threadId, threadSettings: { approvalPolicy, approvalsReviewer, sandboxPolicy } } });
     write({ jsonrpc: '2.0', id: message.id, result: { turn: { id: `turn-${++turns}`, items: [], status: 'inProgress', error: null } } });
