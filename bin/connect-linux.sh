@@ -131,6 +131,20 @@ place_launcher() {
   fi
 }
 
+# The first command loads all the service runs before it prints, and the second reads Kit home.
+try_release() {
+  local command output status reason
+  for command in 'resident --help' settings; do
+    status=0
+    output=$(HOUSE_KIT_PREFIX="$1" PATH="$1/releases/$VERSION/bin:$PATH" "$1/releases/$VERSION/bin/house" $command 2>&1 < /dev/null) || status=$?
+    ((status)) || continue
+    # Node.js prints an error's trace and its own version after the error, so the error's line is looked for first.
+    reason=$(grep -m 1 -E '^([A-Za-z]*Error( \[[A-Z_]+\])?|house): ' <<< "$output" || grep -vE '^([[:space:]]*|Node\.js v[0-9.]+)$' <<< "$output" | tail -n 1 || true)
+    reason=${reason#house: }
+    refuse "house $command fails there on this computer: ${reason:-it ended with status $status}"
+  done
+}
+
 place_release() {
   local prefix=$1 bin=$2 turned=${3:-} current='' record=$1/current mask placed adapter entry
   [[ ! -f "$prefix/current" ]] || current=$(cat "$prefix/current")
@@ -166,6 +180,7 @@ place_release() {
   fi
   place_launcher "$prefix" "$bin/house" ''
   if [[ -n "$turned" && -n "$current" && "$current" != "$VERSION" ]]; then
+    try_release "$prefix"
     record=$prefix/placed
   else
     rm -f "$prefix/placed" || refuse "Kit could not be placed in $prefix"

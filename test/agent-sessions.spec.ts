@@ -921,7 +921,7 @@ it('refuses a first message whose session this Kit already prompted when the har
   hosted.call({ kind: 'message', harness_session_id: stored, text: '@say two', first: true });
 
   expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI could not continue this chat', resume_refused: true });
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/new')).toHaveLength(1);
+  expect(await sessionsOpened(hosted)).toHaveLength(1);
 });
 
 it('refuses a first message whose resume the harness refuses for another reason than not holding the session, and opens no other session', async () => {

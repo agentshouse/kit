@@ -235,6 +235,9 @@ export class Agents {
   private readonly installs = new Map<string, object>();
   private readonly readings = new Map<string, Reading>();
   private readonly reads = new Map<string, number>();
+  private readonly asking = new Set<string>();
+  // The AIs whose provider refused a chat the sign-in this computer still holds, which the AI's own check cannot see, until a sign-in or an answer.
+  private readonly refused = new Set<string>();
   private sending: Promise<void> = Promise.resolve();
   private sent: string | null = null;
   private refreshing = 0;
@@ -253,7 +256,7 @@ export class Agents {
   }
 
   idle(): boolean {
-    return this.refreshing === 0 && this.updating === null;
+    return this.refreshing === 0 && this.updating === null && this.asking.size === 0;
   }
 
   harnessesWhole(): boolean {
@@ -342,6 +345,39 @@ export class Agents {
     return this.queue(kind, () => this.ensure(kind, signal, owner).finally(() => this.settle(kind, owner)), signal);
   }
 
+  startedSignedOut(kind: string): void {
+    if (this.readings.get(kind)?.signed_in === true) this.askAgain(kind);
+  }
+
+  turnSignedOut(kind: string): void {
+    const reading = this.readings.get(kind);
+    if (reading?.signed_in !== true || this.installs.has(kind)) return;
+    this.refused.add(kind);
+    this.update(kind, reading);
+  }
+
+  answered(kind: string): void {
+    if (this.readings.get(kind)?.signed_in !== false) return;
+    this.refused.delete(kind);
+    this.askAgain(kind);
+  }
+
+  signedInAgain(kind: string): void {
+    this.refused.delete(kind);
+  }
+
+  private askAgain(kind: string): void {
+    if (this.leaving || this.asking.has(kind) || this.installs.has(kind) || !this.desired.agents.includes(kind)) return;
+    this.asking.add(kind);
+    this.recheck(kind, AbortSignal.timeout(MODEL_READ_MS))
+      .catch(logged)
+      .finally(() => {
+        this.asking.delete(kind);
+        this.changed();
+      });
+    this.changed();
+  }
+
   async recheck(kind: string, signal: AbortSignal): Promise<void> {
     const known = this.readings.get(kind) ?? SIGNED_OUT;
     const owner = {};
@@ -381,7 +417,7 @@ export class Agents {
   }
 
   private hold(kind: string, reading: Reading): void {
-    this.readings.set(kind, reading);
+    this.readings.set(kind, this.refused.has(kind) ? { ...reading, ...SIGNED_OUT } : reading);
     this.installs.delete(kind);
   }
 
@@ -511,6 +547,7 @@ export class Agents {
   }
 
   private async load(kind: string): Promise<void> {
+    this.refused.delete(kind);
     await this.examine(kind, SIGNED_OUT, offer);
     await this.report();
   }
