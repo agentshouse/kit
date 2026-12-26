@@ -2564,11 +2564,10 @@ export class LocalCopies {
     return Math.max(this.owner.quiet.until, own);
   }
 
-  private nextUnread(): string | undefined {
+  private nextUnread(now: number): string | undefined {
     const chats = new Set([...this.places.values()].map(({ room }) => room));
     const order = (ref: string) => [this.awaited.has(ref) ? 0 : 1, this.ahead.has(ref) ? 0 : 1, chats.has(ref) ? 0 : 1, this.unheard.get(ref)?.last ?? 0, this.instructedFrom.has(ref) ? 1 : 0];
     const before = (left: number[], right: number[]) => left.map((value, index) => value - right[index]!).find((difference) => difference !== 0) ?? 0;
-    const now = Date.now();
     return [...this.unread]
       .filter((ref) => this.readFrom(ref) <= now)
       .map((ref) => ({ ref, place: order(ref) }))
@@ -2577,7 +2576,8 @@ export class LocalCopies {
 
   private readUnread(): void {
     clearTimeout(this.readTimer);
-    for (let ref = this.nextUnread(); ref !== undefined; ref = this.nextUnread()) {
+    const now = Date.now();
+    for (let ref = this.nextUnread(now); ref !== undefined; ref = this.nextUnread(now)) {
       const beside = this.awaited.has(ref) && this.reading.since === null;
       if (this.readers >= INSTRUCTIONS_AT_ONCE && !beside) break;
       this.unread.delete(ref);
@@ -2592,7 +2592,6 @@ export class LocalCopies {
         });
     }
     if (this.unread.size === 0 && this.readers === 0) this.skillsReading = null;
-    const now = Date.now();
     const later = [...this.unread].map((ref) => this.readFrom(ref)).filter((time) => time > now);
     // The Rooms House refused are asked for again at the earliest time one of them may be.
     if (later.length > 0) this.readTimer = setTimeout(() => this.readUnread(), Math.min(...later) - now).unref();
