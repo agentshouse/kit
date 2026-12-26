@@ -157,12 +157,18 @@ export class ReadWait {
 export class Refused {
   cause = '';
   last = 0;
-  again = 0;
   // House told of the Room, or somebody waits for it, so it waits for its own time alone and not with the Kit.
   told = false;
   private named = false;
   private tried = 0;
   private since = 0;
+  private next = 0;
+  private grown = 0;
+
+  // The grown wait holds back only what Kit asks for by itself.
+  get again(): number {
+    return this.told ? this.next : Math.max(this.next, this.grown);
+  }
 
   noted(cause: string, wait: Wait, told: boolean): void {
     const now = Date.now();
@@ -170,7 +176,8 @@ export class Refused {
     this.named = wait.named !== null;
     [this.cause, this.last] = [cause, now];
     if (this.tried === 0) this.since = now;
-    this.again = now + Math.max(waitOf(wait, this.told ? SOON_MS : RETRY_FIRST_MS, this.tried), Math.min(RETRY_CAP_MS, (now - this.since) * REFUSED_PART));
+    this.next = now + waitOf(wait, this.told ? SOON_MS : RETRY_FIRST_MS, this.tried);
+    this.grown = now + Math.min(RETRY_CAP_MS, (now - this.since) * REFUSED_PART);
     this.tried++;
   }
 
@@ -182,7 +189,8 @@ export class Refused {
 
   over(): void {
     this.tried = 0;
-    this.again = 0;
+    this.next = 0;
+    this.grown = 0;
   }
 }
 
