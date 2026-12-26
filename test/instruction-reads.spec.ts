@@ -374,26 +374,31 @@ it('reads Rooms told of a second apart again in one pass', async () => {
 
 it('starts the minute of a download at its first read, not at a wait before it', async () => {
   const clock = await clocked();
-  const { hosted, rooms } = await open(clock.hosting);
-  const compared = rooms.open[0]!;
-  const added = rooms.room('pantry');
-  added.instructions = SECOND;
-  // A Session starting in a Room whose AGENTS.md is gone holds that Room while it reads it again.
-  const reading = held(hosted, compared);
-  await unmarked(compared.repository);
-  await rm(join(compared.repository, 'AGENTS.md'));
-  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: compared.ref, name: 'Plan' });
-  await reading.reached();
-  rooms.open = [...rooms.open, added];
-  const downloading = rooms.download([]);
+  const { hosted, rooms, garden, notes } = await staged(clock.hosting);
+  await rooms.download([garden, notes]);
+  notes.instructions = SECOND;
+  await unmarked(garden.repository);
+  await rm(join(garden.repository, 'a.md'));
+  const released = Promise.withResolvers<void>();
+  let holding = false;
+  rooms.answeringEnumerate = () => {
+    holding = true;
+    return released.promise;
+  };
+  hosted.call({ kind: 'open', session_id: 'agent-session-1', agent_id: 'agent-1', room_ref: garden.ref, name: 'Plan' });
+  await until(() => holding || undefined);
+  const [asked, before] = [selections(hosted), roomRootReads(hosted).length];
+  const downloading = rooms.download([garden, notes]);
+  await until(() => selections(hosted) > asked || undefined);
   await settle();
+  expect(roomRootReads(hosted)).toHaveLength(before);
 
   await clock.shift(120_000);
-  reading.release();
+  released.resolve();
   await hosted.result(lastCall());
 
   expect((await downloading).stdout).not.toContain('took a minute');
-  await shows(added, SECOND);
+  expect(await text(notes)).toContain(SECOND);
 });
 
 const UNAVAILABLE = () => new ProtocolRefusal(503, { code: -32000, message: 'house_unavailable: try again', data: { code: 'house_unavailable', retryable: true } });
