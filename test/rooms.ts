@@ -5,9 +5,9 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { onTestFinished } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import { stringify } from 'yaml';
-import type { Answer, Received } from './double.ts';
+import { settle, until, type Answer, type Received } from './double.ts';
 import { ProtocolRefusal, type Hosted, type ToolResult } from './environment.ts';
 import { accountOf, cleared, stop } from './kit.ts';
 import { uploadTool, type Store } from './store.ts';
@@ -1083,6 +1083,21 @@ function readsRoomRoot(received: Received): boolean {
 
 export function roomRootReads(hosted: Hosted): string[] {
   return hosted.mcp.filter(readsRoomRoot).map((received) => (received.body as { params: { arguments: { path: string } } }).params.arguments.path);
+}
+
+// House refuses three calls in a row that Kit makes by itself, so that Kit sends nothing more until the seconds named are over, not even for a notice.
+export async function heldBack(hosted: Hosted, rooms: Rooms, seconds: number, first: () => Promise<void> = async () => undefined): Promise<void> {
+  const noticed = (ref: string) => hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: ref });
+  const sent = () => hosted.mcp.length + hosted.house.requests.filter(({ path }) => path === '/kit/local-copies/selection/read' || path.startsWith('/kit/door/')).length;
+  rooms.refusesSelections = Array.from({ length: 3 }, () => ({ status: 503, body: { error: { ...OVERLOADED.error, retry_after: seconds } } }));
+  await first();
+  for (const ref of ['r_one', 'r_two', 'r_three']) noticed(ref);
+  await until(() => rooms.refusesSelections.length === 0 || undefined);
+  await settle();
+  const before = sent();
+  noticed('r_four');
+  await settle();
+  expect(sent()).toBe(before);
 }
 
 export function fileCalls(hosted: Hosted): Received[] {

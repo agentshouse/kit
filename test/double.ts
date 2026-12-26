@@ -19,6 +19,7 @@ export interface Received {
   headers: IncomingHttpHeaders;
   body: unknown;
   port: number;
+  at: number;
 }
 
 export interface Answer {
@@ -273,6 +274,7 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
         headers: request.headers,
         body,
         port: request.socket.remotePort!,
+        at: Date.now(),
       };
       requests.push(received);
       const answered: Answer =
@@ -321,6 +323,7 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
       headers: request.headers,
       body: null,
       port: request.socket.remotePort!,
+      at: Date.now(),
     };
     requests.push(received);
     const refusing = routes.find((candidate) => candidate.method === 'UPGRADE');

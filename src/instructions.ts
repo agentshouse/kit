@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Bridge } from './bridge.ts';
 import { linkedOut } from './files.ts';
 import { houseFolder, workspaceRoot } from './home.ts';
-import { environmentTool } from './mcp.ts';
+import { environmentTool, StillBusy, Unsettled } from './mcp.ts';
 
 const EVERY_ROOM = { handle: 'private', path: 'my-instructions-for-every-room.md' };
 
@@ -16,6 +16,7 @@ function environment(until?: number): Pick<Bridge, 'tool'> {
       try {
         return { content: [{ type: 'text', text: await environmentTool(name, args, until) }] };
       } catch (error) {
+        if (error instanceof StillBusy || error instanceof Unsettled) throw error;
         return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
       }
     },
