@@ -1,5 +1,6 @@
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
 import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
@@ -219,6 +220,7 @@ it('starts reading no further Room once a download has read instructions for a m
 });
 
 const BUSY_LONG = 'house_overloaded: House is busy and changed nothing; call again in 61 s\n';
+const BUSY_HALF_A_MINUTE = 'house_overloaded: House is busy and changed nothing; call again in 30 s\n';
 const BUSY_BRIEFLY = 'house_overloaded: House is busy and changed nothing; call again in 3 s\n';
 
 const answeringBusy = (text: string) => () => ({ isError: true, content: [{ type: 'text' as const, text }] });
@@ -245,19 +247,18 @@ it('reads the Rooms owed a read after the lag in one pass', async () => {
   expect(selections(hosted) - asked).toBe(1);
 }, 40_000);
 
-it('asks once at a pass after one House was too busy for, rather than for a minute again', async () => {
+it('asks once for a read House was too busy for, and then for no other Room, rather than for a minute again', async () => {
   const { hosted, rooms } = await open();
-  hosted.tools.info = answeringBusy(BUSY_BRIEFLY);
-  let before = roomRootReads(hosted).length;
+  hosted.tools.info = answeringBusy(BUSY_HALF_A_MINUTE);
+  const before = roomRootReads(hosted).length;
   told(hosted, rooms.open[0]!);
   await until(() => roomRootReads(hosted).length > before || undefined);
-  before = roomRootReads(hosted).length;
+  await settle();
 
-  told(hosted, rooms.open[0]!);
-  await until(() => roomRootReads(hosted).length > before || undefined);
+  told(hosted, rooms.open[1]!);
   await new Promise((resolve) => setTimeout(resolve, 2_000));
 
-  expect(roomRootReads(hosted).length - before).toBe(1);
+  expect(readSince(hosted, before)).toEqual([rooms.open[0]!.root]);
 });
 
 it('reads the Rooms a busy House left once it has room again, with no notice and no download', async () => {
@@ -403,23 +404,82 @@ it('starts the minute of a download at its first read, not at a wait before it',
 
 const UNAVAILABLE = () => new ProtocolRefusal(503, { code: -32000, message: 'house_unavailable: try again', data: { code: 'house_unavailable', retryable: true } });
 
+async function busyFromRestart(hosted: Hosted): Promise<void> {
+  hosted.tools.info = answeringBusy(BUSY_LONG);
+  const before = roomRootReads(hosted).length;
+  await hosted.restart();
+  await until(() => roomRootReads(hosted).length > before || undefined);
+  await settle();
+}
+
+it('asks afresh at a new connection, whatever time House named before it', async () => {
+  const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  await busyFromRestart(hosted);
+  hosted.tools.info = info;
+  for (const room of rooms.open) room.instructions = SECOND;
+
+  hosted.house.connections.at(-1)!.close(1012, 'deploy');
+
+  for (const room of rooms.open) await shows(room, SECOND, 25_000);
+}, 40_000);
+
 it('takes a busy answer after a new connection as the first one, however long House was away', async () => {
   const clock = await clocked();
   const { hosted, rooms } = await open(clock.hosting);
   const info = hosted.tools.info!;
-  hosted.tools.info = answeringBusy(BUSY_LONG);
-  await rooms.download([]);
+  await busyFromRestart(hosted);
   await clock.shift(3_600_000);
   hosted.tools.info = answeringBusy(BUSY_BRIEFLY);
   rooms.open[0]!.instructions = SECOND;
   const before = roomRootReads(hosted).length;
-  hosted.connection.close(1012, 'deploy');
+  hosted.house.connections.at(-1)!.close(1012, 'deploy');
   await until(() => roomRootReads(hosted).length > before || undefined);
   await new Promise((resolve) => setTimeout(resolve, 2_000));
 
   hosted.tools.info = info;
 
   await shows(rooms.open[0]!, SECOND, 25_000);
+}, 40_000);
+
+it('reads a Room that had got no answer for an hour as soon as there is a new connection', async () => {
+  const clock = await clocked();
+  const { hosted, rooms } = await open(clock.hosting);
+  const info = hosted.tools.info!;
+  const silent = rooms.open[0]!;
+  silent.instructions = SECOND;
+  let unanswered = 0;
+  hosted.tools.info = (args, request) => {
+    if (args.path !== silent.root) return info(args, request);
+    unanswered++;
+    throw UNAVAILABLE();
+  };
+  for (const away of [0, 3_600_000]) {
+    if (away > 0) await clock.shift(away);
+    const before = unanswered;
+    told(hosted, silent);
+    await until(() => unanswered > before || undefined);
+    await settle();
+  }
+  hosted.tools.info = info;
+
+  hosted.house.connections.at(-1)!.close(1012, 'deploy');
+
+  await shows(silent, SECOND, 25_000);
+}, 40_000);
+
+const SLOW_LOOKS = ['--import', fileURLToPath(new URL('./slow-looks.ts', import.meta.url))];
+
+it('reads on once the time House named is over, however long the Kit takes between two looks at the clock', async () => {
+  const { hosted, rooms } = await open({ node: SLOW_LOOKS });
+  const info = hosted.tools.info!;
+  for (const room of rooms.open) room.instructions = SECOND;
+  let refused = 0;
+  hosted.tools.info = (args, request) => (refused++ < 2 ? answeringBusy(BUSY_BRIEFLY)() : info(args, request));
+
+  await hosted.restart();
+
+  for (const room of rooms.open) await shows(room, SECOND, 25_000);
 }, 40_000);
 
 it('waits no longer after several notices in one short busy spell', async () => {
@@ -455,7 +515,7 @@ it('tries a call of a download that got no answer once more, and goes on reading
   for (const room of rooms.open) expect(await text(room)).toContain(SECOND);
 });
 
-it('reads the Rooms that got no answer last time after the others, so two of them hold none back', async () => {
+it('reads the other Rooms in a download in which the first two got no answer', async () => {
   const { hosted, rooms } = await open();
   const info = hosted.tools.info!;
   const silent = rooms.open.slice(0, 2);
@@ -465,7 +525,6 @@ it('reads the Rooms that got no answer last time after the others, so two of the
   };
   for (const room of rooms.open) room.instructions = SECOND;
 
-  await rooms.download([]);
   await rooms.download([]);
 
   for (const room of rooms.open.slice(2)) expect(await text(room)).toContain(SECOND);
@@ -501,8 +560,7 @@ it('starts the wait afresh after a pass in which some Rooms answered and one did
   const clock = await clocked();
   const { hosted, rooms } = await open(clock.hosting);
   const info = hosted.tools.info!;
-  hosted.tools.info = answeringBusy(BUSY_LONG);
-  await rooms.download([]);
+  await busyFromRestart(hosted);
   await clock.shift(3_600_000);
   for (const room of rooms.open) room.instructions = SECOND;
   const busy = rooms.open[2]!;
