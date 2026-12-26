@@ -283,21 +283,22 @@ it.each([
 }, 90_000);
 
 it('reads each Room once after a restart, however many notices of another Room arrive meanwhile', async () => {
-  const { hosted, made } = await staged(4);
+  const { hosted, made } = await staged(40);
   const info = hosted.tools.info!;
   hosted.tools.info = async (args, request) => {
-    await delay(500);
+    await delay(100);
     return info(args, request);
   };
   const before = roomRootReads(hosted).length;
   await hosted.restart();
-  for (let sent = 0; sent < 20; sent++) {
+  for (let sent = 0; sent < 140; sent++) {
     noticed(hosted, made[0]!);
-    await delay(300);
+    // Forty milliseconds between notices let a read start within many of the passes.
+    await delay(40);
   }
 
   const reads = roomRootReads(hosted).slice(before);
-  for (const room of made.slice(1)) expect(reads.filter((path) => path === room.root)).toHaveLength(1);
+  expect(made.slice(1).map((room) => reads.filter((path) => path === room.root).length)).toEqual(made.slice(1).map(() => 1));
 }, 60_000);
 
 it("keeps the AGENTS.md it wrote for a Room it holds no copy of where it ends while another Room is still read", async () => {

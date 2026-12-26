@@ -1,7 +1,7 @@
 import { KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wire';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { ServerResponse } from 'node:http';
+import type { ClientRequest, ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseDocument } from 'yaml';
 import { retryDelay } from './api.ts';
@@ -156,6 +156,10 @@ export function heardWaiting<T>(response: ServerResponse, work: () => Promise<T>
   return waiting.run(() => {
     if (!response.headersSent) response.writeProcessing();
   }, work);
+}
+
+export function tellsWaiting(sent: ClientRequest): void {
+  sent.once('information', () => process.stderr.write('house: House is busy; this waits and asks again\n'));
 }
 
 export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until = Date.now() + BUSY_MS): Promise<string> {

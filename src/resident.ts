@@ -76,11 +76,11 @@ async function serveOwner(lock: DatabaseSync, copies: LocalCopies, waits: RunWai
         const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, under } = JSON.parse(text) as { attachments?: boolean; max_size?: number; under?: string };
         answered = await heardWaiting(response, () => copies.download(copies.owner, { attachments, maxSize, under }));
       } else if (request.url === UPDATE_PATH) {
-        const written = await environmentWrite(copies, JSON.parse(text) as Updating);
+        const written = await heardWaiting(response, () => environmentWrite(copies, JSON.parse(text) as Updating));
         response.writeHead(written.status, { 'content-type': 'application/json' }).end(written.text);
         return;
       } else if (request.url === '/settings') {
-        const applied = await settling.settle(JSON.parse(text) as SettingsChange);
+        const applied = await heardWaiting(response, () => settling.settle(JSON.parse(text) as SettingsChange));
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(applied), () => settling.answered(applied));
         return;
       } else {

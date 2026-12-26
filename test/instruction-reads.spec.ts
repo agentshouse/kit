@@ -338,7 +338,7 @@ it('wakes again after a pass House refused before it reached any Room', async ()
   await shows(garden, SECOND, 25_000);
 }, 40_000);
 
-it('stops asking once House cannot answer a Room, and reads the Rooms left once it can', async () => {
+it('asks no more than twice for each Room House cannot answer, and reads them once it can', async () => {
   const { hosted, rooms } = await open();
   const info = hosted.tools.info!;
   hosted.tools.info = () => {
@@ -349,8 +349,7 @@ it('stops asking once House cannot answer a Room, and reads the Rooms left once 
 
   await rooms.download([]);
 
-  // Two Rooms are read at once, and a download tries each once more.
-  expect(roomRootReads(hosted).length - before).toBeLessThanOrEqual(4);
+  expect(roomRootReads(hosted).length - before).toBe(2 * rooms.open.length);
   hosted.tools.info = info;
   await shows(rooms.open[0]!, SECOND, 25_000);
 }, 40_000);
@@ -511,15 +510,22 @@ it('starts the wait afresh after a pass in which some Rooms answered and one did
 
 it('asks first for the Rooms that got no answer longest ago, once every Room has got none', async () => {
   const { hosted, rooms } = await open();
+  const info = hosted.tools.info!;
+  const silent = rooms.open.slice(0, 2).map((room) => room.root);
+  hosted.tools.info = (args, request) => {
+    if (silent.includes(String(args.path))) throw UNAVAILABLE();
+    return info(args, request);
+  };
+  await rooms.download([]);
   hosted.tools.info = () => {
     throw UNAVAILABLE();
   };
-  for (let download = 0; download < 4; download++) await rooms.download([]);
+  await rooms.download([]);
   const before = roomRootReads(hosted).length;
 
   await rooms.download([]);
 
-  expect([...new Set(readSince(hosted, before))]).toEqual(rooms.open.slice(2, 4).map((room) => room.root).sort());
+  expect([...new Set(roomRootReads(hosted).slice(before))].slice(4).sort()).toEqual(silent.sort());
 });
 
 it('asks once for a read House ran out of time for, at a download too', async () => {
@@ -529,8 +535,7 @@ it('asks once for a read House ran out of time for, at a download too', async ()
 
   await rooms.download([]);
 
-  // Two Rooms are read at once.
-  expect(roomRootReads(hosted).length - before).toBe(2);
+  expect(roomRootReads(hosted).length - before).toBe(rooms.open.length);
 });
 
 it('tries a call that got no answer no second time once the minute of a download is over', async () => {

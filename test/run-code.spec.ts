@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
 import { GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
-import { temporaryDirectory } from './kit.ts';
+import { cleared, temporaryDirectory } from './kit.ts';
 import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
 const LIST = 'rooms/notebook/settings/repositories.md';
@@ -433,4 +433,46 @@ it("removes no worktree and no branch where a Run's Session is deleted or its pr
   });
   expect(existsSync(workspace)).toBe(false);
   expect(await readdir(repositories(hosted))).toEqual(['app', 'app.worktrees']);
+});
+
+it.each<[string, (notes: Room) => Promise<void>]>([
+  ['', async () => undefined],
+  [", its Room's folder gone meanwhile", (notes) => cleared(notes.repository)],
+])('opens a Run again after it was killed while Git fetched for its new worktree%s', async (_meanwhile, meanwhile) => {
+  const { hosted, notes } = await staged([CLAUDE]);
+  const from = await origin();
+  const clone = cloned(hosted, from.url);
+  listed(hosted, listing([{ url: from.url }]));
+  const slow = join(dirname(from.url), 'slow-upload-pack');
+  await writeFile(slow, `#!/bin/sh\ntouch ${slow}.began\nsleep 3\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  git(clone, 'config', 'remote.origin.uploadpack', slow);
+  const open = () => opened(hosted, 1, notes, 'review-1', { url: from.url, code: { kind: 'new_worktree' } });
+
+  const opening = open();
+  await until(() => existsSync(`${slow}.began`));
+  await meanwhile(notes);
+  await killed(hosted, 1);
+
+  expect(await opening).toEqual({ refused: expect.any(String) });
+  expect(await open()).toEqual({ harness_session_id: expect.any(String) });
+  expect(worktrees(clone)).toHaveLength(2);
+});
+
+it("ends at once a Run killed while its opening waits for the Room's list of repositories", async () => {
+  const { hosted, notes } = await staged([CLAUDE]);
+  const from = await origin();
+  cloned(hosted, from.url);
+  let asked = false;
+  hosted.tools.shell = () => {
+    asked = true;
+    return new Promise(() => undefined);
+  };
+  const opening = opened(hosted, 1, notes, 'review-1', { url: from.url, code: { kind: 'new_worktree' } });
+  await until(() => asked || undefined);
+
+  const sent = Date.now();
+  await killed(hosted, 1);
+
+  expect(Date.now() - sent).toBeLessThan(5_000);
+  expect(await opening).toEqual({ refused: expect.any(String) });
 });
