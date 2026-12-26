@@ -575,26 +575,43 @@ it('steers a message that waits while the harness holds the failure of a turn Cl
   expect(await asked(hosted)).toEqual([CONTINUE, CONTINUE]);
 });
 
-it('steers a message that arrives while Claude Code runs a turn it started by itself into that turn once it has asked the turn to continue after its error', async () => {
+const CARRIES = '@say steered\n@gate on';
+
+it('goes on after the error of a turn Claude Code started by itself with the message that waited for its next step, and asks it to continue beside it', async () => {
   const hosted = await opened(CLAUDE);
-  hosted.watch(true);
-  await held(hosted, 'unscripted', '@gate steered\n@hidden\n@say after');
   hosted.call({ kind: 'message', text: itself(`@gate erring; @say before; @erred overloaded ${SAID}`), first: false });
   await until(() => started(hosted)[1]);
   await settle();
+  hosted.call({ kind: 'message', text: CARRIES, first: false });
+  const message = lastCall();
+  await logged(hosted, (entry) => entry.method === 'session/prompt' && entry.text === CARRIES);
+
+  await held(hosted, 'erring');
+  await logged(hosted, (entry) => entry.method === '_session/steering' && entry.text === CONTINUE);
+  await held(hosted, 'on');
+
+  const [, end] = await ends(hosted, 2);
+  expect(worked(end!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), textPart('steered')] });
+  expect(await hosted.result(message)).toEqual({});
+  await settle();
+  expect(ended(hosted)).toHaveLength(2);
+  expect(started(hosted)).toHaveLength(2);
+  expect(await asked(hosted)).toEqual([CARRIES]);
+  expect((await hosted.adapterLog()).filter(({ method }) => method === '_session/steering').map(({ text }) => text)).toEqual([CARRIES, CONTINUE]);
+});
+
+it('asks a turn Claude Code started by itself to continue after its error before it takes in a message that comes once it has asked', async () => {
+  const hosted = await opened(CLAUDE);
+  await held(hosted, 'unscripted', '@gate steered\n@hidden\n@say after');
+  hosted.call({ kind: 'message', text: itself(`@say before; @erred overloaded ${SAID}`), first: false });
+  await logged(hosted, (entry) => entry.method === 'session/prompt' && entry.text === CONTINUE);
 
   hosted.call({ kind: 'message', text: '@say steered', first: false });
-  const message = lastCall();
-  await logged(hosted, (entry) => entry.method === '_session/steering');
-  await held(hosted, 'erring');
-  await until(() => hosted.connection.oneWayCalls.some((oneWayCall) => JSON.stringify(oneWayCall.operation ?? {}).includes('"text":"steered"')));
+  expect(await hosted.result(lastCall())).toEqual({});
   await held(hosted, 'steered');
 
   const [, end] = await ends(hosted, 2);
   expect(worked(end!)).toEqual({ parts: [textPart('before'), retry(`${SAID} (try 1 of 3)`), textPart('steered'), textPart('after')] });
-  expect(await hosted.result(message)).toEqual({});
-  await settle();
-  expect(ended(hosted)).toHaveLength(2);
   expect(await asked(hosted)).toEqual([CONTINUE]);
 });
 

@@ -1,6 +1,6 @@
 import { agent, ndJsonStream, RequestError, type AgentContext, type PromptResponse } from '@agentclientprotocol/sdk';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -97,6 +97,14 @@ const collaborating = join(home, 'collaboration');
 let collaboration = existsSync(collaborating) ? readFileSync(collaborating, 'utf8') : undefined;
 const options = () => SESSION_OPTIONS[kind]!(models, model, effort, mode, collaboration);
 const cancelled = new Map<string, () => void>();
+type Entered = { with: 'step'; done(): void } | { with: 'next' | 'cancel' };
+interface OwnTurn {
+  queued: ((entered: Entered) => void) | null;
+  ended: PromiseWithResolvers<PromptResponse['stopReason']>;
+}
+const ownTurns = new Map<string, OwnTurn>();
+const claudeTurns = new Map<string, string>();
+const claudeRuns = new Set<string>();
 const prompting = new Set<string>();
 const lost = new Map<string, RequestError>();
 const turning = new Set<string>();
@@ -371,9 +379,13 @@ async function turnStarted(client: AgentContext, sessionId: string) {
     woken.add(sessionId);
     await client.notify('_x.ai/queue/changed', { sessionId, entries: [], runningPromptId: WAKE_PROMPT });
   } else if (kind === 'claude-agent-acp') {
+    const asyncTaskId = `autonomous-turn-${randomUUID()}`;
+    claudeTurns.set(sessionId, asyncTaskId);
+    claudeRuns.add(sessionId);
+    await claudeState(client, sessionId, 'running');
     await client.notify('session/update', {
       sessionId,
-      update: { sessionUpdate: 'tool_call', toolCallId: 'tool-later', title: 'Read the job output', status: 'pending' },
+      update: { sessionUpdate: 'async_task_spawned', asyncTaskId, name: 'Claude is working', taskType: 'turn', description: 'Claude Code started a turn without a prompt.' },
     });
   } else {
     await client.notify('session/update', {
@@ -383,8 +395,30 @@ async function turnStarted(client: AgentContext, sessionId: string) {
   }
 }
 
+async function lifecycle(client: AgentContext, sessionId: string, command_uuid: string, state: string) {
+  if (kind === 'claude-agent-acp') await client.notify('_claude/sdkMessage', { sessionId, message: { type: 'command_lifecycle', command_uuid, state } });
+}
+
+function enters(own: OwnTurn | undefined, entered: Entered): boolean {
+  if (own === undefined || own.queued === null) return false;
+  const queued = own.queued;
+  own.queued = null;
+  queued(entered);
+  return true;
+}
+
+async function claudeState(client: AgentContext, sessionId: string, state: string) {
+  await client.notify('_claude/sdkMessage', { sessionId, message: { type: 'system', subtype: 'session_state_changed', state } });
+}
+
+async function claudeTurnEnded(client: AgentContext, sessionId: string) {
+  const asyncTaskId = claudeTurns.get(sessionId);
+  if (claudeTurns.delete(sessionId)) await client.notify('session/update', { sessionId, update: { sessionUpdate: 'async_task_state_update', asyncTaskId, state: 'completed' } });
+}
+
 async function turnEnded(client: AgentContext, sessionId: string) {
   turning.delete(sessionId);
+  await claudeTurnEnded(client, sessionId);
   if (kind === 'grok-build') {
     const prompt = woken.delete(sessionId) ? { prompt_id: WAKE_PROMPT } : {};
     await client.notify('_x.ai/session_notification', {
@@ -396,6 +430,7 @@ async function turnEnded(client: AgentContext, sessionId: string) {
       sessionId,
       update: { sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount: 0, currency: 'USD' }, _meta: { '_claude/origin': { kind: 'task-notification' } } },
     });
+    if (claudeRuns.delete(sessionId)) await claudeState(client, sessionId, 'idle');
   } else {
     await client.notify('session/update', {
       sessionId,
@@ -490,6 +525,11 @@ async function directive(
     });
   }
   if (name === 'answer') return 'answered';
+  if (name === 'step') {
+    await new Promise<void>((done) => {
+      if (!enters(ownTurns.get(sessionId), { with: 'step', done })) done();
+    });
+  }
   // A hold keeps the turn running for the milliseconds its spec names, the time that spec stages something else in.
   if (name === 'hold') await new Promise((resolve) => setTimeout(resolve, Number(argument)));
   if (name === 'gate') {
@@ -538,9 +578,17 @@ async function directive(
     const [delay, ...script] = rest;
     // The harness starts a turn of its own the milliseconds its spec names after the prompted turn ends.
     setTimeout(async () => {
+      const own: OwnTurn = { queued: null, ended: Promise.withResolvers() };
+      if (kind === 'claude-agent-acp') ownTurns.set(sessionId, own);
       await turnStarted(client, sessionId);
-      for (const step of script.join(' ').split(';')) await directive(client, sessionId, step.trim());
+      let stopReason: PromptResponse['stopReason'] = 'end_turn';
+      for (const step of script.join(' ').split(';')) {
+        if ((await directive(client, sessionId, step.trim())) === 'cancelled') stopReason = 'cancelled';
+      }
+      ownTurns.delete(sessionId);
       await turnEnded(client, sessionId);
+      own.ended.resolve(stopReason);
+      enters(own, { with: 'next' });
     }, Number(delay));
   }
   if (name === 'unprompted') {
@@ -835,6 +883,7 @@ const app = agent({ name: 'adapter-double' })
   })
   .onNotification('session/cancel', ({ params }) => {
     log({ method: 'session/cancel', params });
+    enters(ownTurns.get(params.sessionId), { with: 'cancel' });
     cancelled.get(params.sessionId)?.();
     cancelled.delete(params.sessionId);
   })
@@ -908,6 +957,27 @@ const app = agent({ name: 'adapter-double' })
       prompting.delete(params.sessionId);
       return plan(client, params.sessionId);
     }
+    const command = randomUUID();
+    await lifecycle(client, params.sessionId, command, 'queued');
+    const own = ownTurns.get(params.sessionId);
+    if (own !== undefined) {
+      const entered = await new Promise<Entered>((resolve) => (own.queued = resolve));
+      if (entered.with === 'cancel') {
+        prompting.delete(params.sessionId);
+        await lifecycle(client, params.sessionId, command, 'cancelled');
+        return { stopReason: 'cancelled' };
+      }
+      if (entered.with === 'step') {
+        await claudeTurnEnded(client, params.sessionId);
+        await lifecycle(client, params.sessionId, command, 'started');
+        for (const line of directives(text)) await directive(client, params.sessionId, line);
+        entered.done();
+        const stopReason = await own.ended.promise;
+        prompting.delete(params.sessionId);
+        return { stopReason };
+      }
+    }
+    await lifecycle(client, params.sessionId, command, 'started');
     spent = {};
     try {
       if (appServer !== null) await turnStart(params.sessionId, text);

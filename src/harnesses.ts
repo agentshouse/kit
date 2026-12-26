@@ -26,6 +26,7 @@ export interface Harness {
   args(fullAccess: boolean): string[];
   reads: 'AGENTS.md' | 'CLAUDE.md' | null;
   compactWords: boolean;
+  promptJoinsOwnTurn: boolean;
   fullAccess: string | null;
   sessionMeta(bridge: string, name: string | null, code: string | null, launch: Launch): Record<string, unknown>;
   renames: string | null;
@@ -145,6 +146,7 @@ export const HARNESSES: Record<string, Harness> = {
     args: () => [],
     reads: 'AGENTS.md',
     compactWords: false,
+    promptJoinsOwnTurn: false,
     fullAccess: 'agent-full-access',
     sessionMeta: () => ({}),
     renames: null,
@@ -174,6 +176,7 @@ export const HARNESSES: Record<string, Harness> = {
     args: () => [],
     reads: 'CLAUDE.md',
     compactWords: true,
+    promptJoinsOwnTurn: true,
     fullAccess: 'bypassPermissions',
     sessionMeta: (bridge, name, code, { unable, autoCompact }) => ({
       claudeCode: {
@@ -210,6 +213,7 @@ export const HARNESSES: Record<string, Harness> = {
     args: (fullAccess) => ['--sandbox', 'off', 'agent', ...(fullAccess ? ['--always-approve'] : []), '--no-leader', 'stdio'],
     reads: null,
     compactWords: false,
+    promptJoinsOwnTurn: false,
     fullAccess: null,
     sessionMeta: (_bridge, _name, _code, { unable }) => (unable ? { askUserQuestion: false } : {}),
     renames: '_x.ai/session/rename',

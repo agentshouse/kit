@@ -1333,13 +1333,17 @@ it('steers a message into a turn whose question waits, and the question waits on
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
 });
 
+const ITSELF = '@itself 100 @gate self';
+const STEPPING = `${ITSELF}; @step; @say after`;
+
 it.each([
-  ['codex-acp', 'takes it into that turn', [{ text: '' }, { text: 'steered' }], ['@itself 100 @gate self']],
-  ['claude-agent-acp', 'has it sent as the next turn', [{ text: '' }, { text: '' }, { text: 'steered' }], ['@itself 100 @gate self', '@say steered']],
-])('lands a message that meets a turn %s started by itself after its prompt ended as the adapter answers its steer: %s', async (kind, _answer, turns, sent) => {
+  ['codex-acp', 'into that turn', ITSELF, [{ text: '' }, { text: 'steered' }], [ITSELF]],
+  ['claude-agent-acp', "into that turn at the harness's next step", STEPPING, [{ text: '' }, { text: 'steeredafter' }], [STEPPING, '@say steered']],
+  ['claude-agent-acp', 'as the next turn where that turn takes no further step', ITSELF, [{ text: '' }, { text: '' }, { text: 'steered' }], [ITSELF, '@say steered']],
+])('lands a message that meets a turn %s started by itself after its prompt ended %s', async (kind, _where, script, turns, sent) => {
   const hosted = await opened(kind);
   const release = gated(hosted, 'self');
-  hosted.call({ kind: 'message', text: '@itself 100 @gate self', first: false });
+  hosted.call({ kind: 'message', text: script, first: false });
   await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start').length === 2);
 
   hosted.call({ kind: 'message', text: '@say steered', first: false });
@@ -1351,6 +1355,156 @@ it.each([
   expect(await hosted.result(message)).toEqual({});
   expect(await prompts(hosted)).toEqual(sent);
   expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
+});
+
+async function inOwnTurn(hosted: Hosted, script: string): Promise<string> {
+  hosted.call({ kind: 'message', text: `@itself 100 ${script}`, first: false });
+  const own = await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start')[1]);
+  await settle();
+  return idOf(own, 'turn');
+}
+
+function prompted(hosted: Hosted, text: string): Promise<unknown> {
+  return until(async () => (await prompts(hosted)).includes(text) || undefined);
+}
+
+function startsAfter(hosted: Hosted, before: number): unknown[] {
+  return hosted.turns.filter((turn) => turn.path === '/kit/turns/start').slice(before).map((turn) => without(turn, 'session', 'turn'));
+}
+
+it('tells House that a message went into a turn Claude Code started by itself once it has gone in, before the end of that turn', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const [step, over] = [gated(hosted, 'step'), gated(hosted, 'over')];
+  await inOwnTurn(hosted, '@gate step; @step; @gate over');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  const message = lastCall();
+  await prompted(hosted, '@say steered');
+  await settle();
+  expect(hosted.results.map((result) => idOf(result, 'call'))).not.toContain(message);
+
+  await step();
+
+  expect(await hosted.result(message)).toEqual({});
+  expect(endedTurns(hosted)).toHaveLength(1);
+  await over();
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'steered' }]);
+  expect(startsAfter(hosted, 1)).toEqual([{}]);
+});
+
+it('keeps a turn Claude Code started by itself open through the results of the jobs it answers together, and takes a message into it', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const placeholder = [
+    emit('_claude/sdkMessage', { message: { type: 'result', subtype: 'success', is_error: false, result: '', stop_reason: null, num_turns: 0, origin: { kind: 'task-notification' } } }),
+    emit('session/update', { update: { sessionUpdate: 'usage_update', used: 3, size: 9, cost: { amount: 0.1, currency: 'USD' }, _meta: { '_claude/origin': { kind: 'task-notification' } } } }),
+  ].join('; ');
+  const release = gated(hosted, 'step');
+  await inOwnTurn(hosted, `${placeholder}; @gate step; @step; @say after`);
+
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  await prompted(hosted, '@say steered');
+  await release();
+
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'steeredafter' }]);
+  await settle();
+  expect(startsAfter(hosted, 1)).toEqual([{}]);
+});
+
+it('names the message in the start of the turn it opens where the turn Claude Code started by itself took no further step', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const over = gated(hosted, 'over');
+  await inOwnTurn(hosted, '@gate over');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  const [message, named] = [lastCall(), lastMessage()];
+  await prompted(hosted, '@say steered');
+
+  await over();
+
+  expect(await hosted.result(message)).toEqual({});
+  expect(await ends(hosted, 3)).toEqual([{ text: '' }, { text: '' }, { text: 'steered' }]);
+  expect(startsAfter(hosted, 1)).toEqual([{}, { message_id: named }]);
+});
+
+it('takes the messages that arrive while Claude Code runs a turn it started by itself into that turn in the order they arrived, each written once', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const [step, over] = [gated(hosted, 'step'), gated(hosted, 'over')];
+  await inOwnTurn(hosted, '@gate step; @step; @gate over');
+  const calls = ['one', 'two', 'three'].map((text) => {
+    hosted.call({ kind: 'message', text: `@say ${text}`, first: false });
+    return lastCall();
+  });
+  await prompted(hosted, '@say one');
+  await settle();
+
+  await step();
+
+  for (const call of calls) expect(await hosted.result(call)).toEqual({});
+  await over();
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'onetwothree' }]);
+  expect((await prompts(hosted)).slice(1)).toEqual(['@say one']);
+  const steered = (await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text);
+  expect(steered).toEqual(['@say one', '@say two', '@say three']);
+});
+
+it('sends a message as the next turn where an Interrupt ends the turn Claude Code started by itself before it went in', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const turn = await inOwnTurn(hosted, '@say working; @wait');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  const [message, named] = [lastCall(), lastMessage()];
+  await prompted(hosted, '@say steered');
+  await settle();
+
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+
+  expect(await hosted.result(message)).toEqual({});
+  expect(await ends(hosted, 3)).toEqual([{ text: '' }, { text: 'working' }, { text: 'steered' }]);
+  expect(startsAfter(hosted, 1)).toEqual([{}, { message_id: named }]);
+});
+
+it('stops a message with the turn Claude Code started by itself where it went in before the Interrupt', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const turn = await inOwnTurn(hosted, '@gate step; @step; @wait');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  const message = lastCall();
+  await prompted(hosted, '@say steered');
+  await gated(hosted, 'step')();
+  expect(await hosted.result(message)).toEqual({});
+
+  hosted.call({ kind: 'interrupt', turn_id: turn });
+
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'steered' }]);
+  await settle();
+  expect(startsAfter(hosted, 1)).toEqual([{}]);
+  expect((await prompts(hosted)).slice(1)).toEqual(['@say steered']);
+});
+
+it('sends a message to the next process where the one that ran a turn Claude Code started by itself exits before it went in', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const exit = gated(hosted, 'exit');
+  await inOwnTurn(hosted, '@gate exit; @exit 1');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  const [message, named] = [lastCall(), lastMessage()];
+  await prompted(hosted, '@say steered');
+
+  await exit();
+
+  expect(await hosted.result(message)).toEqual({});
+  expect(await ends(hosted, 3)).toEqual([{ text: '' }, { failed: 'exited' }, { text: 'steered' }]);
+  expect(startsAfter(hosted, 1)).toEqual([{}, { message_id: named }]);
+});
+
+it('refuses a message with the kill of a Session whose turn Claude Code started by itself had not taken it', async () => {
+  const hosted = await opened('claude-agent-acp');
+  await inOwnTurn(hosted, '@wait');
+  hosted.call({ kind: 'message', text: '@say steered', first: false });
+  const message = lastCall();
+  await prompted(hosted, '@say steered');
+
+  hosted.call({ kind: 'kill' });
+
+  expect(await hosted.result(message)).toEqual({ refused: 'the chat was killed' });
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { failed: 'killed' }]);
+  await settle();
+  expect(startsAfter(hosted, 1)).toEqual([{}]);
 });
 
 it('holds two messages until Codex has answered the prompt of a turn it reported idle, then sends them, the next turn naming the first', async () => {

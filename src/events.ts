@@ -104,6 +104,7 @@ export type Event =
   | { kind: 'state'; state: Partial<SessionState> }
   | { kind: 'tokens'; tokens: Spent[] }
   | { kind: 'commands'; commands: AvailableCommand[] }
+  | { kind: 'prompt'; id: string; state: string }
   | { kind: 'options'; options: SessionConfigOption[] };
 
 type Counting = Kind | 'subagent' | 'plan';
@@ -403,7 +404,7 @@ abstract class Reader {
       case 'async_task_spawned':
         if (update.taskType === 'turn') {
           this.turns.add(update.asyncTaskId);
-          return [];
+          return [{ kind: 'started' }];
         }
         return this.spawned(update, parent);
       case 'async_task_progress':
@@ -618,6 +619,7 @@ class ClaudeReader extends Reader {
   private breakdown: readonly { readonly name: string; readonly tokens: number }[] = [];
   private stop: Stop | null = null;
   private resulted = false;
+  private unanswered = false;
 
   protected override answered(result: Fields | undefined): Event[] {
     if (result?._meta?.quota === undefined) return super.answered(result);
@@ -646,7 +648,7 @@ class ClaudeReader extends Reader {
 
   protected override update(update: Fields, parent: string | null): Event[] {
     if (update.sessionUpdate === 'notice' && update.title === JOB_STOPPED) return [];
-    if (update.sessionUpdate !== 'usage_update' || update.cost === undefined) return super.update(update, parent);
+    if (update.sessionUpdate !== 'usage_update' || update.cost === undefined || this.unanswered) return super.update(update, parent);
     return [...super.update(update, parent), ...this.cycleEnded()];
   }
 
@@ -660,15 +662,20 @@ class ClaudeReader extends Reader {
   protected override extension(message: Message): Event[] {
     if (message.method !== '_claude/sdkMessage') return [];
     const sdk = message.params!.message as Fields;
-    if (sdk.type === 'command_lifecycle') return sdk.wakeup_source === undefined ? [] : this.due(sdk.wakeup_source === 'schedule_wakeup');
+    if (sdk.type === 'command_lifecycle') {
+      return sdk.wakeup_source === undefined ? [{ kind: 'prompt', id: sdk.command_uuid, state: sdk.state }] : this.due(sdk.wakeup_source === 'schedule_wakeup');
+    }
     const speaking = this.tasks.get(sdk.agent_id);
     if (speaking !== undefined && typeof sdk.parent_tool_use_id === 'string') this.launches.set(sdk.parent_tool_use_id, speaking.key);
     if (sdk.subtype === 'session_state_changed') return sdk.state === 'idle' && this.resulted ? this.cycleEnded() : [];
     switch (sdk.type) {
       case 'result':
         this.resulted = true;
+        this.unanswered = false;
         if (startedItself(sdk)) {
           this.stop = null;
+          // Where several jobs end together, Claude Code reports a result of no turns for each but the last before the one turn that answers them all.
+          this.unanswered = sdk.num_turns === 0 && sdk.is_error !== true;
         } else {
           this.measured(sdk.model_usage_since_last_result);
           this.stop = sdk.stop_reason === 'refusal' ? 'refusal' : sdk.is_error === true ? null : 'end_turn';
