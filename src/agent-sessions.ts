@@ -378,6 +378,7 @@ class Turn {
   unheard = false;
   steered = false;
   stopped = false;
+  over = false;
   tries = 0;
   asking = false;
   failure: HarnessFailure | null = null;
@@ -1467,7 +1468,7 @@ export class AgentSessions {
 
   private async interrupt(agentSession: AgentSession, turnId: string): Promise<void> {
     const turn = [...agentSession.turns].find((held) => held.id === turnId);
-    if (turn === undefined) return;
+    if (turn === undefined || [...agentSession.turns].every((held) => held.over)) return;
     await this.cancel(agentSession);
     if (turn.prompted || agentSession.running?.work.runsTurn() !== false) return this.endStopped(agentSession);
     this.note(agentSession, { ended: turn.id });
@@ -1480,7 +1481,7 @@ export class AgentSessions {
     const open = [...agentSession.turns].filter((turn) => turn.stopped);
     if (running === null || open.length === 0) return;
     setTimeout(() => {
-      if (this.leaving || agentSession.running !== running || open.every((turn) => turn.ended)) return;
+      if (this.leaving || agentSession.running !== running || open.every((turn) => turn.ended || turn.over)) return;
       running.forced = true;
       running.adapter.kill();
     }, STOPPED_MS).unref();
@@ -1996,6 +1997,7 @@ export class AgentSessions {
     const running = agentSession.running!;
     agentSession.prompted = running.sessionId;
     agentSession.moves++;
+    turn.over = false;
     turn.unheard = true;
     this.answers(agentSession, running, turn, prompt, running.adapter.connection.agent.request('session/prompt', { sessionId: running.sessionId, prompt }));
   }
@@ -2083,7 +2085,7 @@ export class AgentSessions {
     return turn;
   }
 
-  private ended(agentSession: AgentSession, stop: Stop | null): void {
+  private ended(agentSession: AgentSession, stop: Stop | null, rests: boolean): void {
     const turn = agentSession.turn;
     if (turn === null) return;
     if (!turn.prompted && turn.failure !== null) {
@@ -2098,6 +2100,7 @@ export class AgentSessions {
       return;
     }
     if (stop !== null) return;
+    turn.over = rests;
     agentSession.reader?.closeTurn();
     agentSession.turn = null;
     this.changed(agentSession);
@@ -2214,7 +2217,7 @@ export class AgentSessions {
         this.started(agentSession);
         return;
       case 'ended':
-        this.ended(agentSession, event.stop);
+        this.ended(agentSession, event.stop, event.rests === true);
         return;
       case 'commands':
         this.commands(agentSession, event.commands);

@@ -1,4 +1,5 @@
 import type { Turn } from '@agentshouse/session-content';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { idOf, settle, until } from './double.ts';
@@ -77,4 +78,46 @@ it.each([CODEX, CLAUDE])('leaves a stopped %s turn whose process ends by itself 
   process.kill(first!.pid as number, 'SIGKILL');
 
   expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: 'exited' }]);
+});
+
+it('sends Codex nothing for a Stop once Codex has ended the answer its adapter still holds, and leaves its process', async () => {
+  const hosted = await hostedOn(CODEX, { node: FAST_STOPS });
+  hosted.call({ kind: 'message', text: '@say before\n@ended\n@gate reported', first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await settle();
+
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  // Half a second past the two this Kit gives a stopped turn shows that it did not end the process.
+  await delay(2_500);
+  expect(ended(hosted)).toEqual([]);
+  await gate(hosted, 'reported');
+  expect(await turns(hosted, 1)).toEqual([{ said: 'before', failed: undefined }]);
+  hosted.call({ kind: 'message', text: '@say after', first: false });
+  expect(await turns(hosted, 2)).toEqual([{ said: 'before', failed: undefined }, { said: 'after', failed: undefined }]);
+  const [first, second] = await prompted(hosted);
+  expect(second!.pid).toBe(first!.pid);
+  expect((await hosted.adapterLog()).filter((entry) => entry.method === 'session/cancel')).toEqual([]);
+});
+
+it('leaves the process of a stopped Codex turn whose answer Codex ended by itself as the Stop came, while its adapter still holds the turn', async () => {
+  const hosted = await hostedOn(CODEX, { node: FAST_STOPS });
+  hosted.call({ kind: 'message', text: '@say before\n@gate finish\n@ended\n@gate reported', first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await settle();
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+  expect(await hosted.result(lastCall())).toEqual({});
+  await until(async () => (await hosted.adapterLog()).some((entry) => entry.method === 'session/cancel'));
+  await gate(hosted, 'finish');
+
+  // Half a second past the two this Kit gives a stopped turn shows that it did not end the process.
+  await delay(2_500);
+  expect(ended(hosted)).toEqual([]);
+  await gate(hosted, 'reported');
+  await turns(hosted, 1);
+  hosted.call({ kind: 'message', text: '@say after', first: false });
+  await turns(hosted, 2);
+  const [first, second] = await prompted(hosted);
+  expect(second!.pid).toBe(first!.pid);
 });

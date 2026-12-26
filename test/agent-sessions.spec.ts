@@ -1949,8 +1949,8 @@ it("tells House in the session's state that no sub-agent runs once the process t
   await until(() => running(hosted).length > 2 && running(hosted).at(-1)!.length === 0);
 });
 
-it.each(['codex-acp', 'claude-agent-acp'])('cancels a turn %s reported ended before it answered its prompt when the owner interrupts it', async (kind) => {
-  const hosted = await opened(kind);
+it('cancels a turn Claude Code reported the end of a cycle of its own in before it answered its prompt when the owner interrupts it', async () => {
+  const hosted = await opened('claude-agent-acp');
   hosted.call({ kind: 'message', text: '@ended\n@wait', first: false });
   const turn = idOf(await until(() => hosted.turns.find((reported) => reported.path === '/kit/turns/start')), 'turn');
   await settle();
