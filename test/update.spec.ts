@@ -10,8 +10,8 @@ import { bridgeOf, hostKit, installHeld, lastCall, releasePrefix, userBin, type 
 import { MODELS } from './fixtures/harnesses/session-options.ts';
 import { BINS, updatesRun } from './harness.ts';
 import { accountOf, alive, entriesUnder, runKit, stop, temporaryHome } from './kit.ts';
-import { stopped } from './holders.ts';
-import { ADAPTED, callUpdate, deployed, PLACED, placing, released, serveOtherInterface, serveRelease, sha256 } from './release.ts';
+import { next, started, stopped } from './holders.ts';
+import { ADAPTED, callUpdate, deployed, PLACED, placing, released, releasedOnNode, runnable, serveOtherInterface, serveRelease, sha256 } from './release.ts';
 
 const LATER = '0.2.1-c000000000003';
 const OLDER = '0.2.0-c000000000001';
@@ -353,6 +353,75 @@ it.each([
   expect(await hosted.result('update-again')).toEqual({});
   expect(await hosted.kit.exited).toBe(1);
   expect(await current(hosted)).toBe(PLACED);
+});
+
+it.each([
+  ['load its service', 'resident --help', 'Library not loaded: libc++'],
+  ['read Kit home', 'settings', 'kit.json in Kit home holds no JSON'],
+])('answers with the reason and stays on its release, at its next start too, after it placed one that cannot %s here, and takes the next release', async (_unable, command, said) => {
+  const hosted = await hostKit();
+  await serveRelease(hosted, await releasedOnNode(PLACED, `failing at ${command}`, `[ "$*" != '${command}' ] || { echo '${said}' >&2; exit 1; }\n`));
+
+  callUpdate(hosted, 'update-unable', PLACED);
+
+  expect(await hosted.result('update-unable')).toEqual({ refused: `Kit ${PLACED} could not be placed: house ${command} fails there on this computer: ${said}` });
+  await settle();
+  expect(alive(hosted.kit.pid)).toBe(true);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, null]);
+
+  await next(hosted);
+
+  expect(alive(hosted.kit.pid)).toBe(true);
+  expect(await current(hosted)).toBe(KIT_RELEASE);
+  await serveRelease(hosted, await released(LATER));
+  callUpdate(hosted, 'update-later', LATER);
+
+  expect(await hosted.result('update-later')).toEqual({});
+  expect(await hosted.kit.exited).toBe(1);
+  expect(await current(hosted)).toBe(LATER);
+});
+
+it("names the error of a placed release whose own files do not load, not the lines Node.js prints after it", async () => {
+  const hosted = await hostKit();
+  await serveRelease(hosted, await runnable(PLACED, { without: 'src/refusals.ts' }));
+
+  callUpdate(hosted, 'update-unable', PLACED);
+
+  const { refused } = (await hosted.result('update-unable')) as { refused: string };
+  expect(refused).toMatch(/^Kit \S+ could not be placed: house resident --help fails there on this computer: Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module '\S+\/src\/refusals\.ts' imported from \S+$/u);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, null]);
+});
+
+it('stays on its release, at its next start too, where it is stopped while a release it places is tried', async () => {
+  const hosted = await hostKit();
+  const trying = join(hosted.home, 'trying');
+  await serveRelease(hosted, await releasedOnNode(PLACED, 'waiting at its trial', `[ "$*" != 'resident --help' ] || { : > '${trying}'; exec sleep 60; }\n`));
+  callUpdate(hosted, 'update-stopped', PLACED);
+  await until(() => access(trying).then(() => true, () => false));
+
+  await stopped(hosted);
+
+  expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, null]);
+
+  await started(hosted);
+
+  expect(alive(hosted.kit.pid)).toBe(true);
+  expect([await current(hosted), await waiting(hosted)]).toEqual([KIT_RELEASE, null]);
+});
+
+it("runs a placed release's own commands before it turns the link to it, leaving the Kit's settings as they were", async () => {
+  const hosted = await hostKit();
+  const log = join(await temporaryHome(), 'ran');
+  await serveRelease(hosted, await runnable(PLACED, { runs: `printf '%s %s\\n' "$(cat "$HOUSE_KIT_PREFIX/current")" "$*" >> '${log}'\n` }));
+  const settings = await readFile(join(hosted.home, 'kit.json'), 'utf8');
+
+  callUpdate(hosted, 'update-1', PLACED);
+
+  expect(await hosted.result('update-1')).toEqual({});
+  expect((await readFile(log, 'utf8')).replaceAll(/ \S+\/house-main\.ts/gu, '')).toBe(`${KIT_RELEASE} resident --help\n${KIT_RELEASE} settings\n`);
+  expect(await hosted.kit.exited).toBe(1);
+  expect(await current(hosted)).toBe(PLACED);
+  expect(await readFile(join(hosted.home, 'kit.json'), 'utf8')).toBe(settings);
 });
 
 it("turns the link at its next start where a Sandbox's stop ended the Kit before it ended for the release it placed, opening no Kit connection on the release before, so its loop starts the placed one", async () => {

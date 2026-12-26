@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { connect, type NetConnectOpts } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,12 +46,12 @@ export function released(version: string): Promise<Released> {
   return releasedOnNode(version, 'official');
 }
 
-export async function releasedOnNode(version: string, nodeBuild: string): Promise<Released> {
+export async function releasedOnNode(version: string, nodeBuild: string, runs = ''): Promise<Released> {
   const node = archive(`node ${nodeBuild}`, async (work) => {
     await mkdir(join(work, 'node-v24.22.1-linux-x64', 'bin'), { recursive: true });
     await writeFile(
       join(work, 'node-v24.22.1-linux-x64', 'bin', 'node'),
-      `#!/bin/sh\n# Node.js ${nodeBuild} build\nkit=$(sed -n 2p "$1")\nshift\nprintf '%s|%s|%s|%s|%s%s\\n' "$0" "$kit" "$*" "$NODE_USE_SYSTEM_CA" "$HOUSE_KIT_PREFIX" "\${HOUSE_KIT_COMMAND:+|$HOUSE_KIT_COMMAND}"\n`,
+      `#!/bin/sh\n# Node.js ${nodeBuild} build\nkit=$(sed -n 2p "$1")\nshift\n${runs}printf '%s|%s|%s|%s|%s%s\\n' "$0" "$kit" "$*" "$NODE_USE_SYSTEM_CA" "$HOUSE_KIT_PREFIX" "\${HOUSE_KIT_COMMAND:+|$HOUSE_KIT_COMMAND}"\n`,
       { mode: 0o755 },
     );
     return packed(work, 'node-v24.22.1-linux-x64');
@@ -73,15 +73,16 @@ export async function releasedOnNode(version: string, nodeBuild: string): Promis
   return { version, kit: packed(tree, 'lib', 'bin'), node: await node, adapters };
 }
 
-export async function runnable(version: string): Promise<Released> {
+export async function runnable(version: string, { runs = '', without }: { runs?: string; without?: string } = {}): Promise<Released> {
   const work = await temporaryHome();
   const node = join(work, 'node-v24.22.1-linux-x64');
   await mkdir(join(node, 'bin'), { recursive: true });
-  await writeFile(join(node, 'bin', 'node'), `#!/bin/sh\nexec ${process.execPath} "$@"\n`, { mode: 0o755 });
+  await writeFile(join(node, 'bin', 'node'), `#!/bin/sh\n${runs}exec ${process.execPath} "$@"\n`, { mode: 0o755 });
   const source = join(work, 'kit', 'lib', 'kit');
   await mkdir(source, { recursive: true });
   await mkdir(join(work, 'kit', 'bin'));
   await cp(join(KIT, 'src'), join(source, 'src'), { recursive: true });
+  if (without !== undefined) await rm(join(source, without));
   await symlink(join(KIT, 'node_modules'), join(source, 'node_modules'));
   const manifest = JSON.parse(await readFile(join(KIT, 'package.json'), 'utf8')) as { peerDependencies: Record<string, string> };
   await writeFile(join(source, 'package.json'), JSON.stringify({ ...manifest, version }));

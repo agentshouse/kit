@@ -1130,7 +1130,10 @@ export class AgentSessions {
     });
     bridge.catch(() => undefined);
     const session = this.start(agentSession, route, sessionId, empty, opened, opening);
-    session.catch(failed);
+    session.catch(async (error: unknown) => {
+      failed(error);
+      if (error instanceof NotStarted && error.message === SIGNED_OUT) this.kit.agents.startedSignedOut((await route).harness);
+    });
     const launch: Launch = { bridge, session };
     agentSession.launch = launch;
     void session
@@ -1907,6 +1910,7 @@ export class AgentSessions {
       (answer) => {
         this.took(turn);
         const failure = answeredFailure(answer);
+        if (failure === null && answer.stopReason !== 'cancelled') this.kit.agents.answered(running.route.harness);
         if (failure !== null) {
           this.errored(agentSession, turn, failedWith(failure), null);
         } else {
@@ -1921,6 +1925,7 @@ export class AgentSessions {
           return;
         }
         this.took(turn);
+        if (signedOut(error)) this.kit.agents.turnSignedOut(running.route.harness);
         const alone = agentSession.turns.size === 1 && agentSession.turns.has(turn) && agentSession.running === running;
         if (alone) {
           running.adapter.retire();

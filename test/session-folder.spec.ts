@@ -65,7 +65,7 @@ async function turn(hosted: Hosted, index: number, text: string, fields: Record<
 }
 
 async function logged(hosted: Hosted, method: string): Promise<Record<string, unknown>[]> {
-  return (await hosted.adapterLog()).filter((entry) => entry.method === method);
+  return (await hosted.adapterLog()).filter((entry) => entry.method === method && (entry.params as { cwd?: string } | undefined)?.cwd !== hosted.home);
 }
 
 async function cwds(hosted: Hosted, method: 'session/new' | 'session/resume'): Promise<unknown[]> {

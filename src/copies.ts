@@ -59,6 +59,7 @@ const NOT_READY = 'not ready yet; Kit copies it once House has built it';
 const PROVENANCE = '_provenance';
 const MEGABYTE = 1_000_000;
 const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 const ROOM_PATH_MAX = 4096;
 const ROOM_PATHS = /(?<=')rooms\/[^']+(?=')|(?<=")rooms\/[^"]+(?=")|(?<![\w/])rooms\/[^\s'"`;|&<>()]+/g;
 const KIT_IGNORES = ['.gitignore', '.ignore'];
@@ -188,12 +189,34 @@ export async function keptCopyNamed({ message, cwd }: Updating): Promise<boolean
   return false;
 }
 
-export function differingLines(message: Message, forwarded: Forwarded): string[] {
+export interface Replaced {
+  path: string;
+  revision: string;
+  arrived: number | null;
+}
+
+function since(ms: number): string {
+  const [count, unit] = ms < 2 * MINUTE_MS ? [ms / 1000, 'second'] : ms < 120 * MINUTE_MS ? [ms / MINUTE_MS, 'minute'] : ms < 2 * DAY_MS ? [ms / (60 * MINUTE_MS), 'hour'] : [ms / DAY_MS, 'day'];
+  const whole = Math.max(1, Math.floor(count));
+  return `${whole} ${unit}${whole === 1 ? '' : 's'} ago`;
+}
+
+// One line per document, since a script reads an answer's lines as YAML, which takes a name once.
+export function writtenLines(message: Message, forwarded: Forwarded, replaced: readonly Replaced[] = []): string[] {
   const answer = message.params.name === 'update' ? updateAnswer(forwarded) : { accepted: [] };
   if ('refused' in answer) return [];
-  return answer.accepted.flatMap(({ path, content, proposal }) =>
-    typeof content === 'string' && proposal === undefined ? [`${path}: the stored text differs from what you sent`] : [],
-  );
+  return answer.accepted.flatMap(({ path, revision, content, proposal }) => {
+    if (proposal !== undefined) return [];
+    const over = revision === null ? undefined : replaced.find((one) => one.path === path && one.revision !== revision);
+    const said = [...(typeof content === 'string' ? ['the stored text differs from what you sent'] : []), ...(over === undefined ? [] : [replacedVersion(over)])];
+    return said.length === 0 ? [] : [`${path}: ${said.join('; ')}`];
+  });
+}
+
+function replacedVersion({ path, revision, arrived }: Replaced): string {
+  const version = arrived === null ? `version ${revision}` : `the version that came here ${since(Date.now() - arrived)}`;
+  const { handle } = parseRoomPath(path)!;
+  return `this replaced ${version}; if you did not start from it, house info '{"path":"${rootOf(handle)}/${revision}"}' shows its text and who saved it`;
 }
 
 export const DEFAULT_MAX_SIZE = 10;
@@ -1028,6 +1051,8 @@ export class LocalCopies {
   private passed = Promise.withResolvers<{ among: Among; refused: boolean }>();
   private readonly conversionWaits = new Map<string, { text: string; failures: number; until: number }>();
   private privateRoom: string | null = null;
+  // The revision each document got from its last write through this Kit, and the Session or run that wrote it, null outside both.
+  private readonly wroteLast = new Map<string, { revision: string; by: string | null }>();
   private answering: Promise<unknown> = Promise.resolve();
   private readonly skillRecords = new Map<string, RoomSkillsRecord | typeof UNWRITTEN | null>();
   private reskilling: Promise<void> = Promise.resolve();
@@ -1704,6 +1729,33 @@ export class LocalCopies {
       return revision === undefined ? change : { ...change, base: revision };
     };
     return { ...message, params: { ...message.params, arguments: { ...given, changes: given.changes!.map(filled) } } };
+  }
+
+  async replacing(message: Message, based: Message, by: string | null): Promise<Replaced[]> {
+    const given = new Set(updateChanges(message));
+    const replaced: Replaced[] = [];
+    for (const change of updateChanges(based)) {
+      if (given.has(change) || change.op !== 'write') continue;
+      const { handle, path } = parseRoomPath(change.path)!;
+      const copy = this.copies.get(this.keptKey(this.recordedRoom(handle)!) ?? '');
+      if (copy === undefined) continue;
+      const last = this.wroteLast.get(`${copy.key}/${path}`);
+      if (by !== null && last?.by === by && last.revision === change.base) continue;
+      const arrived = await stat(join(copy.repository, path)).then(({ mtimeMs }) => mtimeMs, () => null);
+      replaced.push({ path: `${rootOf(copy.room_handle)}/${path}`, revision: String(change.base), arrived });
+    }
+    return replaced;
+  }
+
+  wrote(message: Message, forwarded: Forwarded, by: string | null): void {
+    const answer = message.params.name === 'update' ? updateAnswer(forwarded) : { accepted: [] };
+    if ('refused' in answer) return;
+    for (const { path, revision } of answer.accepted) {
+      const named = parseRoomPath(path);
+      const room = named === null ? null : this.recordedRoom(named.handle);
+      const key = room === null ? null : this.keptKey(room);
+      if (key !== null && revision !== null) this.wroteLast.set(`${key}/${named!.path}`, { revision, by });
+    }
   }
 
   async recorded(message: Message): Promise<Map<string, Before>> {

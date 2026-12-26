@@ -131,6 +131,78 @@ it("creates a document and replaces one with the text of the local file house wr
   expect(files['beds/new.md']!.revision).toBe(notes.revision('beds/new.md'));
 });
 
+function replacing(path: string, revision: string, room = 'notebook'): RegExp {
+  const call = `house info '{"path":"rooms/${room}/${revision}"}' shows its text and who saved it`;
+  return new RegExp(`^rooms/${room}/${path}: this replaced the version that came here \\d+ seconds? ago; if you did not start from it, ${call.replace(/[{}.]/g, '\\$&')}$`, 'm');
+}
+
+const REPLACED = 'this replaced';
+
+it("names in a Session's answer the version its write replaced where another writer saved it last, each document once, and says nothing of one the Session itself saved or created", async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const { bridge, folder } = await sessionIn(stage, notes);
+  const write = (path: string, content: string) => houseThrough(hosted, bridge, folder, 'update', updating([{ op: 'write', path: `rooms/notebook/${path}`, content }]));
+
+  const created = await write('new.md', 'mine\n');
+  const again = await write('new.md', 'mine, again\n');
+  await houseThrough(hosted, bridge, folder, 'update', updating([{ op: 'edit', path: 'rooms/notebook/new.md', find: 'again', replace: 'once more' }]));
+  const edited = await write('new.md', 'mine, after an edit\n');
+  for (const { status, stdout } of [created, again, edited]) {
+    expect(status).toBe(0);
+    expect(stdout).not.toContain(REPLACED);
+  }
+
+  const theirs = await house(hosted, '/', 'update', updating([{ op: 'write', path: 'rooms/notebook/new.md', content: 'theirs\n' }]));
+  expect(theirs.status).toBe(0);
+  const saved = notes.revision('new.md');
+  const over = await write('new.md', 'mine, over theirs\n');
+
+  expect(over).toMatchObject({ status: 0, stderr: '' });
+  expect(over.stdout).toMatch(replacing('new.md', saved));
+  expect(over.stdout.split(REPLACED)).toHaveLength(2);
+  expect(notes.history.get(saved)).toBe('theirs\n');
+  expect(await text(folder, 'new.md')).toBe('mine, over theirs\n');
+  expect((await write('new.md', 'mine, over mine\n')).stdout).not.toContain(REPLACED);
+});
+
+it("names the version a write replaced where a change of another computer brought it here, and says nothing where the call names its base", async () => {
+  const stage = await staged();
+  const { hosted, rooms, notes } = stage;
+  const { bridge, folder } = await sessionIn(stage, notes);
+  const draft = await drafted(stage, 'plan.md', 'mine\n');
+  const [first, second] = [notes.put('plan.md', 'theirs\n'), 'theirs, again\n'];
+  await rooms.download([notes]);
+
+  const over = await houseThrough(hosted, bridge, folder, 'write', 'rooms/notebook/plan.md', draft);
+  const base = notes.put('plan.md', second);
+  await rooms.download([notes]);
+  const named = await houseThrough(hosted, bridge, folder, 'update', updating([{ op: 'write', path: 'rooms/notebook/plan.md', content: 'mine, read\n', base }]));
+
+  expect(over.stdout).toMatch(replacing('plan.md', first));
+  expect(named.status).toBe(0);
+  expect(named.stdout).not.toContain(REPLACED);
+});
+
+it('names every version a write outside a Session replaced, and says it in one line with a text House merged', async () => {
+  const stage = await staged();
+  const { hosted, notes } = stage;
+  const draft = await drafted(stage, 'plan.md', 'one\ntwo\nthree\nfour\n');
+  const first = notes.revision('plan.md');
+
+  expect((await house(hosted, '/', 'write', 'rooms/notebook/plan.md', draft)).stdout).toMatch(replacing('plan.md', first));
+  const second = notes.revision('plan.md');
+  notes.put('plan.md', 'zero\none\ntwo\nthree\nfour\n');
+  await writeFile(draft, 'one\ntwo\nthree\nfour\nfive\n');
+
+  const merged = await house(hosted, '/', 'write', 'rooms/notebook/plan.md', draft);
+
+  expect(merged.stdout.split('\n').filter((line) => line.startsWith('rooms/notebook/plan.md: '))).toEqual([
+    expect.stringMatching(new RegExp(`^rooms/notebook/plan\\.md: the stored text differs from what you sent; this replaced the version that came here \\d+ seconds? ago; .*rooms/notebook/${second.replaceAll('.', '\\.')}"`)),
+  ]);
+  expect(await text(notes.repository, 'plan.md')).toBe('zero\none\ntwo\nthree\nfour\nfive\n');
+});
+
 it('sends the texts of the files a house update names beside a content as one batch, a relative file from its own folder', async () => {
   const stage = await staged();
   const { hosted, rooms, notes, drafts } = stage;
@@ -241,7 +313,7 @@ it('says that a text House merged differs from what was sent, the file holding t
   const merged = await house(hosted, '/', 'write', 'rooms/notebook/plan.md', draft);
 
   expect(merged).toMatchObject({ status: 0, stderr: '' });
-  expect(merged.stdout).toContain('rooms/notebook/plan.md: the stored text differs from what you sent\n');
+  expect(merged.stdout).toContain('rooms/notebook/plan.md: the stored text differs from what you sent; ');
   expect(await text(notes.repository, 'plan.md')).toBe('zero\none\ntwo\nthree\nfour\n');
   expect((await manifestOf(notes)).files['plan.md']!.revision).toBe(notes.revision('plan.md'));
 

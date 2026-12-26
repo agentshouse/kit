@@ -81,7 +81,7 @@ const USAGE =
   "usage: house <tool> ['<arguments as JSON>'], or house <tool> - to read them from stdin; house help <tool>: its arguments or its ops; house help <tool> <op>: an op's arguments";
 const WRITE_USAGE = 'usage: house write <path> <file>, <path> a Room path, rooms/<handle>/<path>, and <file> a local file of UTF-8 text';
 const WRITE =
-  'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
+  'write: sends the text of the local file <file> as the whole text of the document at the Room path <path>, as one "write" change of house update, with the same answer; in a Room whose files Kit keeps here it creates or replaces the document, Kit naming the revision it holds, and the stored text is in the Room\'s file when the command ends, the answer naming a version it replaced that this Session did not write last; in any other Room it only creates; a "write" change of house update takes "file", a local file, in place of "content" too';
 const UPLOAD_USAGE = `usage: house upload '{"file":"<local file>","path":"rooms/<handle>/<path>"}', adding "base", the revision it replaces, or house upload '{"path":"rooms/<handle>/<folder>"}' for the link where your User picks the files`;
 const UPLOAD =
   'upload: sends one local file to the Room path it names, or with no "file" prints the link where your User picks the files for that folder';
