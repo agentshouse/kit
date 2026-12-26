@@ -120,8 +120,14 @@ export async function redeem(house: string, code: string): Promise<void> {
 
 async function enrol(values: Chosen): Promise<{ house: string; environment: string }> {
   const rooms = chosenRooms(values.rooms, values['no-private']);
-  const enrolled = (await readEnrolment()) ?? (await readDisconnected());
-  const house = values.house ?? (await readBuilding()) ?? enrolled?.house ?? DEFAULT_HOUSE;
+  const held = await readEnrolment();
+  const enrolled = held ?? (await readDisconnected());
+  const building = await readBuilding();
+  const house = values.house ?? building ?? enrolled?.house ?? DEFAULT_HOUSE;
+  if (enrolled !== null && house !== enrolled.house && house !== building) {
+    const steps = [...(held === null ? [] : ['house logout']), `house connect --house ${house}`, 'house login'];
+    throw new Error(`this account's Kit is set up for ${enrolled.house}; to connect it to ${house}, run ${steps.join(', then ')}`);
+  }
   const remembered = values.environment === undefined && enrolled?.house === house ? enrolled.environment : undefined;
   const environment = values.environment ?? remembered;
   if (environment !== undefined && rooms.rooms !== undefined) {

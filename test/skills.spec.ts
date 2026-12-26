@@ -452,6 +452,9 @@ it("fills House's own Skills in again with the other Building's control origin w
   await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
   serveLogin(first, 'environment-one', 'ahk_first');
   await logIn(first, home, planted);
+  first.route('POST', '/kit/kits/log-out', () => ({ body: {} }));
+  expect(await runKit(['logout'], { HOME: accountOf(home) }).exited).toBe(0);
+  await writeFile(join(home, 'building.json'), JSON.stringify({ house: second.origin }));
   serveLogin(second, 'environment-two', 'ahk_second');
 
   const { exit } = await logIn(second, home, planted);
