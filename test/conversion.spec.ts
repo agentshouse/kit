@@ -7,7 +7,7 @@ import { until } from './double.ts';
 import { clocked, GIT_IDENTITY, hostKit, type Hosted } from './environment.ts';
 import { unmarked } from './kit.ts';
 import { asides } from './refused-writes.ts';
-import { digest, house, manifestOf, serveRooms, type Room } from './rooms.ts';
+import { digest, house, manifestOf, OVERLOADED, serveRooms, type Room } from './rooms.ts';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 const COVER = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 8, 0x45, 0x78, 0x69, 0x66]);
@@ -373,4 +373,23 @@ it('converts a copy an earlier Kit kept that records as text a file House holds 
   await until(async () => ((JSON.parse(await readFile(record, 'utf8')) as Record<string, unknown>).manifests === undefined ? true : undefined));
 
   expect((await manifestOf(room)).files['bank/statement.csv']).toEqual({ revision: statement, sha256: digest(bytes), bytes: bytes.length });
+});
+
+it('converts a copy an earlier Kit kept in a download a person asks for, whatever time House named to the Kit', async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const [notes, garden] = ['notebook', 'garden'].map((handle) => rooms.room(handle)) as [Room, Room];
+  const plan = notes.put('plan.md', 'one\n');
+  rooms.answered = [garden, notes];
+  await earlierCopy(hosted, notes, { 'plan.md': 'one\n' }, [[`plan.md=${plan}`]]);
+  notes.put('plan.md', 'one, later\n');
+  rooms.refusesDiscoveries = [{ status: 503, body: { error: { ...OVERLOADED.error, retry_after: 60 } } }];
+  await hosted.restart();
+  await until(() => rooms.refusesDiscoveries.length === 0 || undefined);
+
+  const sent = Date.now();
+  expect(await house(hosted, '/', 'download')).toMatchObject({ status: 0, stderr: '' });
+
+  expect(Date.now() - sent).toBeLessThan(10_000);
+  expect(await readFile(join(notes.repository, 'plan.md'), 'utf8')).toBe('one, later\n');
 });

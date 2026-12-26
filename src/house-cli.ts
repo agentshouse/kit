@@ -21,7 +21,7 @@ import { bridgeConnected, connected } from './bridge-wait.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Updating } from './copies.ts';
 import { ownerSocket } from './home.ts';
 import { fileDigest } from './manifest.ts';
-import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, UNANSWERED, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
+import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, tellsWaiting, UNANSWERED, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
 import { proxyUnlessRelayed } from './relay.ts';
 import { parse } from 'yaml';
@@ -140,7 +140,7 @@ async function bridged(path: string, body: unknown, to = socketPath!): Promise<s
         else reject(new Error(refused(path, answer.statusCode!, text, answer.headers['content-type'] === undefined)));
       });
     });
-    sent.once('information', () => process.stderr.write('house: House is busy; this waits and asks again\n'));
+    tellsWaiting(sent);
     sent.on('error', (error: NodeJS.ErrnoException) => reject(new Error(dropped(path, to, error.code))));
     sent.end(JSON.stringify(body));
   });

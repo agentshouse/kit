@@ -2,6 +2,7 @@ import { request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { received } from './bridge.ts';
 import { kitHome, ownerLock, ownerSocket } from './home.ts';
+import { tellsWaiting } from './mcp.ts';
 
 interface Running {
   pid: number;
@@ -30,6 +31,7 @@ export function askOwner<T>(path: string, body?: unknown): Promise<T | null> {
         }, reject);
       },
     );
+    tellsWaiting(sent);
     sent.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') resolve(null);
       else reject(error);

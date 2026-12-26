@@ -190,7 +190,7 @@ export async function moveIntoHouse(copies: LocalCopies): Promise<string | null>
 async function changeSkills(skills: KitSkills, copies: LocalCopies): Promise<void> {
   await writeConfiguration({ ...(await storedConfiguration()), skills });
   await placeSkills();
-  await copies.reskilled();
+  await copies.skillsChosen();
 }
 
 export async function applySettings(change: SettingsChange, kit: Working, copies: LocalCopies): Promise<Applied> {
