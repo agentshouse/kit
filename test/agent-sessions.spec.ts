@@ -10,7 +10,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { socketDirectory } from '../src/home.ts';
 import { ATTACHMENTS, asked, link } from './attachments.ts';
 import { idOf, settle, until, without, type Answer, type Received } from './double.ts';
-import { answersEnds, askedAgain, emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, releasePrefix, shelled, textPart, UNSTORED, userBin, type Hosted } from './environment.ts';
+import { answersEnds, askedAgain, emit, ENGINE, headOf, hostKit, installHeld, lastCall, lastMessage, outcome, releasePrefix, shelled, steers, textPart, UNSTORED, userBin, type Hosted } from './environment.ts';
 import { accountOf, alive, placeHostKey, runKit } from './kit.ts';
 
 const FAST_REPORTS = fileURLToPath(new URL('./fast-reports.ts', import.meta.url));
@@ -1016,7 +1016,7 @@ it.each(['codex-acp', 'claude-agent-acp'])('steers each message that reaches %s 
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'secondthirdfirst' }]);
   const log = await hosted.adapterLog();
-  expect(log.filter((entry) => entry.method === '_session/steering').map((entry) => entry.text)).toEqual(['@say second', '@say third']);
+  expect(await steers(hosted)).toEqual(['@say second', '@say third']);
   expect(log.filter((entry) => entry.method === 'session/cancel')).toEqual([]);
   expect(await prompts(hosted)).toEqual(['@gate first\n@say first']);
   await settle();
@@ -1035,7 +1035,7 @@ it.each(['codex-acp', 'claude-agent-acp'])('steers a message that waited while %
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'secondfirst' }]);
   expect(await prompts(hosted)).toEqual(['@gate first\n@say first']);
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text)).toEqual(['@say second']);
+  expect(await steers(hosted)).toEqual(['@say second']);
   const starts = hosted.turns.filter((turn) => turn.path === '/kit/turns/start');
   expect(starts.map((turn) => without(turn, 'session', 'turn'))).toEqual([{ message_id: first }]);
 });
@@ -1105,7 +1105,7 @@ it('steers a message again at the first event of a prompt Claude Code had not qu
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'earlysecondfirst' }]);
   expect(await prompts(hosted)).toEqual(['@say early\n@gate first\n@say first']);
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text)).toEqual(['@say second', '@say second']);
+  expect(await steers(hosted)).toEqual(['@say second', '@say second']);
 });
 
 it('holds every message that reaches Grok Build mid-turn, which takes none, until that turn ends and never ends the turn for one, one sent at once and one steered among them, then sends each as a turn of its own in the order they arrived', async () => {
@@ -1155,8 +1155,120 @@ it("holds the owner's command and House's compact message that reach Claude Code
 
   expect(await ends(hosted, 3)).toEqual([{ text: 'steeredfirst' }, { text: 'afterreviewed' }, { text: 'ok' }]);
   expect(await prompts(hosted)).toEqual(['@gate first\n@say first', '/review\n@gate review\n@say reviewed', '/compact Keep the plan']);
-  expect((await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text)).toEqual(['@say steered', '@say after']);
+  expect(await steers(hosted)).toEqual(['@say steered', '@say after']);
   expect(await hosted.result(command)).toEqual({});
+});
+
+it.each([
+  ['claude-agent-acp', '/compact'],
+  ['claude-agent-acp', '/compact Keep the plan'],
+  ['codex-acp', '/compact'],
+])('lets the compact %s runs for `%s` end by itself, and then sends the first message that arrived meanwhile as the next turn', async (kind, text) => {
+  const hosted = await opened(kind);
+  const release = gated(hosted, 'compacted');
+  const second = gated(hosted, 'second');
+  await writeFile(join(hosted.home, 'unscripted'), '@compact compacted');
+  hosted.call({ kind: 'message', text, first: false });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+
+  hosted.call({ kind: 'message', text: '@gate second\n@say second', first: false });
+  const waited = [lastCall()];
+  hosted.call({ kind: 'message', text: '@say third', first: false });
+  waited.push(lastCall());
+  await settle();
+  expect(await steers(hosted)).toEqual([]);
+  await release();
+
+  expect(await hosted.result(waited[0]!)).toEqual({});
+  expect(await hosted.result(waited[1]!)).toEqual({});
+  await second();
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'thirdsecond' }]);
+  expect(partsOf(endedTurns(hosted)[0]!)).toEqual([{ type: 'notice', kind: 'compaction', text: '' }]);
+  expect(await prompts(hosted)).toEqual([text, '@gate second\n@say second']);
+  expect(await steers(hosted)).toEqual(['@say third']);
+});
+
+it.each([
+  ['holds', 'codex-acp', 'one its owner began with a capital letter', { text: '/Compact' }],
+  ['holds', 'codex-acp', 'one its owner began with a space', { text: ' /compact' }],
+  ['holds', 'codex-acp', "House's own, which reaches it without its words", { text: '/compact Keep the plan', compact: true }],
+  ['holds', 'claude-agent-acp', "House's own with its words", { text: '/compact Keep the plan', compact: true }],
+  ['holds', 'claude-agent-acp', 'one that follows what House sent before it', { text: '/compact', recent: 'Anna: hello' }],
+  ['steers', 'claude-agent-acp', 'text that only begins as one', { text: '/compact, please' }],
+  ['steers', 'claude-agent-acp', 'one in a capital letter, which it does not take for its command', { text: '/Compact' }],
+  ['steers', 'codex-acp', 'one that follows what House sent before it, which it reads as text', { text: '/compact', recent: 'Anna: hello' }],
+])('%s the message that arrives while %s runs the turn of %s', async (does, kind, _which, call) => {
+  const hosted = await opened(kind);
+  const release = gated(hosted, 'go');
+  await writeFile(join(hosted.home, 'unscripted'), '@gate go\n@say first');
+  hosted.call({ kind: 'message', first: false, ...call });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+  const second = lastCall();
+  await settle();
+
+  expect(await steers(hosted)).toEqual(does === 'steers' ? ['@say second'] : []);
+  await release();
+  expect(await hosted.result(second)).toEqual({});
+  expect(await ends(hosted, does === 'steers' ? 1 : 2)).toEqual(does === 'steers' ? [{ text: 'secondfirst' }] : [{ text: 'first' }, { text: 'second' }]);
+});
+
+it('gives a message that waits for a compact back when its owner takes it out, and sends the next one after the compact', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const release = gated(hosted, 'compacted');
+  await writeFile(join(hosted.home, 'unscripted'), '@compact compacted');
+  hosted.call({ kind: 'message', text: '/compact', first: false });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+  const second = lastCall();
+  const waiting = lastMessage();
+  hosted.call({ kind: 'message', text: '@say third', first: false });
+
+  hosted.call({ kind: 'take_out', message_id: waiting });
+
+  expect(await hosted.result(lastCall())).toEqual({});
+  expect(await hosted.result(second)).toEqual({ refused: 'the message was taken out before it started' });
+  await release();
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'third' }]);
+  expect(await prompts(hosted)).toEqual(['/compact', '@say third']);
+});
+
+it.each([
+  ['claude-agent-acp', '@compact compacted', [{ text: '' }, { text: 'second' }], ['/compact', '@say second']],
+  ['codex-acp', '@compact compacted\n@sessionfailure provider_error The summary was refused', [{ text: 'secondok' }], ['/compact', 'The AI answered with an error. Continue where you stopped.']],
+])('lets a message that waited for a compact go in at once where the compact fails on %s', async (kind, script, turns, prompted) => {
+  const hosted = await opened(kind);
+  await writeFile(join(hosted.home, 'unscripted'), script);
+  hosted.call({ kind: 'message', text: '/compact', first: false });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+  const second = lastCall();
+  await settle();
+  expect(await steers(hosted)).toEqual([]);
+
+  await writeFile(join(hosted.home, 'unscripted'), '@hold 500\n@say ok');
+  await writeFile(join(hosted.home, 'compacted'), 'failed');
+
+  expect(await hosted.result(second)).toEqual({});
+  expect(await ends(hosted, turns.length)).toEqual(turns);
+  expect(await prompts(hosted)).toEqual(prompted);
+});
+
+it.each(['codex-acp', 'claude-agent-acp'])('ends the compact %s runs when its owner stops it, and sends the message that waited as the next turn', async (kind) => {
+  const hosted = await opened(kind);
+  await writeFile(join(hosted.home, 'unscripted'), '@compact never');
+  hosted.call({ kind: 'message', text: '/compact', first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  hosted.call({ kind: 'message', text: '@say second', first: false });
+  const second = lastCall();
+  await settle();
+
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+
+  expect(await hosted.result(second)).toEqual({});
+  expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'second' }]);
+  expect(await steers(hosted)).toEqual([]);
 });
 
 it("takes a waiting message out of the queue, which then never starts, and answers that it started one it already has", async () => {
@@ -1421,8 +1533,7 @@ it('takes the messages that arrive while Claude Code runs a turn it started by i
   await over();
   expect(await ends(hosted, 2)).toEqual([{ text: '' }, { text: 'onetwothree' }]);
   expect((await prompts(hosted)).slice(1)).toEqual(['@say one']);
-  const steered = (await hosted.adapterLog()).filter((entry) => entry.method === '_session/steering').map((entry) => entry.text);
-  expect(steered).toEqual(['@say one', '@say two', '@say three']);
+  expect(await steers(hosted)).toEqual(['@say one', '@say two', '@say three']);
 });
 
 it('sends a message as the next turn where an Interrupt ends the turn Claude Code started by itself before it went in', async () => {
