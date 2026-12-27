@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
@@ -304,16 +304,6 @@ it('keeps a Codex Session busy and its turn open once its stream stalls, until t
   hosted.call({ kind: 'kill' });
   await until(() => ended(hosted)[0]);
   await until(() => hosted.idles[2]);
-});
-
-it('starts Codex with its memory feature off on a Sandbox whatever the User’s configuration says', async () => {
-  const hosted = await opened('codex-acp', {
-    environment: { HOUSE_KIT_SANDBOX: '1' },
-    prepare: (home) => writeFile(join(home, 'codex-memories'), ''),
-  });
-
-  const started = (await readFile(join(hosted.home, 'app-server.log'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as string[]);
-  expect(started).toContainEqual(['app-server', '--disable', 'memories']);
 });
 
 it('reports a Codex Session idle once its turn ends, even with its memory feature on', async () => {

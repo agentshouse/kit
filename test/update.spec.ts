@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { HARNESSES, KIT_RELEASE, adapterArchive } from '../src/harnesses.ts';
 import { HOLDER_INTERFACE } from '../src/holder-interface.ts';
-import { idOf, settle, until } from './double.ts';
+import { idOf, settle, startProxy, until, variables } from './double.ts';
 import { bridgeOf, hostKit, installHeld, lastCall, releasePrefix, UNSTORED, userBin, type Hosted } from './environment.ts';
 import { MODELS } from './fixtures/harnesses/session-options.ts';
 import { BINS, updatesRun } from './harness.ts';
@@ -70,8 +70,12 @@ async function turning(hosted: Hosted): Promise<void> {
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
 }
 
-it('places the release House names with its adapters beside the one it runs, writing nothing into that one or its settings, and ends with a failure so its supervisor starts the new one, recording the restart planned', async () => {
-  const hosted = await hostKit();
+it.each([
+  { route: 'through the proxy the standard variables name', proxied: true },
+  { route: 'directly when no proxy variable is set', proxied: false },
+])('places the release House names, its installer taken $route, with its adapters beside the one it runs, writing nothing into that one or its settings, and ends with a failure so its supervisor starts the new one, recording the restart planned', async ({ proxied }) => {
+  const proxy = await startProxy();
+  const hosted = await hostKit([{}], { tls: true, environment: proxied ? variables(proxy) : {} });
   await serveRelease(hosted, await released(PLACED));
   const running = await entriesUnder(join(prefix(hosted), 'releases', KIT_RELEASE));
   const settings = await readFile(join(hosted.home, 'kit.json'), 'utf8');
@@ -87,6 +91,11 @@ it('places the release House names with its adapters beside the one it runs, wri
   expect(await placedReleases(hosted)).toEqual([KIT_RELEASE, PLACED].sort());
   for (const kind of ADAPTED) expect(adapterOf(hosted, PLACED, kind)).toBe(`${adapterArchive(kind)}\n`);
   expect(await entriesUnder(join(prefix(hosted), 'releases', KIT_RELEASE))).toEqual(running);
+  const taken = hosted.house.requests.filter((request) => ['/kit-installer/bootstrap.json', '/kit-installer/connect-linux.sh'].includes(request.path));
+  expect(taken.map((request) => [request.path, proxy.carried(request)])).toEqual([
+    ['/kit-installer/bootstrap.json', proxied],
+    ['/kit-installer/connect-linux.sh', proxied],
+  ]);
 });
 
 it('tells House of no end of the process it hands to the next Kit when it ends for the release it placed', async () => {
@@ -305,7 +314,7 @@ it('keeps running a turn open when it placed a release in the prefix of an insta
   expect(await current(hosted)).toBe(PLACED);
 });
 
-it('keeps running for a release whose process holders speak another interface while a turn waits on a question, though it reports idle, and ends once that turn ended', async () => {
+it('keeps running for a release whose process holders speak another interface while a turn waits on a question, though the Kit rests, and ends once that turn ended', async () => {
   const hosted = await hostKit();
   await serveOtherInterface(hosted, await released(PLACED));
   await opened(hosted);
@@ -424,8 +433,8 @@ it("runs a placed release's own commands before it turns the link to it, leaving
   expect(await readFile(join(hosted.home, 'kit.json'), 'utf8')).toBe(settings);
 });
 
-it("turns the link at its next start where a Sandbox's stop ended the Kit before it ended for the release it placed, opening no Kit connection on the release before, so its loop starts the placed one", async () => {
-  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
+it('turns the link at its next start where a kill ended the Kit before it ended for the release it placed, opening no Kit connection on the release before, so its supervisor starts the placed one', async () => {
+  const hosted = await hostKit();
   await serveOtherInterface(hosted, await released(PLACED));
   await opened(hosted);
   await turning(hosted);

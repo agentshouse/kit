@@ -51,7 +51,6 @@ import { commandOf, JobWindows, type HeldJob } from './job-windows.ts';
 import { PlaceRefused, refusalOf } from './refusals.ts';
 import { ReadWait } from './refused.ts';
 import { unreached } from './hold.ts';
-import { relayed } from './relay.ts';
 import { killMarked } from './kill.ts';
 import type { HandedOver, LaunchRoute } from './planned-restart.ts';
 import { ENDING_MS, type RunWaits } from './run-waits.ts';
@@ -326,7 +325,7 @@ interface SavedImage {
 }
 
 async function sentPart(url: string, bytes: Buffer, headers: Record<string, string>): Promise<void> {
-  const answer = await fetch(relayed(url), { method: 'PUT', headers, body: bytes }).catch((error: unknown) => Promise.reject(unreached(error)));
+  const answer = await fetch(url, { method: 'PUT', headers, body: bytes }).catch((error: unknown) => Promise.reject(unreached(error)));
   await answer.arrayBuffer();
   if (!answer.ok) throw storeRefusal('upload', answer.status);
 }

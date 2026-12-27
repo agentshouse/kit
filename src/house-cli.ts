@@ -23,7 +23,7 @@ import { ownerSocket } from './home.ts';
 import { fileDigest } from './manifest.ts';
 import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, tellsWaiting, UNANSWERED, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
 import { refusalOf } from './refusals.ts';
-import { proxyUnlessRelayed } from './relay.ts';
+import { throughProxy } from './proxy.ts';
 import { parse } from 'yaml';
 
 type Example = Record<string, unknown>;
@@ -477,7 +477,7 @@ function toolText(result: ToolResult): string {
 }
 
 async function sentDirectly(updating: Updating): Promise<string> {
-  proxyUnlessRelayed();
+  throughProxy();
   const { environmentWrite } = await import('./bridge.ts');
   const { status, text } = await environmentWrite(null, updating);
   if (status !== 200) throw new Error(refused(UPDATE_PATH, status, text, false));
@@ -513,7 +513,7 @@ const KIT_VERBS = new Map<string, KitVerb>([
   [
     'login',
     {
-      about: 'connects this computer to House as an Environment, by a link you confirm or a login code',
+      about: 'connects this computer to House as an Environment, by a link you confirm',
       connection: true,
       run: async (args) => (await import('./login.ts')).login(args),
     },
@@ -570,7 +570,7 @@ const LOCAL: ReadonlySet<string> = new Set([...KIT_VERBS.keys(), 'write', 'uploa
 
 async function kitVerb(name: string, verb: KitVerb, args: string[]): Promise<undefined> {
   if (verb.connection && socketPath !== undefined && !args.includes('--help')) throw new Error(`house ${name} ${INSIDE}`);
-  proxyUnlessRelayed();
+  throughProxy();
   await verb.run(args);
   return undefined;
 }

@@ -9,7 +9,6 @@ HOUSE='https://agents.house'
 HOUSE_SELECTED=0
 KIT_HOME="$HOME/.agents/house"
 SYSTEM_BIN=/usr/local/bin
-CODE=()
 PLACE=''
 PLACING=0
 MACOS=0
@@ -25,35 +24,20 @@ NODE_SHA256=eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c
 NODE_BYTES=58290700
 CHECKSUM=(sha256sum)
 TRUST=()
-DIRECT=(env)
-[[ -z "${HOUSE_KIT_RELAY:-}" ]] || DIRECT=(env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy)
 
 refuse() {
   printf 'kit_bootstrap_refused: %s\n' "$1" >&2
   exit 1
 }
 
-host_of() {
-  local host=${1#*://}
-  printf '%s' "${host%%/*}"
-}
-
-served_from() {
-  if [[ -n "${HOUSE_KIT_RELAY:-}" ]]; then
-    printf '%s/%s' "$HOUSE_KIT_RELAY" "$(host_of "$HOUSE")"
-  else
-    printf '%s' "$HOUSE"
-  fi
-}
-
 download() {
   local most=${5:-} seconds
   if [[ -z "$most" ]]; then
-    "${DIRECT[@]}" curl ${TRUST[@]+"${TRUST[@]}"} -fsSL -o "$4" "$(served_from)/kit-installer/$2" || refuse "$1 could not be downloaded from $HOUSE"
+    curl ${TRUST[@]+"${TRUST[@]}"} -fsSL -o "$4" "$HOUSE/kit-installer/$2" || refuse "$1 could not be downloaded from $HOUSE"
   else
     seconds=$(((most + 99999) / 100000))
     # A download with a pinned size arrives at a hundred kilobytes a second or ends, so a stalled Building cannot hold the install open.
-    (trap '' XFSZ && ulimit -f $(((most + 1023) / 1024)) && exec "${DIRECT[@]}" curl ${TRUST[@]+"${TRUST[@]}"} -fsSL --max-time "$seconds" -o "$4" "$(served_from)/kit-installer/$2") || {
+    (trap '' XFSZ && ulimit -f $(((most + 1023) / 1024)) && exec curl ${TRUST[@]+"${TRUST[@]}"} -fsSL --max-time "$seconds" -o "$4" "$HOUSE/kit-installer/$2") || {
       local failed=$?
       (($(wc -c 2>/dev/null < "$4" || echo 0) < most)) || refuse "the $1 download is larger than its pinned $most bytes"
       ((failed != 28)) || refuse "the $1 download did not arrive within $seconds seconds"
@@ -105,8 +89,8 @@ establish_native_packages() {
   absent=$(named "${ABSENT[@]}")
   type -P apt-get >/dev/null || refuse "this host has no apt to install $absent; install $absent, then run this command again"
   printf 'Installing %s with apt; sudo may ask for your password.\n' "$absent"
-  elevated "${DIRECT[@]}" apt-get update -qq >/dev/null || refuse 'apt could not refresh its package lists'
-  elevated "${DIRECT[@]}" DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${ABSENT[@]}" >/dev/null || refuse "apt could not install $absent"
+  elevated apt-get update -qq >/dev/null || refuse 'apt could not refresh its package lists'
+  elevated env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${ABSENT[@]}" >/dev/null || refuse "apt could not install $absent"
 }
 
 trust_extra_authorities() {
@@ -329,16 +313,11 @@ read_host() {
 
 while (($#)); do
   case "$1" in
-    --house|--code)
+    --house)
       (($# >= 2)) || refuse "$1 requires one value"
-      if [[ "$1" == --house ]]; then
-        ((HOUSE_SELECTED == 0)) || refuse 'supply exactly one House origin'
-        HOUSE="$2"
-        HOUSE_SELECTED=1
-      else
-        ((${#CODE[@]} == 0)) || refuse 'supply exactly one login code'
-        CODE=(--code "$2")
-      fi
+      ((HOUSE_SELECTED == 0)) || refuse 'supply exactly one House origin'
+      HOUSE="$2"
+      HOUSE_SELECTED=1
       shift 2
       ;;
     --place)
@@ -370,4 +349,4 @@ place_release "$KIT_HOME/kit" "$KIT_HOME/bin" turned
 place_links
 drop_path_lines
 export NODE_USE_SYSTEM_CA=1 HOUSE_KIT_PREFIX="$KIT_HOME/kit"
-PATH="$HOUSE_KIT_PREFIX/releases/$VERSION/bin:$PATH" exec "$HOUSE_KIT_PREFIX/releases/$VERSION/bin/house" connect --house "$HOUSE" ${CODE[@]+"${CODE[@]}"}
+PATH="$HOUSE_KIT_PREFIX/releases/$VERSION/bin:$PATH" exec "$HOUSE_KIT_PREFIX/releases/$VERSION/bin/house" connect --house "$HOUSE"

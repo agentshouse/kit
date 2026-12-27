@@ -219,14 +219,6 @@ export function enrolled(): boolean {
   return existsSync(join(kitHome(), ENROLMENT));
 }
 
-export async function forgetRecordedRelay(): Promise<string | null> {
-  const held = await readHome<Record<string, unknown>>(ENROLMENT);
-  if (held === null || !('relay' in held)) return null;
-  const { relay, ...kept } = held;
-  await writeHome(ENROLMENT, kept);
-  return String(relay);
-}
-
 function configuredWorkspace(): string | undefined {
   let text: string;
   try {

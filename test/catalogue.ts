@@ -69,9 +69,9 @@ export function catalogue(house: readonly string[], own: () => OwnSkills = () =>
   };
 }
 
-export function serveCatalogue(house: House, names: readonly string[], own?: () => OwnSkills, path = '/'): void {
+export function serveCatalogue(house: House, names: readonly string[], own?: () => OwnSkills): void {
   const answer = catalogue(names, own);
-  house.route('POST', path, async (request) => {
+  house.route('POST', '/', async (request) => {
     const { id, params } = request.body as { id: string; params: { name: string; arguments: Record<string, unknown> } };
     return { body: { jsonrpc: '2.0', id, result: await answer(params.arguments, request) } };
   });

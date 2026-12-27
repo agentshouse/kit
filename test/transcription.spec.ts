@@ -183,28 +183,6 @@ it("sends the transcription step while House holds a message's ask, then the ses
   expect(starting(hosted)).toEqual(['transcription', 'harness_session', null]);
 });
 
-it('reports no idle while a message waits on House for its transcripts through several releases, and reports idle once its Result is returned', async () => {
-  const hosted = await hostKit();
-  await opened(hosted);
-  await until(() => hosted.idles[1]);
-  const idled = hosted.idles.length;
-  hosted.transcribed = async () => {
-    // A second before each answer outlasts the Kit's reaction, so an idle report it sent while waiting would reach House before the next ask.
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    return { body: hosted.transcripts.length < 4 ? { outcome: 'released' } : { outcome: 'transcript', text: NOTE_SAID } };
-  };
-
-  hosted.call({ kind: 'message', text: `listen ${link(NOTE)}`, first: false });
-  const message = lastCall();
-
-  await until(() => hosted.transcripts.length === 4);
-  expect(hosted.idles).toHaveLength(idled);
-  await hosted.result(message);
-  const idle = await until(() => hosted.idles[idled]);
-  const returned = hosted.house.requests.findIndex((request) => request.path === '/kit/kit-calls/results/return' && idOf(request, 'call') === message);
-  expect(hosted.house.requests.indexOf(idle)).toBeGreaterThan(returned);
-});
-
 it('ends its wait on House on an interrupt, refuses its message and writes no prompt for it, asking nothing more', async () => {
   const hosted = await hostKit();
   await opened(hosted);

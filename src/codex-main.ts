@@ -69,7 +69,6 @@ function refusesFullAccess(line: string): boolean {
 const args = process.argv.slice(2);
 const serving = args[0] === 'app-server';
 const afk = process.env.HOUSE_KIT_AFK === '1' && serving;
-if (process.env.HOUSE_KIT_SANDBOX === '1' && serving) args.push('--disable', 'memories');
 const codex = spawn(process.env.HOUSE_KIT_CODEX!, args, { stdio: ['pipe', 'pipe', 'inherit'] });
 const stream = serving ? connect(process.env.HOUSE_KIT_CODEX_STREAM!) : null;
 stream?.on('error', () => undefined);

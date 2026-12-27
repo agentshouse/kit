@@ -12,7 +12,7 @@ import { kitHome, readEnrolment } from './home.ts';
 import { killDescendants } from './kill.ts';
 import { recordPlannedRestart } from './planned-restart.ts';
 import { PLACEMENT_MS, placedPrefix, turnLink } from './placement.ts';
-import { childEnvironment } from './relay.ts';
+import { childEnvironment } from './proxy.ts';
 import { endsWholeService } from './supervisor.ts';
 
 export type UpdateCall = KitCallOf<'update'>;

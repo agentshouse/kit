@@ -2,9 +2,8 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
-import { certificate, settle, until } from './double.ts';
+import { settle, until } from './double.ts';
 import { clocked, hostKit, type Hosted } from './environment.ts';
-import { startRelay, type Relay } from './relay-double.ts';
 
 const HELD_CLOCK = ['./moved-clock.ts', './fast-holds.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 
@@ -13,29 +12,18 @@ const HOUR = 60 * MINUTE;
 
 const LIMITED = { status: 429, retryAfter: null, own: false };
 
-interface Relayed {
-  hosted: Hosted;
-  relay: Relay;
-  shift(by: number): Promise<void>;
-}
+const LISTED = '/kit/agents/desired/list';
 
-async function relayed(): Promise<Relayed> {
-  const tls = certificate();
-  const relay = await startRelay(tls);
+// What stands before House answers for it, with a page House never wrote.
+const LIMIT_PAGE = { type: 'text/html', content: '<!DOCTYPE html><html><body>This website has been temporarily rate limited</body></html>' };
+
+async function clockedKit(): Promise<{ hosted: Hosted; shift(by: number): Promise<void> }> {
   const clock = await clocked();
-  const hosted = await hostKit([{}], {
-    environment: { HOUSE_KIT_RELAY: relay.origin, NODE_EXTRA_CA_CERTS: tls.path, ...clock.hosting.environment },
-    node: HELD_CLOCK,
-  });
-  return { hosted, relay, shift: clock.shift };
+  return { hosted: await hostKit([{}], { ...clock.hosting, node: HELD_CLOCK }), shift: clock.shift };
 }
 
-function reached(hosted: Hosted, path: string): number {
+function reached(hosted: Hosted, path = LISTED): number {
   return hosted.house.requests.filter((request) => request.path === path).length;
-}
-
-function refusedAt(relay: Relay, path: string): number {
-  return relay.requests.filter((request) => request.limited && request.path === path).length;
 }
 
 async function quiet(milliseconds: number): Promise<void> {
@@ -52,62 +40,62 @@ afterEach(() => {
 });
 
 it('holds every call and every opening of its connection for the 120 seconds a refusal that is not House’s own names in Retry-After, and the first call after them goes through', async () => {
-  const { hosted, relay, shift } = await relayed();
-  const listed = reached(hosted, '/kit/agents/desired/list');
-  relay.limit({ status: 429, headers: { 'Retry-After': '120' } });
+  const { hosted, shift } = await clockedKit();
+  const { requests } = hosted.house;
+  const listed = reached(hosted);
+  hosted.house.refuseKit({ status: 429, headers: { 'Retry-After': '120' }, bytes: LIMIT_PAGE });
 
   hosted.refresh();
-  await until(() => refusedAt(relay, '/kit/agents/desired/list') > 0);
-  const sent = relay.requests.length;
+  await until(() => reached(hosted) > listed);
+  const sent = requests.length;
   hosted.connection.close(1012, 'deploy');
   await quiet(3_500);
   await shift(110_000);
   await quiet(1_000);
 
-  expect(relay.requests.length).toBe(sent);
+  expect(requests.length).toBe(sent);
   expect(hosted.house.connections).toHaveLength(1);
-  relay.limit(null);
+  hosted.house.refuseKit(null);
   await shift(121_000);
   await until(() => hosted.house.connections[1]);
-  await until(() => reached(hosted, '/kit/agents/desired/list') > listed);
-  expect(relay.requests.slice(sent).every((request) => !request.limited)).toBe(true);
+  await until(() => reached(hosted) > listed + 1);
 });
 
 it('holds every call and every opening of its connection after a 429 that names no time and is not House’s own, lets one call out as each hold ends, and the first call through releases them all', async () => {
-  const { hosted, relay, shift } = await relayed();
-  const listed = reached(hosted, '/kit/agents/desired/list');
-  relay.limit({ status: 429 });
+  const { hosted, shift } = await clockedKit();
+  const { requests } = hosted.house;
+  const listed = reached(hosted);
+  hosted.house.refuseKit({ status: 429, bytes: LIMIT_PAGE });
 
   hosted.refresh();
-  await until(() => refusedAt(relay, '/kit/agents/desired/list') > 0);
-  const sent = relay.requests.length;
+  await until(() => reached(hosted) > listed);
+  const sent = requests.length;
   hosted.connection.close(1012, 'deploy');
   await quiet(3_500);
-  expect(relay.requests.length).toBe(sent);
+  expect(requests.length).toBe(sent);
 
   for (let quarter = 1; quarter <= 3; quarter++) {
     await shift(quarter * 15 * MINUTE);
-    await until(() => relay.requests.length === sent + quarter);
+    await until(() => requests.length === sent + quarter);
     await settle();
-    expect(relay.requests.length).toBe(sent + quarter);
+    expect(requests.length).toBe(sent + quarter);
   }
-  expect(relay.requests.slice(sent).every((request) => request.limited)).toBe(true);
   expect(hosted.house.connections).toHaveLength(1);
-  relay.limit(null);
+  const refused = reached(hosted);
+  hosted.house.refuseKit(null);
   await shift(4 * 15 * MINUTE);
   await until(() => hosted.house.connections[1]);
-  await until(() => reached(hosted, '/kit/agents/desired/list') > listed);
+  await until(() => reached(hosted) > refused);
 });
 
 it('sends a call again on the jittered curve after a 503 that names no Retry-After, holding nothing', async () => {
-  const { hosted, relay } = await relayed();
-  const listed = reached(hosted, '/kit/agents/desired/list');
-  relay.limit({ status: 503 }, 2);
+  const { hosted } = await clockedKit();
+  const listed = reached(hosted);
+  hosted.house.route('POST', LISTED, () => (reached(hosted) <= listed + 2 ? { status: 503, bytes: LIMIT_PAGE } : { body: { agents: [], routes: [] } }));
 
   hosted.refresh();
 
-  await until(() => reached(hosted, '/kit/agents/desired/list') > listed);
-  expect(refusedAt(relay, '/kit/agents/desired/list')).toBe(2);
+  await until(() => reached(hosted) > listed + 2);
 });
 
 it('lets at most four calls an hour out through a day of 429s that name no time, one at a time, and the first call through lets every held call go', async () => {

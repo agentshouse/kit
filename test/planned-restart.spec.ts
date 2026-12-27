@@ -676,11 +676,8 @@ it('keeps an idle Claude Code process through the restart into a placed release,
   await noneHeld(hosted.home);
 });
 
-it.each<[string, Record<string, string>]>([
-  ['Kit', {}],
-  ["Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }],
-])('hands a running turn of a %s to the next one at once for the release an update call placed, and the turn ends once and whole in the process it began in', async (_kit, environment) => {
-  const hosted = await claude({ environment });
+it('hands a running turn of a Kit to the next one at once for the release an update call placed, and the turn ends once and whole in the process it began in', async () => {
+  const hosted = await claude();
   const [holder] = holdersOf(hosted.home);
   await serveRelease(hosted, await released(PLACED));
   const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
@@ -867,11 +864,8 @@ it('ends for the release an update call placed only once the harness of a failed
   await killed(hosted);
 });
 
-it.each<[string, Record<string, string>]>([
-  ['Kit', {}],
-  ["Sandbox's Kit", { HOUSE_KIT_SANDBOX: '1' }],
-])('lets go of a running turn as House first refuses the wire of a %s, its record written and its bridge and Git proxy closed before its placement starts, and the next one sends House whole what the harness wrote meanwhile', async (_kit, environment) => {
-  const hosted = await claude({ environment });
+it('lets go of a running turn as House first refuses the wire of a Kit, its record written and its bridge and Git proxy closed before its placement starts, and the next one sends House whole what the harness wrote meanwhile', async () => {
+  const hosted = await claude();
   const [holder] = holdersOf(hosted.home);
   const turn = await running(hosted, '@say one\n@gate two\n@say two\n@gate three\n@say three');
   await saying(hosted, 'one');

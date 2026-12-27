@@ -14,7 +14,6 @@ import { startHouse, type House } from './double.ts';
 import { shelled, type McpCall } from './environment.ts';
 import { HELP_META, LISTING, listed } from './listing.ts';
 import { accountOf, runKit, temporaryHome } from './kit.ts';
-import { startRelay, type Relay } from './relay-double.ts';
 import { startStore, uploadTool, type Store } from './store.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -32,7 +31,7 @@ const UPLOAD_USAGE = `usage: house upload '{"file":"<local file>","path":"rooms/
 const DOWNLOAD =
   "download: brings House's changes into every Room's Local copy at once; a copy holds the Room's documents and only the attachments asked for there, and a download brings no attachment nobody asked for and brings each one the copy holds that another writer changed at its new revision; --with-attachments brings each attachment the copy lacks, in the Room or folder named or else in every Room, up to --max-size megabytes, 10 by default; with JSON, writes one attachment of a Room to the local file named by file";
 const KIT_VERBS = [
-  'login: connects this computer to House as an Environment, by a link you confirm or a login code',
+  'login: connects this computer to House as an Environment, by a link you confirm',
   'logout: disconnects this computer and stops the Kit process',
   "connect: connects this computer, keeping the Environment it has, and starts Kit's service; the install runs it",
   "resident: keeps this Environment connected; Kit's service runs it",
@@ -133,10 +132,6 @@ function servedUploads(house: House, store: Store, partBytes: number) {
     return { body: { jsonrpc: '2.0', id: message.id, result: await uploads.answer(message.params.arguments!) } };
   });
   return uploads;
-}
-
-function forwarded(relay: Relay): string[] {
-  return relay.requests.map((request) => `${request.method} ${request.host}`);
 }
 
 it("uploads a file larger than the house CLI's memory budget from disk in parts outside a Session, its peak memory under half the file's size, and prints House's answer once House accepts it", async () => {
@@ -306,67 +301,6 @@ it('finishes an upload outside a Session again only once the wait House names in
 
   expect(ran).toEqual({ status: 0, stdout: 'path: rooms/room/covers/cover.bin\nrevision: v_1.1.x\n', stderr: '' });
   expect(finished[1]! - finished[0]!).toBeGreaterThanOrEqual(2_000);
-});
-
-it('sends each part and reads each download at its store address through the Kit relay its User named, as it sends House its calls', async () => {
-  const house = await startHouse();
-  const home = await connected(house);
-  const store = await startStore();
-  const uploads = servedUploads(house, store, 3);
-  const content = Buffer.from([0, 1, 2, 255]);
-  const file = join(home, 'cover.bin');
-  await writeFile(file, content);
-  const relay = await startRelay();
-  const relayed = { HOUSE_KIT_RELAY: relay.origin };
-
-  const sent = await runHouse(home, ['upload', JSON.stringify({ file, path: 'rooms/room/covers/cover.bin' })], undefined, [], relayed);
-  store.objects.set('binary/cover', content);
-  house.route('POST', '/', ({ body }) => {
-    const message = body as { id: string } & McpCall;
-    const details = `sha256: ${createHash('sha256').update(content).digest('hex')}\ndownload: ${store.address('GET', 'binary/cover')}`;
-    return { body: { jsonrpc: '2.0', id: message.id, result: shelled(details) } };
-  });
-  const fetched = await runHouse(home, ['download', JSON.stringify({ path: 'rooms/room/covers/cover.bin', file: join(home, 'back.bin') })], undefined, [], relayed);
-
-  expect([sent.status, fetched.status]).toEqual([0, 0]);
-  expect(await readFile(join(home, 'back.bin'))).toEqual(content);
-  expect(uploads.calls.finished).toHaveLength(2);
-  const [houseHost, storeHost] = [new URL(house.origin).host, new URL(store.origin).host];
-  expect(forwarded(relay)).toEqual([
-    `POST ${houseHost}`,
-    `POST ${houseHost}`,
-    `PUT ${storeHost}`,
-    `PUT ${storeHost}`,
-    `POST ${houseHost}`,
-    `POST ${houseHost}`,
-    `GET ${storeHost}`,
-  ]);
-  expect(store.requests.map((request) => [request.method, request.relayed])).toEqual([
-    ['PUT', true],
-    ['PUT', true],
-    ['GET', true],
-  ]);
-});
-
-it("calls House directly whatever relay the Kit credential's record holds, and through the relay HOUSE_KIT_RELAY names", async () => {
-  const house = await startHouse();
-  const home = await connected(house);
-  const recorded = await startRelay();
-  const named = await startRelay();
-  await writeFile(join(home, 'credential.json'), JSON.stringify({ house: house.origin, relay: recorded.origin, environment: 'environment-one', credential: 'ahk_kit' }));
-  const direct = await runHouse(home, ['search', '{"query":"invoice"}']);
-  const first = house.requests.length;
-
-  const ambient = await runHouse(home, ['search', '{"query":"plans"}'], undefined, [], { HOUSE_KIT_RELAY: named.origin });
-
-  expect([direct, ambient]).toEqual([
-    { status: 0, stdout: 'found for invoice\n', stderr: '' },
-    { status: 0, stdout: 'found for plans\n', stderr: '' },
-  ]);
-  const posted = `POST ${new URL(house.origin).host}`;
-  expect(first).toBeGreaterThan(0);
-  expect(forwarded(recorded)).toEqual([]);
-  expect(forwarded(named)).toEqual(Array(house.requests.length - first).fill(posted));
 });
 
 it('prints the revision House answers and posts no bytes when the path already holds the same file', async () => {

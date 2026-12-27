@@ -25,7 +25,6 @@ export class Calls {
   private readonly released = new Set<string>();
   private readonly carrying = new Map<string, number>();
   private readonly settings = new Set<string>();
-  private open = 0;
 
   constructor(house: House, changed: () => void) {
     this.house = house;
@@ -48,10 +47,6 @@ export class Calls {
   keepUnreturned(): void {
     for (const [callId, result] of this.returning) this.results.set(callId, result);
     if (this.returning.size > 0) this.save();
-  }
-
-  idle(): boolean {
-    return this.open === 0;
   }
 
   carries(callId: string): boolean {
@@ -84,7 +79,6 @@ export class Calls {
       this.carried.set(callId, carried);
       carried.catch(() => this.carried.delete(callId));
     }
-    this.open++;
     this.carrying.set(callId, (this.carrying.get(callId) ?? 0) + 1);
     this.changed();
     return carried
@@ -104,7 +98,6 @@ export class Calls {
       })
       .catch(logged)
       .finally(() => {
-        this.open--;
         const left = this.carrying.get(callId)! - 1;
         if (left === 0) {
           this.carrying.delete(callId);

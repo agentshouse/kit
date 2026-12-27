@@ -294,10 +294,9 @@ it.each(KINDS)("runs a %s whose link the update command at Kit start moved at th
   expect(hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart')).toHaveLength(1);
 });
 
-it("runs each chosen harness's own update command once when Kit starts, through the harness its login shell finds, before it first reports idle", async () => {
+it("runs each chosen harness's own update command once when Kit starts, through the harness its login shell finds", async () => {
   const hosted = await hostKit(KINDS.map((kind) => ({ harness: kind })));
 
-  await until(() => hosted.idles[0]);
   await settle();
 
   const ran = KINDS.flatMap((kind) => {
@@ -400,14 +399,13 @@ it.each([
     placeUserHarness(userBin(hosted.home), 'grok-build');
   }],
   ['another file in its folder changes', (hosted: Hosted) => writeFile(join(userBin(hosted.home), 'other-tool'), '')],
-])("reads only a harness's version when %s, as the one models read once its link is repointed shows, and sends no second idle report", async (_case, change) => {
+])("reads only a harness's version when %s, as the one models read once its link is repointed shows", async (_case, change) => {
   const hosted = await hostKit([{ harness: 'grok-build' }], { prepare: (home) => signIn(home, 'grok-build') });
   await report(hosted, (agents) => agents.some((agent) => agent.signed_in === true));
   await until(() => hosted.idles[0]);
   await settle();
   const reads = await versionReads(hosted);
   const probed = await probes(hosted);
-  const idles = hosted.idles.length;
 
   await change(hosted);
   await until(async () => (await versionReads(hosted)) > reads);
@@ -417,7 +415,6 @@ it.each([
   await settle();
 
   expect(await probes(hosted)).toBe(probed + 1);
-  expect(hosted.idles).toHaveLength(idles);
 });
 
 it("reads a harness's models once, at its new version, when its link is repointed while Kit reads its version", async () => {
@@ -480,7 +477,7 @@ it("reads no harness's version or models while its link's folder stays unchanged
   expect(await probes(hosted)).toBe(probed);
 });
 
-it("ends a harness's update command still running at its deadline, with every process it started, and reports idle with the harness as it was", async () => {
+it("ends a harness's update command still running at its deadline, with every process it started, and leaves the harness as it was", async () => {
   const hosted = await hostKit([{ harness: 'claude-agent-acp' }], {
     environment: { NODE_OPTIONS: `--import=${FAST_DEADLINES}` },
     prepare: (home) => writeFile(join(home, 'update-hold'), ''),

@@ -114,10 +114,6 @@ async function stored(house: string, named: string | undefined, exchanged: Issue
   process.stdout.write(connected(house, named, exchanged.environment));
 }
 
-export async function redeem(house: string, code: string): Promise<void> {
-  await stored(house, undefined, await pollLogin(house, { code }));
-}
-
 async function enrol(values: Chosen): Promise<{ house: string; environment: string }> {
   const rooms = chosenRooms(values.rooms, values['no-private']);
   const held = await readEnrolment();

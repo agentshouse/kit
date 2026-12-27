@@ -10,7 +10,7 @@ import { carried, doubled, retryAt } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { operationId } from './operation.ts';
 import { busyWait, namedWait, refusalOf, retryable, type Refusal } from './refusals.ts';
-import { proxyUnlessRelayed } from './relay.ts';
+import { throughProxy } from './proxy.ts';
 
 export interface Message {
   jsonrpc: '2.0';
@@ -124,7 +124,7 @@ export function unconfirmed(status: number): string {
 export async function environmentCall(message: Message, operation = message.method === 'tools/call' ? operationId() : null): Promise<string> {
   const enrolment = await readEnrolment();
   if (enrolment === null) throw new Error(UNCONNECTED);
-  proxyUnlessRelayed();
+  throughProxy();
   const answer = await callHouse(enrolment.house, enrolment.credential, message, { operation }).catch(() => {
     throw new Unsettled(UNREACHABLE);
   });

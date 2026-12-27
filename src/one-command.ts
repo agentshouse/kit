@@ -31,12 +31,10 @@ async function folded(asKit: boolean): Promise<void> {
   await rm(join(kitHome(), OWN_AGENT), { force: true });
   await renameHelpers();
   if (!existsSync(kitLauncher())) return;
-  const sandbox = process.env.HOUSE_KIT_SANDBOX === '1';
   const supervised = await keepSupervisor();
   if (supervised && asKit && process.platform === 'darwin') {
     await reloadLaunchAgent('the LaunchAgent was not reloaded; its next start runs house resident');
   }
-  if (asKit && sandbox) return;
   if (asKit && !supervised) {
     process.stderr.write(`kit: kit resident is now house resident; make your service manager run ${quoted(launcher())} resident\n`);
     process.exit(0);

@@ -1,5 +1,4 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { relayed } from './relay.ts';
 import { retryable } from './refusals.ts';
 
 export interface Pass {
@@ -84,7 +83,7 @@ export function doubled(first: number, step: number, cap: number): number {
 
 // A 429 that names no time first holds the Kit's calls for two minutes, about as long as a rate limit of what carries them lasts.
 const FIRST_HOLD_MS = 120_000;
-// Each further such answer doubles the hold up to a quarter hour, so a limit that lasts the day, as the Kit relay's daily allowance does, costs four requests an hour and one that lifts is found within fifteen minutes.
+// Each further such answer doubles the hold up to a quarter hour, so a limit that lasts the day costs four requests an hour and one that lifts is found within fifteen minutes.
 const HOLD_CAP_MS = 900_000;
 
 let until = 0;
@@ -194,7 +193,7 @@ export async function carried(target: string | URL, init: RequestInit = {}, curr
   }
   let answer: Response;
   try {
-    answer = await fetch(relayed(target), init);
+    answer = await fetch(target, init);
   } catch (error) {
     if (signal?.aborted === true) passed(pass);
     else answered(pass, null);

@@ -11,7 +11,7 @@ import { closeBridges, environmentWrite, received } from './bridge.ts';
 import { AgentSessions } from './agent-sessions.ts';
 import { ASIDE_PATH, DEFAULT_MAX_SIZE, LocalCopies, UPDATE_PATH, type Answered, type Updating } from './copies.ts';
 import { restart, restartPlaced } from './end.ts';
-import { enrolled, forgetRecordedRelay, kitHome, ownerSocket } from './home.ts';
+import { enrolled, kitHome, ownerSocket } from './home.ts';
 import { endHolder, heldNow } from './held-process.ts';
 import { heardWaiting } from './mcp.ts';
 import { recordPlannedRestart, recordRestarts, takeRecord, type HandedOver } from './planned-restart.ts';
@@ -39,7 +39,7 @@ import { WAIT_PATH } from './agent-run.ts';
 
 const RESIDENT_TITLE = 'house-resident';
 
-// Ten seconds lets House take the waits a stopping Kit leaves it and still ends the Kit well inside a Sandbox's stop.
+// Ten seconds lets House take the waits a stopping Kit leaves it and still ends the Kit well inside its service's stop.
 const LEAVING_MS = 10_000;
 
 function report(error: unknown): void {
@@ -144,8 +144,6 @@ export async function resident(): Promise<void> {
   await foldKitIntoHouse();
   await keepSupervisor();
   markStarted();
-  const forgotten = await forgetRecordedRelay();
-  if (forgotten !== null) process.stderr.write(`kit: Kit forgot the relay ${forgotten} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY\n`);
   await resumeWorkspaceMove();
   const copies = new LocalCopies(house);
   await copies.load();
@@ -205,7 +203,6 @@ export async function resident(): Promise<void> {
   process.env.HOUSE_KIT_RESIDENT = String(process.pid);
   const restartEnded = await endedWaits();
   const agents = new Agents(house, () => changed());
-  let reported = false;
   let stopping = false;
   let takingOver: Promise<string[]> = Promise.resolve([]);
   let letGo: Promise<void> | null = null;
@@ -245,8 +242,6 @@ export async function resident(): Promise<void> {
     }
     then();
   };
-  const working = () => !calls.idle() || !agentSessions.stoppable() || !agents.idle();
-  const idle = () => !working();
   let spared: boolean | null = null;
   const sparedEnded = (): boolean => {
     if (spared === null) {
@@ -269,14 +264,7 @@ export async function resident(): Promise<void> {
     (agentSessions.handsOver(keepsProcesses) || (calls.idleBut([...scripts.ids(), ...signIns.ids()]) && agentSessions.stoppable() && agents.idle() && agentSessions.idle()));
   const changed = () => {
     const placed = update.placedRelease();
-    if (placed !== null && onlySparedHold(placed) && sparedEnded()) {
-      void stop(() => restartPlaced(placed.version));
-    } else if (!idle()) {
-      reported = false;
-    } else if (!reported && agents.linksRead()) {
-      reported = true;
-      logged(house.deliver('kits/report-idle', {}, idle));
-    }
+    if (placed !== null && onlySparedHold(placed) && sparedEnded()) void stop(() => restartPlaced(placed.version));
   };
   const calls = new Calls(house, changed);
   const agentSessions: AgentSessions = new AgentSessions({
@@ -304,7 +292,7 @@ export async function resident(): Promise<void> {
         removeInputs();
         leaveNoneRunning();
         process.kill(process.pid, signal);
-      }, process.env.HOUSE_KIT_SANDBOX !== '1');
+      });
     });
   }
   const unenrolled = () => {

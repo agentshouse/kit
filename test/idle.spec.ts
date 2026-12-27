@@ -4,7 +4,6 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { RELEASES, updatesRun } from './harness.ts';
 import { settle, until } from './double.ts';
 import { hostKit, installHeld, lastCall, type Hosted } from './environment.ts';
 import { MODELS } from './fixtures/harnesses/session-options.ts';
@@ -15,7 +14,7 @@ const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/
 
 const FAST_MODEL_READ = fileURLToPath(new URL('./fast-model-read.ts', import.meta.url));
 
-// A model read ends five seconds after it starts under fast-model-read, so twenty seconds see the idle report on a loaded runner.
+// A model read ends five seconds after it starts under fast-model-read, so twenty seconds see its end on a loaded runner.
 const HUNG_READ_ENDED_MS = 20_000;
 
 async function opened(hosted: Hosted): Promise<void> {
@@ -39,7 +38,7 @@ it('reports idle once no turn runs and not while a turn runs without waiting on 
   await until(() => hosted.idles[2]);
 });
 
-it('reports idle once its deadline ends a model read whose harness never answers', async () => {
+it('ends a model read whose harness never answers at its deadline', async () => {
   const hosted = await hostKit([{}], { environment: { NODE_OPTIONS: `--import=${FAST_MODEL_READ}` } });
   await mkdir(join(hosted.home, 'signed-in'), { recursive: true });
   await writeFile(join(hosted.home, 'signed-in', 'claude-agent-acp'), '');
@@ -47,67 +46,8 @@ it('reports idle once its deadline ends a model read whose harness never answers
   await rm(await installHeld(hosted));
   const held = (await until(async () => (await hosted.adapterLog()).find((entry) => entry.heldProbe !== undefined))).pid as number;
 
-  await until(() => hosted.idles[1], HUNG_READ_ENDED_MS);
-
-  await until(() => !alive(held));
+  await until(() => !alive(held), HUNG_READ_ENDED_MS);
   expect((await hosted.adapterLog()).some((entry) => entry.releasedProbe !== undefined)).toBe(false);
-});
-
-it('does not report idle while a harness House asks for installs, and reports it once that harness is reported', async () => {
-  const hosted = await hostKit();
-  const hold = await installHeld(hosted);
-  await settle();
-  expect(hosted.idles).toHaveLength(1);
-
-  await rm(hold);
-  await until(() => hosted.idles[1]);
-
-  const paths = hosted.house.requests.map((request) => request.path);
-  expect(paths.lastIndexOf('/kit/kits/report-idle')).toBeGreaterThan(paths.lastIndexOf('/kit/agents/report'));
-  expect(hosted.reports.at(-1)!.agents).toContainEqual(expect.objectContaining({ kind: 'claude-agent-acp', release: RELEASES['claude-agent-acp'] }));
-});
-
-it('reports idle again once it has loaded the agents House asked it to refresh after its last idle report', async () => {
-  const hosted = await hostKit();
-  await until(() => hosted.idles[0]);
-
-  hosted.refresh();
-
-  await until(() => hosted.idles[1]);
-  const paths = hosted.house.requests.map((request) => request.path);
-  expect(paths.lastIndexOf('/kit/kits/report-idle')).toBeGreaterThan(paths.lastIndexOf('/kit/agents/desired/list'));
-});
-
-it('does not report idle while the update command its start began runs, and reports idle once that command ends', async () => {
-  const hosted = await hostKit([{}], { untilIdle: false, prepare: (home) => writeFile(join(home, 'update-hold'), '') });
-  await until(() => updatesRun(hosted.home).find((update) => update.held));
-  await opened(hosted);
-  hosted.call({ kind: 'message', text: '@say done', first: true });
-  await until(() => ended(hosted)[0]);
-  await settle();
-  expect(hosted.idles).toHaveLength(0);
-
-  await rm(join(hosted.home, 'update-hold'));
-
-  await until(() => hosted.idles[0]);
-});
-
-it('reports idle only after it returns the result of the Kit call it carried out', async () => {
-  const hosted = await hostKit();
-  await until(() => hosted.idles[0]);
-  hosted.house.route('POST', '/kit/kit-calls/results/return', async (request) => {
-    // The result takes three tenths of a second to return, so an idle report sent before it would show.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    hosted.results.push(request);
-    return { body: {} };
-  });
-
-  hosted.call({ kind: 'open' });
-
-  await hosted.result(lastCall());
-  const paths = (await until(() => hosted.idles[1] && hosted.house.requests)).map((request) => request.path);
-  expect(paths.lastIndexOf('/kit/kits/report-idle')).toBeGreaterThan(paths.indexOf('/kit/kit-calls/results/return'));
-  expect(paths.filter((path) => path === '/kit/kits/report-idle')).toHaveLength(2);
 });
 
 it('counts a turn waiting on a non-secret question as idle', async () => {
@@ -191,33 +131,6 @@ it.each(['codex-acp', 'claude-agent-acp'])('does not report idle while %s report
   hosted.call({ kind: 'message', text: '@jobdone job-1', first: false });
   await until(() => ended(hosted)[1]);
   await until(() => hosted.idles[2]);
-});
-
-it('drops an idle report House did not take once the harness reports a running background job', async () => {
-  const hosted = await hostKit();
-  await until(() => hosted.idles[0]);
-  const endedAtReport: number[] = [];
-  hosted.house.route('POST', '/kit/kits/report-idle', async (request) => {
-    endedAtReport.push(ended(hosted).length);
-    if (endedAtReport.length === 1) {
-      await until(() => ended(hosted)[0]);
-      return { status: 503, body: { error: { code: 'house_unavailable', retryable: true } } };
-    }
-    hosted.idles.push(request);
-    return { body: {} };
-  });
-  await opened(hosted);
-  await until(() => endedAtReport.length > 0);
-
-  hosted.call({ kind: 'message', text: '@job job-1\n@say started', first: true });
-  await until(() => ended(hosted)[0]);
-  // A second outlasts the first retry of the refused idle report, which the running job must drop.
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  hosted.call({ kind: 'message', text: '@jobdone job-1', first: false });
-  await until(() => ended(hosted)[1]);
-  await until(() => hosted.idles[1]);
-
-  expect(endedAtReport).toEqual([0, 2]);
 });
 
 function emitted(event: unknown): string {

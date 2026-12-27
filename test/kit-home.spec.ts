@@ -32,7 +32,7 @@ function runHouse(home: string, argv: string[]): Promise<{ status: number | null
   });
 }
 
-it('connects its Environment with the credential an earlier Kit wrote, straight to House when it names no relay', async () => {
+it('connects its Environment with the credential an earlier Kit wrote, straight to House', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
   await writeFile(join(home, 'credential.json'), `{"house":"${house.origin}","environment":"environment-one","credential":"ahk_held"}\n`);

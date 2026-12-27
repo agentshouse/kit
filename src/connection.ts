@@ -13,7 +13,6 @@ import { end, REPLACED, signInAgain } from './end.ts';
 import { answered, held, judgement, passed, THROUGH, type Answer } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { REFUSAL_HEADER } from './refusals.ts';
-import { relayed } from './relay.ts';
 import { Silence } from './silence.ts';
 import { endUnserved, unserved } from './wire.ts';
 
@@ -80,7 +79,7 @@ export function holdConnection(handlers: ConnectionHandlers): Connection {
     }
     refused = null;
     refusal = null;
-    const opening = new WebSocket(relayed(connectionUrl(house)), {
+    const opening = new WebSocket(connectionUrl(house), {
       protocols: [SUBPROTOCOL],
       headers: { authorization: `Bearer ${credential}` },
     } as unknown as string[]);

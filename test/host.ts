@@ -84,7 +84,6 @@ const NODE = `printf 'node %s\\n' "\${1##*/}" >> "$FAKE/log"\n`;
 const KIT = `printf '%s %s\\n' "\${0##*/}" "$*" >> "$FAKE/log"
 printf 'release %s\\n' "\${0%/bin/*}" >> "$FAKE/log"
 printf 'prefix %s\\n' "$HOUSE_KIT_PREFIX" >> "$FAKE/log"
-[ -z "\${HOUSE_KIT_RELAY-}" ] || printf 'relay %s\\n' "$HOUSE_KIT_RELAY" >> "$FAKE/log"
 [ -z "\${HOUSE_KIT_INSTALL_COMMAND-}" ] || printf 'install %s\\n' "$HOUSE_KIT_INSTALL_COMMAND" >> "$FAKE/log"
 [ -z "\${NODE_USE_SYSTEM_CA-}" ] || printf 'ca %s\\n' "$NODE_USE_SYSTEM_CA" >> "$FAKE/log"
 `;

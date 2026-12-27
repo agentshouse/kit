@@ -70,10 +70,9 @@ function Read-Arguments([string[]] $Given) {
   $chosen = @{}
   for ($index = 0; $index -lt $Given.Count; $index++) {
     $argument = $Given[$index]
-    if ($argument -cne '--house' -and $argument -cne '--code') { Stop-Bootstrap "unknown argument $argument" }
+    if ($argument -cne '--house') { Stop-Bootstrap "unknown argument $argument" }
     if ($index + 1 -ge $Given.Count) { Stop-Bootstrap "$argument requires one value" }
-    if ($chosen.ContainsKey($argument) -and $argument -ceq '--house') { Stop-Bootstrap 'supply exactly one House origin' }
-    if ($chosen.ContainsKey($argument)) { Stop-Bootstrap 'supply exactly one login code' }
+    if ($chosen.ContainsKey($argument)) { Stop-Bootstrap 'supply exactly one House origin' }
     $index++
     $chosen[$argument] = $true
     $read[$argument] = $Given[$index]
@@ -288,7 +287,6 @@ function Register-Command([string] $Ubuntu) {
 
 function Connect-Ubuntu([string] $Ubuntu, [hashtable] $Given) {
   $handed = @('--house', $Given['--house'])
-  if ($Given.ContainsKey('--code')) { $handed += @('--code', $Given['--code']) }
   $env:WSLENV = (@($env:WSLENV -split ':' | Where-Object { $_ -and $Passed -notcontains $_ }) + $Passed) -join ':'
   $words = @('--distribution', $Ubuntu, '--cd', '~', '--exec', 'bash', '-c', $HandoverScript, "$($Given['--house'])/kit-installer/$Installer", $Ubuntu) + $handed
   & wsl.exe @($words | ForEach-Object { ConvertTo-NativeArgument $_ })

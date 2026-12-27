@@ -83,13 +83,10 @@ async function logged(hosted: Hosted, field: string): Promise<number> {
   return Number((await until(async () => (await hosted.adapterLog()).findLast((entry) => entry[field] !== undefined)))![field]);
 }
 
-it.each([
-  ['a Sandbox', { HOUSE_KIT_SANDBOX: '1' }],
-  ["a VPS or a person's computer", {}],
-])(
-  "on %s keeps a process idle inside the window House handed, ends it once the window has passed since its Session's last turn ended, tells House, and resumes its harness session at the next message",
-  async (_environment, environment) => {
-    const { hosted, shift } = await staged({ environment: environment as Record<string, string> });
+it(
+  "keeps a process idle inside the window House handed, ends it once the window has passed since its Session's last turn ended, tells House, and resumes its harness session at the next message",
+  async () => {
+    const { hosted, shift } = await staged();
     hosted.idleEnd(WINDOW_SECONDS);
     await said(hosted, '@say done');
     const pid = await processOf(hosted);
