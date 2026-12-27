@@ -24,6 +24,7 @@ import {
   outcome,
   restartReports,
   runs,
+  steers,
   textPart,
   UNSTORED,
   type Hosted,
@@ -74,10 +75,6 @@ async function asked(hosted: Hosted): Promise<string[]> {
 
 async function prompts(hosted: Hosted): Promise<string[]> {
   return (await hosted.adapterLog()).filter(({ method }) => method === 'session/prompt').map(({ text }) => String(text));
-}
-
-async function steers(hosted: Hosted): Promise<string[]> {
-  return (await hosted.adapterLog()).filter(({ method }) => method === '_session/steering').map(({ text }) => String(text));
 }
 
 function takenOver(hosted: Hosted, ...agentSessions: string[]): void {
@@ -420,9 +417,8 @@ it('takes over a turn Claude Code started by itself that went on after an error 
   directed(hosted, text);
   const message = lastCall();
   await until(async () => (await prompts(hosted)).includes(text) || undefined);
-  const steers = async () => (await hosted.adapterLog()).filter(({ method }) => method === '_session/steering').map((entry) => entry.text);
   await gate(hosted, 'erring');
-  await until(async () => (await steers()).length === 2 || undefined);
+  await until(async () => (await steers(hosted)).length === 2 || undefined);
 
   await next(hosted);
   hosted.call({ kind: 'message', input_id: message, text, first: false });
@@ -433,7 +429,7 @@ it('takes over a turn Claude Code started by itself that went on after an error 
   await settle();
   expect(ended(hosted)).toHaveLength(2);
   expect((await prompts(hosted)).slice(1)).toEqual([text]);
-  expect(await steers()).toEqual([text, 'The AI answered with an error. Continue where you stopped.']);
+  expect(await steers(hosted)).toEqual([text, 'The AI answered with an error. Continue where you stopped.']);
   await killed(hosted);
 });
 
@@ -455,6 +451,34 @@ it.each(['other-model', 'other-effort'])("asks the harness for the model and the
 
   expect(await hosted.result(call)).toEqual({});
   expect(await settings()).toEqual(['other-model', 'other-effort']);
+  await killed(hosted);
+});
+
+it.each([CLAUDE, CODEX])('lets a compact %s runs over the restart end by itself, holding a message that waited in the stopped Kit and one that comes to the next, and then sends them in their order', async (kind) => {
+  const hosted = await hostedOn(kind);
+  await writeFile(join(hosted.home, 'unscripted'), '@compact compacted');
+  await running(hosted, '/compact');
+  const [text, later] = ['@gate go\n@say second', '@say third'];
+  directed(hosted, text);
+  const waiting = lastCall();
+  await settle();
+
+  await next(hosted);
+  hosted.call({ kind: 'message', input_id: waiting, text, first: false });
+  directed(hosted, later);
+  await settle();
+  expect(await prompts(hosted)).toEqual(['/compact']);
+  expect(await steers(hosted)).toEqual([]);
+  await gate(hosted, 'compacted');
+
+  expect(await hosted.result(waiting)).toEqual({});
+  expect(await hosted.result(lastCall())).toEqual({});
+  await gate(hosted, 'go');
+  await until(() => ended(hosted)[1]);
+  expect(parts(ended(hosted)[0]!)).toEqual([{ type: 'notice', kind: 'compaction', text: '' }]);
+  expect(outcome(ended(hosted)[1]!.body)).toEqual({ text: 'thirdsecond' });
+  expect(await prompts(hosted)).toEqual(['/compact', text]);
+  expect(await steers(hosted)).toEqual([later]);
   await killed(hosted);
 });
 

@@ -514,6 +514,10 @@ export async function waitedInBackground(hosted: Hosted, said: (text: string) =>
   return (state, work) => hosted.house.connections.at(-1)!.send({ type: 'run', run: BACKGROUND_WAITED, wait: String(named.wait), state, work });
 }
 
+export async function steers(hosted: Hosted): Promise<string[]> {
+  return (await hosted.adapterLog()).filter(({ method }) => method === '_session/steering').map(({ text }) => String(text));
+}
+
 export function lastCall(): string {
   return `call-${calls}`;
 }

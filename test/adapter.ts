@@ -112,6 +112,7 @@ const claudeRuns = new Set<string>();
 const prompting = new Set<string>();
 const lost = new Map<string, RequestError>();
 const turning = new Set<string>();
+const compacting = new Map<string, (steps: string[]) => void>();
 const woken = new Set<string>();
 const WAKE_PROMPT = 'task-completed-1';
 let spent: Record<string, unknown> = {};
@@ -503,6 +504,24 @@ async function erred(client: AgentContext, sessionId: string, failure: string, t
   }
 }
 
+// Claude Code cancels the compact of its command for a steered message, which the same turn then goes on with.
+async function compact(client: AgentContext, sessionId: string, gate: string): Promise<'cancelled' | undefined> {
+  const compactionId = randomUUID();
+  let ends: string[] | 'cancelled' | null = null;
+  compacting.set(sessionId, (steps) => (ends = steps));
+  cancelled.set(sessionId, () => (ends = 'cancelled'));
+  await update(client, sessionId, { sessionUpdate: 'compaction_update', compactionId, status: 'in_progress' });
+  // Twenty milliseconds ends the compact as soon as the spec creates its file, which holds how it ends where it does not complete.
+  while (ends === null && held(join(home, gate)) === null) await new Promise((resolve) => setTimeout(resolve, 20));
+  compacting.delete(sessionId);
+  cancelled.delete(sessionId);
+  const status = ends === null ? held(join(home, gate)) || 'completed' : ends === 'cancelled' ? 'cancelled' : 'failed';
+  await update(client, sessionId, { sessionUpdate: 'compaction_update', compactionId, status });
+  if (ends === 'cancelled') return 'cancelled';
+  for (const line of ends ?? []) await directive(client, sessionId, line);
+  return undefined;
+}
+
 async function directive(
   client: AgentContext,
   sessionId: string,
@@ -562,6 +581,7 @@ async function directive(
     // Twenty milliseconds opens the gate as soon as the spec creates its file.
     while (!existsSync(join(home, argument))) await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  if (name === 'compact') return compact(client, sessionId, argument);
   if (name === 'ping') {
     await client.request('_kit/ping').catch(() => undefined);
     log({ pinged: true });
@@ -948,6 +968,12 @@ const app = agent({ name: 'adapter-double' })
     await released('hold-steering');
     if (existsSync(join(home, 'refuse-steering'))) throw new RequestError(-32603, 'the steer was refused');
     const steps = directives(text);
+    const cuts = compacting.get(params.sessionId);
+    if (cuts !== undefined && kind === 'codex-acp') return { outcome: 'failed' };
+    if (cuts !== undefined) {
+      cuts(steps);
+      return { outcome: 'injected' };
+    }
     if ((kind === 'codex-acp' ? turning : prompting).has(params.sessionId)) {
       void (async () => {
         for (const line of steps) await directive(client, params.sessionId, line);
