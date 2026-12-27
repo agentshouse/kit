@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { startHouse, until, type House } from './double.ts';
 import { hostKit } from './environment.ts';
 import { runKit, temporaryDirectory } from './kit.ts';
-import { redeems, serveLogin } from './login.ts';
+import { serveLogin } from './login.ts';
 import { placing, released, served, sha256 } from './release.ts';
 import { ROOTED, supervision, type Supervision } from './supervision.ts';
 
@@ -190,13 +190,13 @@ it("moves a VPS's root Kit and /agents/house into root's ~/.agents/house, starts
   expect(tools.calls('sudo')).toEqual([]);
 });
 
-it("moves a Sandbox's root Kit into root's ~/.agents/house, writes no unit and ends for its loop", async () => {
+it("moves a root Kit on a Linux without systemd into root's ~/.agents/house, writes no unit and ends for what starts it", async () => {
   const house = await startHouse();
   await serveRelease(house);
   const tools = await supervision();
   const earlier = await rootKit(house, tools, false);
 
-  const kit = resident(earlier, tools, { HOUSE_KIT_PREFIX: '/opt/house-kit', KIT_TEST_UID0: '1', HOUSE_KIT_SANDBOX: '1' });
+  const kit = resident(earlier, tools, { HOUSE_KIT_PREFIX: '/opt/house-kit', KIT_TEST_UID0: '1' });
 
   expect(await kit.exited).toBe(1);
   await moved({ ...earlier, workspace: earlier.folder });
@@ -206,13 +206,9 @@ it("moves a Sandbox's root Kit into root's ~/.agents/house, writes no unit and e
   expect(tools.calls('loginctl')).toEqual([]);
 });
 
-function connecting(house: House, earlier: Earlier, tools: Supervision, code: string[] = []) {
+function connecting(house: House, earlier: Earlier, tools: Supervision) {
   house.route('POST', '/kit/agents/desired/list', () => ({ body: { agents: [], routes: [] } }));
-  return runKit(['connect', '--house', house.origin, ...code], { HOME: earlier.account, ...tools.environment }, ROOTED);
-}
-
-function redeemsNew(house: House): void {
-  redeems(house, { credential: 'ahk_new', environment: 'environment-new', user: 'user-one' });
+  return runKit(['connect', '--house', house.origin], { HOME: earlier.account, ...tools.environment }, ROOTED);
 }
 
 it("takes over a container's Kit home as the same Environment when the install runs again, moving its workspace and removing the container", async () => {
@@ -274,36 +270,14 @@ it("keeps the link to its own house its installer placed in /usr/local/bin over 
   await absent(join(tools.root, 'usr', 'local', 'bin', 'kit'));
 });
 
-it("keeps the Environment of a system unit's Kit it takes over when the install carries a login code, leaving the code unused and saying so", async () => {
-  const house = await startHouse();
-  const tools = await supervision();
-  const earlier = await rootKit(house, tools, true);
-  redeemsNew(house);
-
-  const kit = connecting(house, earlier, tools, ['--code', 'ahk_code_one']);
-
-  expect(await kit.exited).toBe(0);
-  expect(kit.stdout().split('\n').slice(-3)).toEqual([
-    'This computer is already connected as Environment environment-one; the login code was not used.',
-    'Kit connected for Environment environment-one.',
-    '',
-  ]);
-  await moved({ ...earlier, workspace: earlier.folder });
-  expect(house.requests.map((request) => request.path)).not.toContain('/kit/token');
-});
-
-it.each([
-  ["the panel's login code", ['--code', 'ahk_code_one']],
-  ['no login code', []],
-])("stops, connecting nothing, when this computer's Kit runs under the earlier system unit as another account and this account's Kit home records no Environment, given %s", async (_name, code) => {
+it("stops, connecting nothing, when this computer's Kit runs under the earlier system unit as another account and this account's Kit home records no Environment", async () => {
   const house = await startHouse();
   const tools = await supervision();
   const earlier = await rootKit(house, tools, true, 'service');
   const account = await temporaryDirectory();
-  if (code.length === 0) serveLogin(house, 'environment-new', 'ahk_new');
-  else redeemsNew(house);
+  serveLogin(house, 'environment-new', 'ahk_new');
 
-  const kit = runKit(['connect', '--house', house.origin, ...code], { HOME: account, ...tools.environment }, ROOTED);
+  const kit = runKit(['connect', '--house', house.origin], { HOME: account, ...tools.environment }, ROOTED);
 
   expect(await kit.exited).toBe(1);
   expect(kit.stdout()).toBe('');

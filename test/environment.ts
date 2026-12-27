@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import { HARNESSES } from '../src/harnesses.ts';
-import { BINS, placeUserHarness } from './harness.ts';
+import { BINS, placeUserHarness, updatesRun } from './harness.ts';
 import { type Answer, certificate, idOf, startHouse, until, without, type House, type KitConnection, type Received } from './double.ts';
-import { accountOf, fakeBin, runKit, stop, temporaryDirectory, temporaryHome, type KitRun } from './kit.ts';
+import { accountOf, alive, fakeBin, runKit, stop, temporaryDirectory, temporaryHome, type KitRun } from './kit.ts';
 import { placeAdapter } from './adapters.ts';
 import { listed } from './listing.ts';
 import { MISMATCH, startStore, type Store } from './store.ts';
@@ -139,7 +139,7 @@ export interface Hosted {
   transcripts: Received[];
   transcribed: (request: Received) => Answer | Promise<Answer>;
   store: Store;
-  idles: Received[];
+  idles: number[];
   mcp: Received[];
   tools: Record<string, ToolAnswer>;
   reports: Record<string, unknown>[];
@@ -173,6 +173,53 @@ export const GIT_IDENTITY = {
 };
 
 let calls = 0;
+
+interface Sent {
+  id: string;
+  at: number;
+}
+
+function busy({ turn, secret, background }: Record<string, unknown>): boolean {
+  return background !== false || turn === 'running' || (turn === 'asking' && secret === true);
+}
+
+// When the Kit came to rest, as House sees it: its start-up done, each call sent answered, and no Session it runs at work.
+function restsOf(home: string, house: House, kinds: readonly string[], sent: readonly Sent[]): number[] {
+  const rests: number[] = [];
+  let started: Received | undefined;
+  let updated = 0;
+  let rested = 0;
+  let worked = 0;
+  let since = 0;
+  const startedUp = (at: number): boolean => {
+    const report = house.requests.findLast((request) => request.path === '/kit/agents/report' && request.at >= at)?.body as { agents: { kind: string; release: string | null; installing?: true }[] } | undefined;
+    const ended = updatesRun(home).slice(updated).filter((update) => update.ended === true || (update.held === true && !alive(update.pid!))).map((update) => update.kind);
+    return kinds.every((kind) => {
+      const agent = report?.agents.find((reported) => reported.kind === kind);
+      return agent !== undefined && agent.installing === undefined && (agent.release === null || ended.includes(kind));
+    });
+  };
+  // A rest of a tenth of a second is none between two reports of one step, and looking every twenty milliseconds misses no rest a spec waits for.
+  const look = setInterval(() => {
+    const restarts = house.requests.filter((request) => request.path === '/kit/kits/report-restart');
+    const restart = restarts.at(-1);
+    if (restart === undefined) return;
+    if (restart !== started) updated = updatesRun(home).length;
+    started = restart;
+    const activities = house.connections.flatMap(({ at, oneWayCalls }) => oneWayCalls.filter(({ type }) => type === 'activity').map((activity) => ({ at, activity })));
+    const last = new Map(activities.filter(({ at }) => at >= restart.at).map(({ activity }) => [activity.session_id, activity]));
+    const answered = new Set(house.requests.filter((request) => request.path === '/kit/kit-calls/results/return').map((request) => idOf(request, 'call')));
+    const work = restarts.length + sent.length + activities.filter(({ activity }) => busy(activity)).length;
+    const resting = [...last.values()].every((activity) => !busy(activity)) && sent.every(({ id, at }) => at < restart.at || answered.has(id)) && startedUp(restart.at);
+    if (!resting || work !== worked) since = Date.now();
+    worked = work;
+    if (work === rested || !resting || Date.now() - since < 100) return;
+    rested = work;
+    rests.push(Date.now());
+  }, 20);
+  onTestFinished(() => clearInterval(look));
+  return rests;
+}
 
 export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting = {}): Promise<Hosted> {
   const house = await startHouse(hosting.tls ? certificate() : undefined);
@@ -219,7 +266,8 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
   const finishes: Received[] = [];
   const transcripts: Received[] = [];
   const store = await startStore(hosting.tls ? certificate() : undefined);
-  const idles: Received[] = [];
+  const sent: Sent[] = [];
+  const idles = restsOf(home, house, kinds, sent);
   const mcp: Received[] = [];
   const tools: Record<string, ToolAnswer> = {
     shell: (args) => shelled('', 1, [`cat: path_not_found ${String(args.command).replace(/^cat /u, '')}`]),
@@ -298,10 +346,6 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     transcripts.push(request);
     return hosted.transcribed(request);
   });
-  house.route('POST', '/kit/kits/report-idle', (request) => {
-    idles.push(request);
-    return { body: {} };
-  });
   const environment = {
     HOME: accountOf(home),
     ...placed,
@@ -361,6 +405,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
     call: (fields) => {
       calls++;
       const engine = STARTING_CALLS.has(String(fields.kind)) ? (engines.get(String(fields.agent_id ?? 'agent-1')) ?? ENGINE) : {};
+      sent.push({ id: String(fields.input_id ?? `call-${calls}`), at: Date.now() });
       house.connections.at(-1)!.send({
         type: 'input',
         input_id: `call-${calls}`,

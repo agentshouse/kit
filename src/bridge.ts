@@ -18,7 +18,6 @@ import { readEnrolment, socketDirectory } from './home.ts';
 import { callHouse, heardWaiting, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
-import { relayed } from './relay.ts';
 import type { RunWaits } from './run-waits.ts';
 import { WAIT_PATH } from './agent-run.ts';
 import { BRIDGE_RETURNS } from './bridge-wait.ts';
@@ -64,13 +63,12 @@ function relay(request: IncomingMessage, response: ServerResponse, house: URL, c
     if (!settled) answered(called!.pass, answer);
     settled = true;
   };
-  const target = relayed(house);
-  const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
+  const send = house.protocol === 'https:' ? httpsRequest : httpRequest;
   const forwarded = send(
-    target,
+    house,
     {
       method: request.method,
-      headers: { ...request.headers, host: target.host, ...called?.headers },
+      headers: { ...request.headers, host: house.host, ...called?.headers },
     },
     (answer) => {
       const status = answer.statusCode!;

@@ -242,7 +242,6 @@ export class Agents {
   private leaving = false;
   private readonly links = new Map<string, Link>();
   private readonly relinks = new Set<string>();
-  private relinking = 0;
   private readonly changed: () => void;
 
   constructor(house: House, changed: () => void = () => undefined) {
@@ -260,10 +259,6 @@ export class Agents {
 
   leaves(): void {
     this.leaving = true;
-  }
-
-  linksRead(): boolean {
-    return this.relinking === 0;
   }
 
   read(): Promise<void> {
@@ -497,18 +492,12 @@ export class Agents {
   private folderChanged(kind: string): void {
     if (this.relinks.has(kind) || !this.desired.agents.includes(kind)) return;
     this.relinks.add(kind);
-    this.relinking++;
-    this.changed();
     this.queue(kind, () => {
       this.relinks.delete(kind);
       return this.readLink(kind);
     })
       .then((moved) => (moved === null ? undefined : this.readModels(kind, moved)))
-      .catch(logged)
-      .finally(() => {
-        this.relinking--;
-        this.changed();
-      });
+      .catch(logged);
   }
 
   private async readLink(kind: string): Promise<{ harness: string; release: string } | null> {

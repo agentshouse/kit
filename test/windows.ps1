@@ -29,12 +29,11 @@ function Refusal([scriptblock] $Act) {
 }
 
 foreach ($case in @(
-  @{ Given = @(); House = 'https://agents.house'; Code = $null },
-  @{ Given = @('--house', 'https://dev.agents.house', '--code', 'ahk_code_one'); House = 'https://dev.agents.house'; Code = 'ahk_code_one' },
-  @{ Given = @('--code', 'ahk_code_one', '--house', 'https://house.example.org'); House = 'https://house.example.org'; Code = 'ahk_code_one' }
+  @{ Given = @(); House = 'https://agents.house' },
+  @{ Given = @('--house', 'https://dev.agents.house'); House = 'https://dev.agents.house' }
 )) {
   $read = Read-Arguments $case.Given
-  if ($read['--house'] -cne $case.House -or $read['--code'] -cne $case.Code) { $findings += "Read-Arguments read $($case.Given -join ' ') as $($read['--house']) $($read['--code'])" }
+  if ($read['--house'] -cne $case.House) { $findings += "Read-Arguments read $($case.Given -join ' ') as $($read['--house'])" }
 }
 foreach ($case in @(
   @(@('--bogus'), 'unknown argument --bogus'),
@@ -43,9 +42,9 @@ foreach ($case in @(
   @(@('--no-private'), 'unknown argument --no-private'),
   @(@('--no-skills'), 'unknown argument --no-skills'),
   @(@('house', 'login'), 'unknown argument house'),
-  @(@('--code'), '--code requires one value'),
-  @(@('--house', 'https://a.example', '--house', 'https://b.example'), 'supply exactly one House origin'),
-  @(@('--code', 'one', '--code', 'two'), 'supply exactly one login code')
+  @(@('--code', 'ahk_code_one'), 'unknown argument --code'),
+  @(@('--house'), '--house requires one value'),
+  @(@('--house', 'https://a.example', '--house', 'https://b.example'), 'supply exactly one House origin')
 )) {
   $refused = Refusal { Read-Arguments $case[0] }
   if ($refused -cne "kit_bootstrap_refused: $($case[1])") { $findings += "Read-Arguments $($case[0] -join ' ') ended with: $refused" }
@@ -241,21 +240,23 @@ if ($refused -cne 'kit_bootstrap_refused: Kit runs in Docker Desktop on this com
 Remove-Item -LiteralPath (Join-Path $profileFolder 'AgentsHouse')
 
 foreach ($case in @(
-  @{ Name = 'an install with a code'; Given = @{ '--house' = 'https://agents.house'; '--code' = 'ahk_code_one' }; Url = '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh'; Arguments = '--house https://agents.house --code ahk_code_one'; Environment = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'|Ubuntu" },
-  @{ Name = 'an install with no code'; Given = @{ '--house' = 'https://agents.house' }; Url = '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh'; Arguments = '--house https://agents.house'; Environment = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'|Ubuntu" }
+  @{ Name = 'an install with a proxy set'; Proxy = 'http://forwarder:3128' },
+  @{ Name = 'an install with no proxy set'; Proxy = $null }
 )) {
   Reset-Fake
-  $env:HOUSE_KIT_INSTALL_COMMAND = "irm agents.house/kit.ps1 | iex; house login --code 'ahk_code_one'"
+  foreach ($variable in @('HTTP_PROXY', 'HTTPS_PROXY')) { [Environment]::SetEnvironmentVariable($variable, $case.Proxy) }
+  $env:HOUSE_KIT_INSTALL_COMMAND = "irm agents.house/kit.ps1 | iex; echo 'done'"
   $env:WSLENV = 'USERPROFILE/p'
-  $refused = Refusal { Connect-Ubuntu $distribution $case.Given }
+  $refused = Refusal { Connect-Ubuntu $distribution @{ '--house' = 'https://agents.house' } }
   if ($refused -cne 'no refusal') { $findings += "$($case.Name) refused with: $refused" }
   $fetched = (Read-Fake 'curl.log') -join '|'
-  if ($fetched -notlike $case.Url) { $findings += "$($case.Name) fetched: $fetched" }
+  if ($fetched -notlike '-fsSL -o * https://agents.house/kit-installer/connect-linux.sh') { $findings += "$($case.Name) fetched: $fetched" }
   $handed = (Read-Fake 'bootstrap.args') -join '|'
-  if ($handed -cne $case.Arguments) { $findings += "$($case.Name) handed the Linux bootstrap: $handed" }
+  if ($handed -cne '--house https://agents.house') { $findings += "$($case.Name) handed the Linux bootstrap: $handed" }
   $carried = (Read-Fake 'bootstrap.env') -join '|'
-  if ($carried -cne $case.Environment) { $findings += "$($case.Name) passed the Linux bootstrap: $carried" }
+  if ($carried -cne "irm agents.house/kit.ps1 | iex; echo 'done'|Ubuntu") { $findings += "$($case.Name) passed the Linux bootstrap: $carried" }
   if ($env:WSLENV -cne 'USERPROFILE/p:HOUSE_KIT_INSTALL_COMMAND/u') { $findings += "$($case.Name) left WSLENV as $env:WSLENV" }
+  if ((@($env:HTTP_PROXY, $env:HTTPS_PROXY) -join '|') -cne (@($case.Proxy, $case.Proxy) -join '|')) { $findings += "$($case.Name) left the proxy variables as $env:HTTP_PROXY $env:HTTPS_PROXY" }
   if (@(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'tmp.*' -File | Where-Object { [IO.File]::ReadAllText($_.FullName).Contains('bootstrap.args') }).Count -ne 0) { $findings += "$($case.Name) left its download behind" }
 }
 Reset-Fake
@@ -291,7 +292,7 @@ foreach ($case in @(
   $script:Elevated = @()
   $script:Registered = @()
   $env:USERNAME = 'Anton'
-  $BootstrapArguments = @('--house', 'https://agents.house', '--code', 'ahk_code_one')
+  $BootstrapArguments = @('--house', 'https://agents.house')
   $refused = Refusal { Connect-Kit }
   if ($refused -cne $case.Refusal) { $findings += "$($case.Name) ended with: $refused" }
   if (($script:Elevated -join '|') -cne $case.Elevated) { $findings += "$($case.Name) ran elevated: $($script:Elevated -join '|')" }
@@ -308,7 +309,7 @@ foreach ($case in @(
   if (($script:Registered -join '|') -cne $case.Users) { $findings += "$($case.Name) registered a start of: $($script:Registered -join '|')" }
   $handed = (Read-Fake 'bootstrap.args') -join '|'
   $expected = ''
-  if ($case.Refusal -ceq 'no refusal') { $expected = '--house https://agents.house --code ahk_code_one' }
+  if ($case.Refusal -ceq 'no refusal') { $expected = '--house https://agents.house' }
   if ($handed -cne $expected) { $findings += "$($case.Name) handed the Linux bootstrap: $handed" }
 }
 
@@ -318,7 +319,7 @@ $entry = Join-Path $whole 'connect-windows.ps1'
 [IO.File]::Copy($script, $entry)
 foreach ($case in @(
   @('--house https://agents.house --bogus', 'kit_bootstrap_refused: unknown argument --bogus'),
-  @('--house https://agents.house --code', 'kit_bootstrap_refused: --code requires one value')
+  @('--house https://agents.house --code ahk_code_one', 'kit_bootstrap_refused: unknown argument --code')
 )) {
   $output = @(& pwsh -NoProfile -NonInteractive -Command "& { & ([scriptblock]::Create([IO.File]::ReadAllText('$entry'))) @args } $($case[0])" 2>&1 | ForEach-Object { "$_" })
   $status = $LASTEXITCODE

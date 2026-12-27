@@ -220,7 +220,7 @@ function movable(): Earlier | null {
 }
 
 function supervised(): boolean {
-  return process.platform === 'darwin' || (systemd() && process.env.HOUSE_KIT_SANDBOX !== '1');
+  return process.platform === 'darwin' || systemd();
 }
 
 async function ready(): Promise<boolean> {

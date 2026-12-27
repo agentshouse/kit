@@ -35,11 +35,11 @@ function notOnPath(host: Host, names = 'house'): string {
 it.each([
   ['Linux', LINUX, 'linux-x64'],
   ['macOS', { ...MAC, shell: 'zsh' } as Platform, 'darwin-arm64'],
-] as const)('places Node.js and the Kit release in ~/.agents/house on %s, links its one command, house, into ~/.local/bin, writes no shell file and hands over to house connect with its two arguments', async (_name, platform, node) => {
+] as const)('places Node.js and the Kit release in ~/.agents/house on %s, links its one command, house, into ~/.local/bin, writes no shell file and hands over to house connect with its argument', async (_name, platform, node) => {
   const host = await fakeHost(platform);
   await writeFile(join(host.home, '.bash_profile'), '');
 
-  const ran = host.run(['--house', 'https://agents.house', '--code', 'ahk_code_one'], { HOUSE_KIT_INSTALL_COMMAND: 'curl -fsSL agents.house/kit | sh' });
+  const ran = host.run(['--house', 'https://agents.house'], { HOUSE_KIT_INSTALL_COMMAND: 'curl -fsSL agents.house/kit | sh' });
 
   expect(ran).toMatchObject({ status: 0, stderr: '' });
   expect((await stat(host.kitHome)).mode & 0o777).toBe(0o700);
@@ -53,7 +53,7 @@ it.each([
   expect((await readdir(host.home)).sort()).toEqual(['.agents', '.bash_profile', '.local']);
   expect(await readFile(join(host.home, '.bash_profile'), 'utf8')).toBe('');
   expect(await readdir(join(host.kitHome, 'bin'))).toEqual(['house']);
-  expect(host.calls('house')).toEqual(['connect --house https://agents.house --code ahk_code_one']);
+  expect(host.calls('house')).toEqual(['connect --house https://agents.house']);
   expect(host.calls('release')).toEqual([join(host.kitHome, 'kit', 'releases', PUBLISHED_VERSION)]);
   expect(host.calls('prefix')).toEqual([join(host.kitHome, 'kit')]);
   expect(host.calls('install')).toEqual(['curl -fsSL agents.house/kit | sh']);
@@ -259,11 +259,11 @@ const WSL_REFUSED = `kit_bootstrap_refused: from a WSL terminal Kit runs only wh
 it('recommends the Windows command in a WSL terminal and installs and starts Kit there only once the person agrees that it then runs only while a WSL terminal is open', async () => {
   const host = await fakeHost(LINUX);
 
-  const asked = await host.ask(['--house', 'https://agents.house', '--code', 'ahk_code_one'], WSL, 'y');
+  const asked = await host.ask(['--house', 'https://agents.house'], WSL, 'y');
 
   expect(asked.status).toBe(0);
   expect(asked.shown.startsWith(WSL_RECOMMENDED)).toBe(true);
-  expect(host.calls('house')).toEqual(['connect --house https://agents.house --code ahk_code_one']);
+  expect(host.calls('house')).toEqual(['connect --house https://agents.house']);
 });
 
 it.each([
@@ -284,7 +284,7 @@ it.each([
 it('installs nothing in WSL where it has no terminal to ask in, in one line naming the Windows command', async () => {
   const host = await fakeHost(LINUX);
 
-  const ran = host.run(['--house', 'https://agents.house', '--code', 'ahk_code_one'], WSL);
+  const ran = host.run(['--house', 'https://agents.house'], WSL);
 
   expect(ran).toEqual({ status: 1, stdout: '', stderr: WSL_REFUSED });
   expect(host.calls('curl')).toEqual([]);
@@ -300,16 +300,6 @@ it('asks nothing in a WSL terminal the Windows command hands its install to, and
   expect(asked.status).toBe(0);
   expect(asked.shown).not.toContain('Install here anyway?');
   expect(host.calls('house')).toEqual(['connect --house https://agents.house']);
-});
-
-it('passes the Kit relay through to house connect and downloads through it', async () => {
-  const relay = 'https://kit-relay.example';
-  const host = await fakeHost({ ...LINUX, environment: { HOUSE_KIT_RELAY: relay } });
-
-  expect(host.run(['--house', 'https://agents.house', '--code', 'ahk_code_one'])).toMatchObject({ status: 0, stderr: '' });
-
-  expect(host.calls('curl').every((call) => call.includes(` ${relay}/agents.house/kit-installer/`))).toBe(true);
-  expect(host.calls('relay')).toEqual([relay]);
 });
 
 it("places a release in Kit home for the Kit's own update, with its launcher in bin linked into ~/.local/bin and the earlier PATH line removed, and connects nothing", async () => {

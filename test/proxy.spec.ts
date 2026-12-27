@@ -1,14 +1,20 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
-import { startProxy, until, type Proxy } from './double.ts';
+import { afterEach, expect, it, vi } from 'vitest';
+import { certificate, startHouse, startProxy, until, variables } from './double.ts';
 import { appRemote, directed, hostKit, installHeld, opened, runs, userBin } from './environment.ts';
 import { uploadTool } from './store.ts';
 import type { Started } from './started.ts';
 
-function variables(proxy: Proxy): Record<string, string> {
-  return { HTTPS_PROXY: proxy.origin, HTTP_PROXY: proxy.origin, https_proxy: proxy.origin, http_proxy: proxy.origin };
+async function module() {
+  vi.resetModules();
+  return import('../src/proxy.ts');
 }
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  (await module()).throughProxy();
+});
 
 it.each([
   { route: 'through the proxy the standard variables name', proxied: true },
@@ -47,7 +53,7 @@ it.each([
   expect(new Set(proxy.tunnels)).toEqual(new Set(proxied ? [new URL(hosted.house.origin).host, new URL(hosted.store.origin).host] : []));
 });
 
-it('starts every process, a harness install, a sign-in and a Session process, with the proxy variables when no Kit relay is set', async () => {
+it('starts every process, a harness install, a sign-in and a Session process, with the proxy variables', async () => {
   const proxy = await startProxy();
   const hosted = await hostKit([{}], { tls: true, environment: variables(proxy), prepare: (home) => rm(join(userBin(home), 'claude')) });
   await rm(await installHeld(hosted));
@@ -65,4 +71,27 @@ it('starts every process, a harness install, a sign-in and a Session process, wi
   });
   expect(started.filter((entry) => entry.proxy.sort().join(' ') !== 'HTTPS_PROXY HTTP_PROXY http_proxy https_proxy')).toEqual([]);
   expect(proxy.tunnels).not.toEqual([]);
+});
+
+it("keeps the proxy variables for every process it starts, bypassing them only for the Kit's own loopback bridge", async () => {
+  const proxies = variables(await startProxy());
+  for (const [name, value] of Object.entries(proxies)) vi.stubEnv(name, value);
+  vi.stubEnv('NO_PROXY', 'intranet.example');
+  const { childEnvironment } = await module();
+  expect(childEnvironment()).toMatchObject({
+    ...proxies,
+    NO_PROXY: 'intranet.example,127.0.0.1,localhost,::1',
+    no_proxy: 'intranet.example,127.0.0.1,localhost,::1',
+  });
+});
+
+it('calls House through the proxy the variables name', async () => {
+  const proxy = await startProxy();
+  const house = await startHouse(certificate());
+  for (const [name, value] of Object.entries(variables(proxy))) vi.stubEnv(name, value);
+
+  (await module()).throughProxy();
+  await fetch(`${house.origin}/answer`).catch(() => undefined);
+
+  expect(proxy.tunnels).toEqual([new URL(house.origin).host]);
 });

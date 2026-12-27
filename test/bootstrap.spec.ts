@@ -59,6 +59,7 @@ it.each([
   [['--no-private']],
   [['--no-skills']],
   [['--enroll', 'environment-one']],
+  [['--code', 'ahk_code_one']],
   [['house', 'login']],
   [['house', 'upload']],
 ])('refuses %j as an unknown argument before it reads the host', async (argv) => {
@@ -76,17 +77,13 @@ const PROXIES = {
   https_proxy: 'http://forwarder:3128',
 };
 
-function direct(linux: string): string {
-  return /^DIRECT=.*\n.*DIRECT=.*$/m.exec(linux)![0];
-}
-
 it.each([
-  ['with the proxy variables and from House itself when no Kit relay is set', {}, 'http://forwarder:3128', 'https://agents.house'],
-  ['without the proxy variables and through the Kit relay a Sandbox sets', { HOUSE_KIT_RELAY: 'https://kit-relay.example' }, '', 'https://kit-relay.example/agents.house'],
-] as const)('downloads its packages, Node.js and the Kit %s', async (_case, relay, proxy, served) => {
+  ['with the proxy variables that are set', PROXIES, 'http://forwarder:3128'],
+  ['with no proxy variable where none is set', {}, ''],
+] as const)('downloads its packages, Node.js and the Kit from House itself %s', async (_case, proxies, proxy) => {
   const home = await temporaryDirectory();
   const linux = await readFile(LINUX, 'utf8');
-  const steps = ['host_of', 'served_from', 'download', 'named', 'establish_native_packages', 'trust_extra_authorities', 'place_launcher', 'place_release'].map(
+  const steps = ['download', 'named', 'establish_native_packages', 'trust_extra_authorities', 'place_launcher', 'place_release'].map(
     (step) => new RegExp(`^${step}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm').exec(linux)![0],
   );
   const bin = join(home, 'bin');
@@ -106,7 +103,6 @@ it.each([
 elevated() { "$@"; }
 refuse() { printf 'refused: %s\\n' "$1" >&2; exit 1; }
 absent_native_packages() { ABSENT=(ca-certificates curl git); }
-${direct(linux)}
 HOUSE=https://agents.house
 VERSION=0.2.1-alpha.1
 KIT_SHA256=${'1'.repeat(64)}
@@ -122,7 +118,7 @@ place_release "$TMPDIR/prefix" "$TMPDIR/prefix/bin"`,
     ],
     {
       encoding: 'utf8',
-      env: { PATH: `${bin}:${process.env.PATH}`, LOG: join(home, 'downloads.log'), TMPDIR: home, ...PROXIES, ...relay },
+      env: { PATH: `${bin}:${process.env.PATH}`, LOG: join(home, 'downloads.log'), TMPDIR: home, ...proxies },
     },
   );
 
@@ -131,19 +127,18 @@ place_release "$TMPDIR/prefix" "$TMPDIR/prefix/bin"`,
   expect((await readFile(join(home, 'downloads.log'), 'utf8')).split('\n').filter(Boolean)).toEqual([
     `apt-get ${repeated} -qq`,
     `apt-get ${repeated} git`,
-    `curl ${repeated} ${served}/kit-installer/node-v24.22.1-linux-x64.tar.gz`,
-    `curl ${repeated} ${served}/kit-installer/kit-0.2.1-alpha.1.tar.gz`,
-    `curl ${repeated} ${served}/kit-installer/codex-acp-2.5.0.tar.gz`,
+    `curl ${repeated} https://agents.house/kit-installer/node-v24.22.1-linux-x64.tar.gz`,
+    `curl ${repeated} https://agents.house/kit-installer/kit-0.2.1-alpha.1.tar.gz`,
+    `curl ${repeated} https://agents.house/kit-installer/codex-acp-2.5.0.tar.gz`,
   ]);
 });
 
 function staging(linux: string, house: string, bytes: number): string {
-  const defined = ['host_of', 'served_from', 'download', 'trust_extra_authorities', 'place_launcher', 'place_release'].map(
+  const defined = ['download', 'trust_extra_authorities', 'place_launcher', 'place_release'].map(
     (step) => new RegExp(`^${step}\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n`, 'm').exec(linux)![0],
   );
   return `set -u
 refuse() { printf 'refused: %s\\n' "$1" >&2; exit 1; }
-${direct(linux)}
 HOUSE=${house}
 VERSION=0.2.1-alpha.1
 KIT_SHA256=${'1'.repeat(64)}

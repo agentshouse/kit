@@ -514,8 +514,6 @@ const COMMANDS = { macos: 'macos command', linux: 'linux command', container: 'c
 
 const UNSERVED = { status: 426, body: { error: { code: 'kit_update_required', retryable: false, release: '0.2.2-c0ffee000002', commands: COMMANDS } } };
 
-const SANDBOX = { HOUSE_KIT_SANDBOX: '1' };
-
 function placements(house: House): string[] {
   return house.requests.filter((request) => request.path.startsWith('/kit-installer/')).map((request) => request.path);
 }
@@ -530,8 +528,8 @@ it('names its wire in its stream subprotocol and in a header on every other /kit
   expect(requests.map((request) => request.headers[KIT_WIRE_HEADER])).toEqual(requests.map(() => KIT_WIRE));
 });
 
-it("places the release House names when it refuses a Sandbox's Kit connection for its wire, and ends with a failure so the Sandbox's loop starts it", async () => {
-  const hosted = await hostKit([{}], { environment: SANDBOX });
+it('places the release House names when it refuses its Kit connection for its wire, and ends with a failure so its supervisor starts it', async () => {
+  const hosted = await hostKit();
   await serveRelease(hosted, await released(UNSERVED.body.error.release));
   hosted.house.route('UPGRADE', '/kit/stream', () => UNSERVED);
 

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
 import { readHome, writeHome } from './home.ts';
-import { childEnvironment } from './relay.ts';
+import { childEnvironment } from './proxy.ts';
 
 type Keyed = Pick<ReportedAgentKind, 'api_key' | 'provider'>;
 

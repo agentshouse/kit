@@ -212,12 +212,11 @@ it('reads a harness once after its sign-in, reporting what that read found befor
 
   expect(await hosted.result(call)).toEqual({});
   expect(reportBeforeResult(hosted, call)).toMatchObject({ agents: [{ kind: 'codex-acp', signed_in: true, models: expect.arrayContaining([expect.objectContaining({ model: 'gpt-5.5' })]) }] });
-  await until(() => hosted.idles.some((idle) => hosted.house.requests.lastIndexOf(idle) > returned(hosted, call)));
   await settle();
   expect(await probes(hosted)).toBe(1);
 });
 
-it('returns the result of a finished sign-in, with its harness reported signed in, once the deadline ends a model read that harness never answers, and then reports idle', async () => {
+it('returns the result of a finished sign-in, with its harness reported signed in, once the deadline ends a model read that harness never answers', async () => {
   const home = await temporaryHome();
   await writeFile(join(home, 'hold-open'), '');
   const { hosted, holds, call } = await signingIn('codex-acp', () => HELD, 200, {
@@ -230,7 +229,6 @@ it('returns the result of a finished sign-in, with its harness reported signed i
 
   expect(await hosted.result(call)).toEqual({});
   expect(reportBeforeResult(hosted, call)).toMatchObject({ agents: [{ kind: 'codex-acp', signed_in: true }] });
-  await until(() => hosted.idles.some((idle) => hosted.house.requests.lastIndexOf(idle) > returned(hosted, call)));
 });
 
 it('starts no second login for a sign-in call sent again while it runs, and returns its one result for each arrival', async () => {
@@ -270,19 +268,6 @@ it('starts no second login for a sign-in its reopened Kit connection sends after
     [call, {}],
     [call, {}],
   ]);
-});
-
-it('reports no idle while a sign-in runs and reports idle after its result', async () => {
-  const { hosted, holds, call } = await signingIn('codex-acp');
-  await until(() => holds[0]);
-  await settle();
-  expect(hosted.idles).toHaveLength(1);
-
-  await finish(hosted, 'codex-acp');
-
-  await until(() => hosted.idles[1]);
-  const idled = hosted.house.requests.lastIndexOf(hosted.idles[1]!);
-  expect(idled).toBeGreaterThan(returned(hosted, call));
 });
 
 it('ends a login that never prints its link when the time House gave the sign-in runs out, and returns its result', async () => {
@@ -576,7 +561,7 @@ it('replaces the key and endpoint Kit home holds for Grok Build with a key and a
 });
 
 it('names a Grok Build key Kit home holds as no JSON in its log, quoting none of it', async () => {
-  const hosted = await hostKit([{ harness: 'grok-build' }], { prepare: (home) => writeFile(join(home, 'grok-key.json'), STAND_IN_KEY) });
+  const hosted = await hostKit([{ harness: 'grok-build' }], { untilIdle: false, prepare: (home) => writeFile(join(home, 'grok-key.json'), STAND_IN_KEY) });
 
   await until(() => hosted.kit.stderr().includes('grok-key.json in Kit home holds no JSON'));
   expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(STAND_IN_KEY);

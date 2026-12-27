@@ -43,6 +43,7 @@ export function without(received: Received, ...fields: string[]): unknown {
 }
 
 export interface KitConnection {
+  at: number;
   headers: IncomingHttpHeaders;
   protocol: string;
   oneWayCalls: Record<string, unknown>[];
@@ -61,6 +62,10 @@ export interface Proxy {
   origin: string;
   tunnels: string[];
   carried(received: { port: number }): boolean;
+}
+
+export function variables(proxy: Proxy): Record<string, string> {
+  return { HTTPS_PROXY: proxy.origin, HTTP_PROXY: proxy.origin, https_proxy: proxy.origin, http_proxy: proxy.origin };
 }
 
 export interface House {
@@ -254,7 +259,7 @@ export async function startProxy(): Promise<Proxy> {
   };
 }
 
-export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'): Promise<House> {
+export async function startHouse(tls?: Certificate): Promise<House> {
   const routes: { method: string; pattern: string; handler: Route }[] = [];
   const requests: Received[] = [];
   const refused: string[] = [];
@@ -312,13 +317,13 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
   const connectionServer = new WebSocketServer({ noServer: true, handleProtocols: (offered) => [...offered][0] ?? false });
   let connectionsHeld = Promise.resolve();
   server.on('upgrade', async (request, duplex, head) => {
-    if (new URL(request.url ?? '/', 'http://house').pathname !== streamPath) {
+    if (new URL(request.url ?? '/', 'http://house').pathname !== '/kit/stream') {
       duplex.destroy();
       return;
     }
     const received: Received = {
       method: 'UPGRADE',
-      path: streamPath,
+      path: '/kit/stream',
       params: {},
       headers: request.headers,
       body: null,
@@ -347,6 +352,7 @@ export async function startHouse(tls?: Certificate, streamPath = '/kit/stream'):
     await connectionsHeld;
     connectionServer.handleUpgrade(request, duplex, head, (transport) => {
       const connection: KitConnection = {
+        at: Date.now(),
         headers: request.headers,
         protocol: transport.protocol,
         oneWayCalls: [],

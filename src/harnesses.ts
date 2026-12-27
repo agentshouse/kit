@@ -7,7 +7,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { DesiredAgentRoute } from '@agentshouse/kit-wire';
 import { CLAUDE_KEY, CODEX_KEY, GROK_KEY, codexHome, type KeySettings } from './keys.ts';
 import { inRelease, installedHouse, releaseDirectory } from './placement.ts';
-import { childEnvironment } from './relay.ts';
+import { childEnvironment } from './proxy.ts';
 
 export interface Launch {
   unable: boolean;

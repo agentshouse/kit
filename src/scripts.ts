@@ -14,7 +14,7 @@ import type { Calls, Carried } from './calls.ts';
 import { loginPath, onLoginPath } from './harnesses.ts';
 import type { LocalCopies } from './copies.ts';
 import { kitHome } from './home.ts';
-import { childEnvironment } from './relay.ts';
+import { childEnvironment } from './proxy.ts';
 import { killTree } from './kill.ts';
 import { launcher } from './supervisor.ts';
 

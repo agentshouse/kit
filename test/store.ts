@@ -14,7 +14,6 @@ export interface StoreRequest {
   checksum: string | null;
   status: number;
   bytes: number;
-  relayed: boolean;
   port: number;
 }
 
@@ -52,7 +51,6 @@ export interface UploadAnswer {
   upload: { id: string; part_bytes: number; parts: { part: number; url: string }[] };
 }
 
-export const RELAYED = 'x-test-relayed';
 
 const CHECKSUM = 'x-amz-checksum-sha256';
 
@@ -88,10 +86,9 @@ export async function startStore(tls?: Certificate): Promise<Store> {
     const key = address.pathname.slice(1);
     const part = address.searchParams.has('part') ? Number(address.searchParams.get('part')) : null;
     const checksum = typeof request.headers[CHECKSUM] === 'string' ? request.headers[CHECKSUM] : null;
-    const relayed = request.headers[RELAYED] === 'true';
     const port = request.socket.remotePort!;
     const answer = (status: number, bytes = 0, body?: Buffer) => {
-      requests.push({ method: request.method!, key, part, checksum, status, bytes, relayed, port });
+      requests.push({ method: request.method!, key, part, checksum, status, bytes, port });
       response.writeHead(status, body === undefined ? {} : { 'content-length': body.length }).end(body);
     };
     if (address.searchParams.get('signature') !== signature(request.method!, address, checksum ?? '')) return answer(403);
@@ -105,7 +102,7 @@ export async function startStore(tls?: Certificate): Promise<Store> {
       }
       if (dropped > 0) {
         dropped--;
-        requests.push({ method: 'GET', key, part, checksum, status: 0, bytes: 0, relayed, port });
+        requests.push({ method: 'GET', key, part, checksum, status: 0, bytes: 0, port });
         request.socket.destroy();
         return;
       }
@@ -113,7 +110,7 @@ export async function startStore(tls?: Certificate): Promise<Store> {
       await held;
       reading--;
       if (drip === 0) return answer(200, object.length, object);
-      requests.push({ method: 'GET', key, part, checksum, status: 200, bytes: 0, relayed, port });
+      requests.push({ method: 'GET', key, part, checksum, status: 200, bytes: 0, port });
       response.writeHead(200, { 'content-length': object.length });
       for (const byte of object) {
         if (response.destroyed) return;
@@ -130,7 +127,7 @@ export async function startStore(tls?: Certificate): Promise<Store> {
       return answer(500);
     }
     if (cuts.delete(part)) {
-      requests.push({ method: 'PUT', key, part, checksum, status: 0, bytes: 0, relayed, port });
+      requests.push({ method: 'PUT', key, part, checksum, status: 0, bytes: 0, port });
       request.once('data', () => request.socket.destroy());
       return;
     }

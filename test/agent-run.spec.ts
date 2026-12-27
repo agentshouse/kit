@@ -11,7 +11,7 @@ import { WebSocket } from 'ws';
 import { settle, startHouse, until, type KitConnection, type Received } from './double.ts';
 import { hostKit, lastCall, opened, runs, type Hosted, type McpCall, type ToolResult } from './environment.ts';
 import { holdersOf, killed, next, noneHeld, started } from './holders.ts';
-import { accountOf, alive, runKit, stop, temporaryHome } from './kit.ts';
+import { accountOf, alive, runKit, stop, temporaryDirectory, temporaryHome } from './kit.ts';
 import { deployed, servedAgain } from './release.ts';
 
 const HOUSE = fileURLToPath(new URL('../src/house-main.ts', import.meta.url));
@@ -567,15 +567,15 @@ it("in the background of a Session waits on a held Run and a Run another Session
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
 });
 
-it("leaves with House the no-work waits of a Session process its Sandbox's stop ends, whose Kit hands it to no next one, and reports none of them at its next start", async () => {
-  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
+it('leaves with House the no-work waits of a Session process a workspace move ends, whose Kit hands it to no next one, and reports none of them at its next start', async () => {
+  const hosted = await hostKit();
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
   told(hosted, run(9), 'waiting', { name: 'rev-9', work: false });
   await settle();
   const reports = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').length;
 
-  await restarted(hosted, 'SIGTERM');
+  await workspaceMoved(hosted);
 
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
   const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(reports);
@@ -711,8 +711,8 @@ it.each([
   await noneHeld(hosted.home);
 });
 
-it("takes no call for a Session whose process its Sandbox's stop ended with the Kit while the stopping Kit still leaves another its waits, a message and an answer among them", async () => {
-  const hosted = await hostKit([{}, {}, {}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
+it('takes no message for a Session while the Kit a workspace move ends still leaves another its waits', async () => {
+  const hosted = await hostKit([{}, {}]);
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
   told(hosted, run(9), 'working', { name: 'rev-9', work: false });
@@ -721,12 +721,7 @@ it("takes no call for a Session whose process its Sandbox's stop ended with the 
   hosted.call({ kind: 'message', ...idle, text: '@say idle', first: true });
   const turns = (path: string) => hosted.turns.filter((turn) => turn.path === path).length;
   await until(() => turns('/kit/turns/end') === 2);
-  const asking = { session_id: 'agent-session-3', agent_id: 'agent-3' };
-  await opened(hosted, asking.session_id, asking.agent_id);
-  hosted.call({ kind: 'message', ...asking, text: '@ask', first: true });
-  const { interaction_id } = (await until(() => hosted.interactions[0])).body as { interaction_id: string };
   await settle();
-  const harness = (await hosted.adapterLog()).findLast(({ method }) => method === 'session/prompt')!.pid as number;
   const release = Promise.withResolvers<void>();
   const keep = new Promise<void>((resolve) =>
     hosted.house.route('POST', '/kit/waits/keep', async () => {
@@ -736,20 +731,15 @@ it("takes no call for a Session whose process its Sandbox's stop ended with the 
     }),
   );
 
-  terminate(processesOf(accountOf(hosted.home)));
-  await keep;
-  await until(() => !alive(harness));
-  hosted.call({ kind: 'message', ...idle, text: '@say lost', first: false });
-  const lost = [lastCall()];
-  hosted.call({ kind: 'answer', ...asking, interaction_id, response: { action: 'accept', content: { size: 'small' } } });
-  lost.push(lastCall());
-  await settle();
-  release.resolve();
-  await hosted.kit.exited;
+  await workspaceMoved(hosted, async () => {
+    await keep;
+    hosted.call({ kind: 'message', ...idle, text: '@say lost', first: false });
+    await settle();
+    release.resolve();
+  });
 
-  expect(turns('/kit/turns/start')).toBe(3);
-  expect(hosted.results.filter(({ body }) => lost.includes((body as { call: string }).call))).toEqual([]);
-  await started(hosted);
+  expect(turns('/kit/turns/start')).toBe(2);
+  expect(hosted.results.filter(({ body }) => (body as { call: string }).call === lastCall())).toEqual([]);
 });
 
 it('leaves nothing with House for a killed process', async () => {
@@ -824,8 +814,8 @@ it('waits for a wait it is still handing House before it leaves', async () => {
   expect(leaving).toBe(true);
 });
 
-it('tells at its next start of a wait that counted as work whose command ended just before the Kit did, and keeps the other Run once', async () => {
-  const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' }, node: ['--import', fileURLToPath(new URL('./slow-endings.ts', import.meta.url))] });
+it('tells at its next start of a wait that counted as work whose command ended just before a workspace move ended the Kit, and keeps the other Run once', async () => {
+  const hosted = await hostKit([{}], { node: ['--import', fileURLToPath(new URL('./slow-endings.ts', import.meta.url))] });
   const [worked, other] = [9, 8].map((at) => `rooms/${ROOM}/house/agent-runs/review/2026-12-03-09000${at}.md`);
   holding(hosted, { [worked!]: run(9), [other!]: run(8) });
   await opened(hosted);
@@ -841,7 +831,7 @@ it('tells at its next start of a wait that counted as work whose command ended j
   await until(() => waitings(hosted.house.connections.at(-1)!).findLast((waiting) => waiting.runs.length === 0));
   await settle();
   expect(await records(hosted)).toEqual([{ conversation_id: 'agent-session-1', runs: [worked], closed: true }]);
-  await restarted(hosted, 'SIGTERM');
+  await workspaceMoved(hosted);
 
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(8)] }]);
   const [report] = hosted.house.requests.filter((request) => request.path === '/kit/kits/report-restart').slice(-1);
@@ -975,9 +965,19 @@ it("is refused by the House double in the earlier wire's shape, a run call namin
   expect(hosted.house.refused.splice(0)).toEqual(['the waiting call needs session']);
 });
 
-async function restarted(hosted: Hosted, signal: NodeJS.Signals, meanwhile: () => void = () => undefined): Promise<void> {
+async function workspaceMoved(hosted: Hosted, leaving: () => Promise<void> = async () => undefined): Promise<void> {
+  const root = join(await temporaryDirectory(), 'workspace');
+  await restarted(hosted, async () => {
+    const moving = runKit(['settings', 'workspace', root], { HOME: accountOf(hosted.home) });
+    await leaving();
+    expect(await moving.exited).toBe(0);
+  });
+}
+
+async function restarted(hosted: Hosted, end: NodeJS.Signals | (() => Promise<void>), meanwhile: () => void = () => undefined): Promise<void> {
   const [connections, idles] = [hosted.house.connections.length, hosted.idles.length];
-  process.kill(hosted.kit.pid, signal);
+  if (typeof end === 'string') process.kill(hosted.kit.pid, end);
+  else await end();
   await hosted.kit.exited;
   meanwhile();
   hosted.kit = runKit(['resident'], hosted.environment);

@@ -174,7 +174,7 @@ function unread(): boolean {
 }
 
 export async function keepSupervisor(): Promise<boolean> {
-  if (earlierPrefix() !== null || process.env.HOUSE_KIT_SANDBOX === '1' || !(process.platform === 'darwin' || systemd())) return false;
+  if (earlierPrefix() !== null || !(process.platform === 'darwin' || systemd())) return false;
   if (!existsSync(process.platform === 'darwin' ? launchAgent() : userUnit())) return false;
   const changed = await defineSupervisor();
   if (process.platform === 'darwin') {

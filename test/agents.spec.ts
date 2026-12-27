@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, expect, it } from 'vitest';
 import { RELEASES, placeUserHarness } from './harness.ts';
-import { startHouse, until, type House } from './double.ts';
+import { settle, startHouse, until, type House } from './double.ts';
 import { LOGIN_SHELL, placeUserHarnesses, placeRelease, userBin } from './environment.ts';
 import { accountOf, fakeBin, HOST_KEY, placeHostKey, runKit, temporaryHome, type KitRun } from './kit.ts';
 
@@ -229,10 +229,11 @@ it("reports a harness whose official install failed with no release and the inst
   expect(kit!.stderr()).toContain('claude-agent-acp did not install: Checksum verification failed');
 
   await rm(join(home, 'install-fail'));
-  const idles = await until(() => reached('/kit/kits/report-idle'));
+  const listed = reached('/kit/agents/desired/list');
   house.connections[0]!.send({ type: 'work_available', subject: 'agents' });
 
-  await until(() => reached('/kit/kits/report-idle') > idles);
+  await until(() => reached('/kit/agents/desired/list') > listed);
+  await settle();
   expect(await logged('curl.log')).toEqual(['https://claude.ai/install.sh']);
   expect(completeReports()).toEqual([failed]);
 });

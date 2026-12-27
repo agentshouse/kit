@@ -1,14 +1,14 @@
-import { access, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSkills } from '@agentshouse/skills';
 import { expect, it } from 'vitest';
 import { serveCatalogue } from './catalogue.ts';
-import { certificate, startHouse, until, type House } from './double.ts';
+import { startHouse, until, type House } from './double.ts';
 import { LOGIN_SHELL } from './environment.ts';
-import { accountOf, runKit, stop, temporaryHome } from './kit.ts';
+import { accountOf, runKit, temporaryHome } from './kit.ts';
 import { LOGIN, logIn, loginLine, loginLink, opener, serveLogin } from './login.ts';
-import { ROOTED, supervision } from './supervision.ts';
+import { ROOTED } from './supervision.ts';
 
 const SKILLS = listSkills().map(({ name }) => name);
 
@@ -177,99 +177,12 @@ it.each([
   expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ house: other.origin, environment: 'environment-two' });
 });
 
-it("connects a create act's login code through the relay HOUSE_KIT_RELAY names and records none, so its resident calls House directly", async () => {
-  const house = await startHouse();
-  const tls = certificate();
-  const prefix = `/${new URL(house.origin).host}`;
-  const relay = await startHouse(tls, `${prefix}/kit/stream`);
-  const home = await temporaryHome();
-  relay.route('POST', `${prefix}/kit/token`, () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
-  serveCatalogue(relay, SKILLS, undefined, `${prefix}/`);
-  await writeFile(join(home, 'kit.json'), JSON.stringify({ skills: 'all' }));
-  const service = await supervision();
-
-  const login = runKit(['connect', '--house', house.origin, '--code', 'ahk_code_one'], {
-    HOME: accountOf(home),
-    HOUSE_KIT_RELAY: relay.origin,
-    NODE_EXTRA_CA_CERTS: tls.path,
-    ...service.environment,
-  }, ROOTED);
-
-  expect(await login.exited).toBe(0);
-  expect(house.requests).toEqual([]);
-  expect([...new Set(relay.requests.map((request) => request.path))]).toEqual([`${prefix}/kit/token`, `${prefix}/`]);
-  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({
-    house: house.origin,
-    environment: 'environment-one',
-    credential: 'ahk_code_credential',
-  });
-
-  runKit(['resident'], { HOME: accountOf(home), ...service.environment }, ROOTED);
-
-  expect((await until(() => house.connections[0])).headers.authorization).toBe('Bearer ahk_code_credential');
-  expect([...new Set(relay.requests.map((request) => request.path))]).toEqual([`${prefix}/kit/token`, `${prefix}/`]);
-});
-
-it('calls House directly from a Kit home an earlier Kit recorded a relay in, and through the relay only while HOUSE_KIT_RELAY names it', async () => {
-  const house = await startHouse();
-  const tls = certificate();
-  const prefix = `/${new URL(house.origin).host}`;
-  const relay = await startHouse(tls, `${prefix}/kit/stream`);
-  const home = await temporaryHome();
-  await writeFile(
-    join(home, 'credential.json'),
-    JSON.stringify({ house: house.origin, relay: relay.origin, environment: 'environment-one', credential: 'ahk_held' }),
-  );
-
-  const direct = runKit(['resident'], { HOME: accountOf(home), NODE_EXTRA_CA_CERTS: tls.path });
-
-  expect((await until(() => house.connections[0])).headers.authorization).toBe('Bearer ahk_held');
-  expect(relay.requests).toEqual([]);
-  stop(direct.pid);
-  await direct.exited;
-
-  runKit(['resident'], { HOME: accountOf(home), HOUSE_KIT_RELAY: relay.origin, NODE_EXTRA_CA_CERTS: tls.path });
-
-  expect((await until(() => relay.connections[0])).headers.authorization).toBe('Bearer ahk_held');
-  expect(relay.requests.map((request) => request.path)).toContain(`${prefix}/kit/stream`);
-});
-
-it("forgets the relay an earlier Kit recorded in its Kit credential's record once, as its resident starts, keeping every other value", async () => {
-  const house = await startHouse();
-  const home = await temporaryHome();
-  const recorded = 'https://kit.relay.example';
-  await writeFile(
-    join(home, 'credential.json'),
-    JSON.stringify({ house: house.origin, relay: recorded, environment: 'environment-one', credential: 'ahk_held' }),
-  );
-
-  const first = runKit(['resident'], { HOME: accountOf(home) });
-  await until(() => house.connections[0]);
-  stop(first.pid);
-  await first.exited;
-  const second = runKit(['resident'], { HOME: accountOf(home) });
-  await until(() => house.connections[1]);
-  stop(second.pid);
-  await second.exited;
-
-  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({
-    house: house.origin,
-    environment: 'environment-one',
-    credential: 'ahk_held',
-  });
-  expect((await stat(join(home, 'credential.json'))).mode & 0o777).toBe(0o600);
-  expect(first.stderr().split('\n').filter((line) => line.includes(recorded))).toEqual([
-    `kit: Kit forgot the relay ${recorded} an earlier install recorded; it takes a relay only from HOUSE_KIT_RELAY`,
-  ]);
-  expect(second.stderr()).not.toContain(recorded);
-});
-
-it('refuses --code as an unknown option before starting a login, storing no credential', async () => {
+it.each(['login', 'connect'])('refuses --code of house %s as an unknown option before it asks House anything, storing no credential', async (verb) => {
   const house = await startHouse();
   const home = await temporaryHome();
   house.route('POST', '/kit/token', () => ({ body: { credential: 'ahk_code_credential', environment: 'environment-one' } }));
 
-  const login = runKit(['login', '--house', house.origin, '--code', 'ahk_code_one'], { HOME: accountOf(home) });
+  const login = runKit([verb, '--house', house.origin, '--code', 'ahk_code_one'], { HOME: accountOf(home) });
 
   expect(await login.exited).toBe(1);
   expect(login.stderr()).toContain("Unknown option '--code'");
@@ -480,7 +393,7 @@ function placements(house: House): string[] {
 it('fails, placing nothing, naming the install command its bootstrap recorded, when House refuses the login for its wire', async () => {
   const house = await startHouse();
   const home = await temporaryHome();
-  const command = `HOUSE_KIT_RELAY=https://relay.example sh -c 'kit=$(curl -fsSL "$0") || exit 1; eval "$kit"' https://relay.example/dev.agents.house/kit --linux`;
+  const command = 'curl -fsSL https://dev.agents.house/kit | sh';
   await writeFile(join(home, 'install-command'), `${command}\n`);
   house.route('POST', '/kit', () => ({
     status: 426,

@@ -15,7 +15,7 @@ import { synced } from './manifest.ts';
 import { workspaceRoot } from './home.ts';
 import { answerDocument, Unsettled } from './mcp.ts';
 import { operationId } from './operation.ts';
-import { proxyUnlessRelayed, relayed } from './relay.ts';
+import { throughProxy } from './proxy.ts';
 import { refusalOf } from './refusals.ts';
 
 export interface UploadParts {
@@ -218,8 +218,8 @@ export async function opened(url: string, method: string, headers: Record<string
     throw way.unreached(error);
   });
   return new Promise((answered, failed) => {
-    const target = socket === undefined ? relayed(url) : null;
-    if (target !== null) proxyUnlessRelayed();
+    const target = socket === undefined ? new URL(url) : null;
+    if (target !== null) throughProxy();
     const sent =
       target === null
         ? request({ createConnection: () => socket!, path: url, method, headers }, answered)
@@ -359,6 +359,6 @@ export async function downloaded(
 }
 
 export async function fetched(url: string, signal?: AbortSignal): Promise<Answered> {
-  const answer = await resent("a download did not reach House's store", () => fetch(relayed(url), { signal }).catch((error: unknown) => Promise.reject(unreached(error))), signal);
+  const answer = await resent("a download did not reach House's store", () => fetch(url, { signal }).catch((error: unknown) => Promise.reject(unreached(error))), signal);
   return { status: answer.status, body: answer.body === null ? Readable.from([]) : Readable.fromWeb(answer.body) };
 }

@@ -124,24 +124,21 @@ it('refuses an open and returns the result of the kill at once while the Kit sti
   expect(await hosted.result(open)).toEqual({ refused: 'the chat was killed' });
 });
 
-it.each(['SIGTERM', 'SIGINT'] as const)(
-  "kills every process still descending from a running Session and from one still opening, and leaves running what has left them, when %s stops a Sandbox's Kit",
-  async (signal) => {
-    const hosted = await hostKit([{}], { environment: { HOUSE_KIT_SANDBOX: '1' } });
-    await opened(hosted);
-    hosted.call({ kind: 'message', text: '@server\n@background\n@spawn\n@wait', first: true });
-    const [descending, left] = await descendingAndLeft(hosted);
-    await writeFile(join(hosted.home, 'hold-open'), '');
-    hosted.call({ kind: 'open', session_id: 'agent-session-2' });
-    const held = await until(async () => (await hosted.adapterLog()).find((entry) => entry.held));
+it('kills every process still descending from a running Session and from one still opening, and leaves running what has left them, when its credential ends', async () => {
+  const hosted = await hostKit();
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@server\n@background\n@spawn\n@wait', first: true });
+  const [descending, left] = await descendingAndLeft(hosted);
+  await writeFile(join(hosted.home, 'hold-open'), '');
+  hosted.call({ kind: 'open', session_id: 'agent-session-2' });
+  const held = await until(async () => (await hosted.adapterLog()).find((entry) => entry.held));
 
-    process.kill(hosted.kit.pid, signal);
-    await hosted.kit.exited;
+  await rm(join(hosted.home, 'credential.json'));
+  await hosted.kit.exited;
 
-    await until(() => [...descending, held.pid as number, held.held as number].every((pid) => !alive(pid)));
-    expect(left.map(alive)).toEqual([true, true]);
-  },
-);
+  await until(() => [...descending, held.pid as number, held.held as number].every((pid) => !alive(pid)));
+  expect(left.map(alive)).toEqual([true, true]);
+});
 
 it('kills every process of a Session still opening, and none of one it hands over, when SIGTERM stops it', async () => {
   const hosted = await hostKit();

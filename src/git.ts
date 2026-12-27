@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { childEnvironment } from './relay.ts';
+import { childEnvironment } from './proxy.ts';
 
 export interface Ran {
   status: number | null;
