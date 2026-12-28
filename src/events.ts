@@ -2,6 +2,7 @@ import type { AvailableCommand, SessionConfigOption } from '@agentclientprotocol
 import type { Job, ModelTokens, PartOf, SessionState, Subagent } from '@agentshouse/session-content';
 import { now } from './clock.ts';
 import type { Called, FileLines, Kind } from './content.ts';
+import { nextRun } from './cron.ts';
 
 type Fields = Record<string, any>;
 
@@ -131,7 +132,10 @@ interface HeldJob {
 
 const AUTONOMOUS_ORIGINS = new Set(['task-notification', 'peer', 'coordinator', 'observer', 'observer-activity']);
 
-const REPEATS_FOR = 7 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
+const SCHEDULING = new Set(['CronCreate', 'CronDelete', 'ScheduleWakeup']);
+const EXPIRES = /Auto-expires after (\d+) days?/;
+const WAKEUP = /Next wakeup scheduled for (\d\d):(\d\d):(\d\d) \(in (\d+)s\)/;
 
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 export const RUNNING_JOB = new Set(['running', 'paused']);
@@ -196,6 +200,17 @@ function instant(milliseconds: number): string {
 
 function given<Key extends string>(texts: Record<Key, unknown>): { readonly [K in Key]?: string } {
   return Object.fromEntries(Object.entries(texts).filter(([, text]) => typeof text === 'string' && text.trim() !== '')) as { [K in Key]?: string };
+}
+
+function wakesAt(said: string): number | null {
+  const time = WAKEUP.exec(said);
+  if (time === null) return null;
+  const fires = now() + Number(time[4]) * 1000;
+  const due = new Date(fires);
+  due.setHours(Number(time[1]), Number(time[2]), Number(time[3]), 0);
+  if (due.getTime() - fires > DAY / 2) due.setDate(due.getDate() - 1);
+  if (fires - due.getTime() > DAY / 2) due.setDate(due.getDate() + 1);
+  return due.getTime();
 }
 
 function onOneLine(text: unknown): string {
@@ -296,7 +311,6 @@ abstract class Reader {
   protected readonly calls = new Map<string, Call>();
   private readonly subagents = new Map<string, { readonly parent: string | null; readonly named: Named }>();
   protected readonly jobs = new Map<string, HeldJob>();
-  protected readonly lastFrom = new Map<string, number>();
   private readonly work = new Map<string, Running>();
   private readonly seenOptions = new Map<string, unknown>();
   private readonly requestedOptions = new Map<string, unknown>();
@@ -332,14 +346,22 @@ abstract class Reader {
 
   began(): Event[] {
     this.edits.clear();
-    return [...this.editedFiles(), ...this.due(false)];
+    return [...this.editedFiles(), ...this.due()];
   }
 
-  protected due(fired: boolean): Event[] {
-    return [...this.jobs].flatMap(([key, { told, status }]) => {
-      if (status !== 'running' || told.kind !== 'schedule' || (told.next === null ? !fired : Date.parse(told.next) > now())) return [];
-      return (this.lastFrom.get(key) ?? Infinity) <= now() ? this.over(key, 'done') : this.tells(key, { ...told, next: null });
-    });
+  // Whether the harness holds a schedule or a wake-up it has yet to run.
+  scheduled(): boolean {
+    return false;
+  }
+
+  protected due(): Event[] {
+    return [...this.jobs].flatMap(([key, { told, status }]) =>
+      status === 'running' && told.kind === 'schedule' && told.next !== null && Date.parse(told.next) <= now() && this.repeats(key) ? this.tells(key, { ...told, next: null }) : [],
+    );
+  }
+
+  protected repeats(_schedule: string): boolean {
+    return true;
   }
 
   stops(key: string): StopRequest {
@@ -347,7 +369,11 @@ abstract class Reader {
   }
 
   closeTurn(): void {
-    for (const [id, held] of this.calls) if (held.counted !== 'subagent') this.calls.delete(id);
+    for (const [id, held] of this.calls) if (!this.outlives(held)) this.calls.delete(id);
+  }
+
+  protected outlives(held: Call): boolean {
+    return held.counted === 'subagent';
   }
 
   protected answered(result: Fields | undefined): Event[] {
@@ -601,6 +627,17 @@ abstract class Reader {
   protected abstract filesOf(call: Call): FileLines[];
 }
 
+interface Schedule {
+  readonly wakeup: boolean;
+  readonly id: string | null;
+  readonly said: string;
+  readonly cron: string;
+  // Infinity where the Kit cannot read the moment.
+  next: number;
+  // The time from which a firing is its last, nought for what runs once.
+  readonly lastFrom: number;
+}
+
 class ClaudeReader extends Reader {
   protected override readonly watchedOptions: Record<string, NoticeKind> = { model: 'model' };
   private readonly settled = new Map<string, Status>();
@@ -610,8 +647,8 @@ class ClaudeReader extends Reader {
   private readonly spoke = new Set<string>();
   private readonly answers = new Map<string, Fields>();
   private readonly windows = new Map<string, Limit>();
-  private readonly crons = new Map<string, string>();
-  private readonly wakeups = new Set<string>();
+  private readonly schedules = new Map<string, Schedule>();
+  private readonly made = new Set<string>();
   private readonly resumedAs = new Map<string, Named>();
   private readonly lived = new Map<string, Lifetimes | null>();
   private readonly compactsAt = new Map<string | undefined, { told: number; window: number; readonly of: Map<number, number> }>();
@@ -619,6 +656,8 @@ class ClaudeReader extends Reader {
   private stop: Stop | null = null;
   private resulted = false;
   private unanswered = false;
+  // Claude Code tells twice, in one turn, of the last firing of a schedule that repeats: how many second messages this turn still waits for.
+  private toldAgain = 0;
 
   protected override answered(result: Fields | undefined): Event[] {
     if (result?._meta?.quota === undefined) return super.answered(result);
@@ -662,6 +701,7 @@ class ClaudeReader extends Reader {
 
   protected override update(update: Fields, parent: string | null): Event[] {
     if (update.sessionUpdate === 'notice' && update.title === JOB_STOPPED) return [];
+    if (update.sessionUpdate === 'async_task_spawned' && update.taskType === 'turn') return [...super.update(update, parent), ...this.wokeItself()];
     if (update.sessionUpdate !== 'usage_update' || update.cost === undefined || this.unanswered) return super.update(update, parent);
     return [...super.update(update, parent), ...this.cycleEnded()];
   }
@@ -677,7 +717,8 @@ class ClaudeReader extends Reader {
     if (message.method !== '_claude/sdkMessage') return [];
     const sdk = message.params!.message as Fields;
     if (sdk.type === 'command_lifecycle') {
-      return sdk.wakeup_source === undefined ? [{ kind: 'prompt', id: sdk.command_uuid, state: sdk.state }] : this.due(sdk.wakeup_source === 'schedule_wakeup');
+      if (sdk.wakeup_source === undefined) return [{ kind: 'prompt', id: sdk.command_uuid, state: sdk.state }];
+      return [...(sdk.wakeup_source === 'schedule_wakeup' ? this.fired() : []), ...this.due(), ...this.wokeItself()];
     }
     const speaking = this.tasks.get(sdk.agent_id);
     if (speaking !== undefined && typeof sdk.parent_tool_use_id === 'string') this.launches.set(sdk.parent_tool_use_id, speaking.key);
@@ -836,22 +877,87 @@ class ClaudeReader extends Reader {
   protected override produced(held: Call): Event[] {
     if (held.status !== 'completed') return [];
     const tool = this.toolName(held);
-    const result = this.answers.get(held.id) ?? {};
-    const asks = String(held.rawInput?.prompt ?? '');
-    if (tool === 'CronCreate' && typeof result.id === 'string' && !this.crons.has(result.id)) {
-      this.crons.set(result.id, held.id);
-      this.lastFrom.set(held.id, result.recurring === false ? 0 : now() + REPEATS_FOR);
-      return this.starts(held.id, held.parent, { kind: 'schedule', next: typeof result.nextFireAt === 'number' ? instant(result.nextFireAt) : null, asks });
+    if (tool === 'CronDelete') return this.deleted(held.rawInput?.id);
+    if (!SCHEDULING.has(tool) || this.made.has(held.id)) return [];
+    this.made.add(held.id);
+    const [result, said, asks] = [this.answers.get(held.id) ?? {}, JSON.stringify(held.content ?? []), String(held.rawInput?.prompt ?? '')];
+    return tool === 'CronCreate' ? this.scheduledBy(held, result, said, asks) : this.wokenBy(held, result, said, asks);
+  }
+
+  override scheduled(): boolean {
+    return this.schedules.size > 0;
+  }
+
+  override closeTurn(): void {
+    super.closeTurn();
+    this.toldAgain = 0;
+  }
+
+  // A sub-agent that works on sets a schedule in a turn that may close before the answer comes.
+  protected override outlives(held: Call): boolean {
+    return super.outlives(held) || (SCHEDULING.has(this.toolName(held)) && !FINISHED.has(held.status));
+  }
+
+  // A wake-up is over at the first turn from its moment on.
+  protected override due(): Event[] {
+    const woken = [...this.schedules].flatMap(([key, { wakeup, next }]) => (wakeup && next <= now() ? this.scheduleOver(key, 'done') : []));
+    return [...woken, ...super.due()];
+  }
+
+  protected override repeats(schedule: string): boolean {
+    return this.schedules.get(schedule)?.lastFrom !== 0;
+  }
+
+  // Claude Code does not name the schedule that fires, so it is the one due whose moment came first. A message that comes while none is due is the second of a last firing, or else of a schedule whose moment the Kit cannot read.
+  private fired(): Event[] {
+    const crons = [...this.schedules].filter(([, { wakeup }]) => !wakeup).sort(([, one], [, other]) => one.next - other.next);
+    const due = crons.find(([, { next }]) => next <= now());
+    if (due === undefined && this.toldAgain > 0) {
+      this.toldAgain -= 1;
+      return [];
     }
-    if (tool === 'CronDelete' && typeof held.rawInput?.id === 'string' && this.crons.has(held.rawInput.id)) {
-      return this.over(this.crons.get(held.rawInput.id)!, 'stopped');
+    const [key, schedule] = due ?? crons.find(([, { next }]) => next === Infinity) ?? [];
+    if (key === undefined || schedule === undefined) return [];
+    if (schedule.lastFrom > now()) {
+      schedule.next = nextRun(schedule.id ?? '', schedule.cron, now());
+      return [];
     }
-    if (tool !== 'ScheduleWakeup' || this.wakeups.has(held.id)) return [];
-    const replaced = [...this.wakeups].flatMap((id) => this.over(id, 'stopped'));
-    if (held.rawInput?.stop === true || !(result.scheduledFor > 0)) return replaced;
-    this.wakeups.add(held.id);
-    this.lastFrom.set(held.id, 0);
-    return [...replaced, ...this.starts(held.id, held.parent, { kind: 'schedule', next: instant(result.scheduledFor), asks, ...given({ label: held.rawInput?.reason }) })];
+    if (this.repeats(key)) this.toldAgain += 1;
+    return this.scheduleOver(key, 'done');
+  }
+
+  // A wake-up whose moment the Kit cannot read is taken for run at the next turn Claude Code starts by itself.
+  private wokeItself(): Event[] {
+    return [...this.schedules].flatMap(([key, { wakeup, next }]) => (wakeup && next === Infinity ? this.scheduleOver(key, 'done') : []));
+  }
+
+  private scheduleOver(key: string, status: Status): Event[] {
+    this.schedules.delete(key);
+    return this.over(key, status);
+  }
+
+  private scheduledBy(held: Call, result: Fields, said: string, asks: string): Event[] {
+    const id = typeof result.id === 'string' ? result.id : null;
+    const next = typeof result.nextFireAt === 'number' ? result.nextFireAt : null;
+    const age = typeof result.maxAgeMs === 'number' ? result.maxAgeMs : Number(EXPIRES.exec(said)?.[1] ?? Infinity) * DAY;
+    const once = (result.recurring ?? held.rawInput?.recurring) === false;
+    this.schedules.set(held.id, { wakeup: false, id, said, cron: String(held.rawInput?.cron ?? ''), next: next ?? Infinity, lastFrom: once ? 0 : now() + age });
+    return id === null ? [] : this.starts(held.id, held.parent, { kind: 'schedule', next: next === null ? null : instant(next), asks });
+  }
+
+  private deleted(id: unknown): Event[] {
+    if (typeof id !== 'string') return [];
+    return [...this.schedules].flatMap(([key, schedule]) => ((schedule.id === null ? schedule.said.includes(id) : schedule.id === id) ? this.scheduleOver(key, 'stopped') : []));
+  }
+
+  // Claude Code waits for one wake-up at a time, and answers a loop it ends with a moment of nought.
+  private wokenBy(held: Call, result: Fields, said: string, asks: string): Event[] {
+    const replaced = [...this.schedules].flatMap(([key, { wakeup }]) => (wakeup ? this.scheduleOver(key, 'stopped') : []));
+    if (held.rawInput?.stop === true || result.scheduledFor === 0) return replaced;
+    const told = typeof result.scheduledFor === 'number' ? result.scheduledFor : null;
+    this.schedules.set(held.id, { wakeup: true, id: null, said, cron: '', next: told ?? wakesAt(said) ?? Infinity, lastFrom: 0 });
+    if (told === null) return replaced;
+    return [...replaced, ...this.starts(held.id, held.parent, { kind: 'schedule', next: instant(told), asks, ...given({ label: held.rawInput?.reason }) })];
   }
 }
 

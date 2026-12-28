@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
-import { emit, hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
+import { clocked as shifting, emit, hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
 
 type Recorded = { method: string; params: Record<string, any> };
 
@@ -129,6 +129,197 @@ it('stays busy from a CronCreate until its CronDelete', async () => {
   await stays(hosted, `@play ${fixture('claude-cron-delete')}`, true);
 });
 
+const [ONCE, WEEK, MONTH] = ['claude-schedule-once', 'claude-schedule-fires', 'claude-schedule-last-firing'].map((name) => fileURLToPath(new URL(`./fixtures/events/${name}.jsonl`, import.meta.url))) as [string, string, string];
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+async function fires(hosted: Hosted, gate: string): Promise<void> {
+  const turns = ended(hosted).length;
+  await writeFile(join(hosted.home, gate), '');
+  await until(() => ended(hosted)[turns]);
+  await settle();
+}
+
+it('stays busy over Claude Code’s recorded schedule that runs once while it waits, through a turn that starts after its moment, and while its own turn runs, until that turn has ended', async () => {
+  const hosted = await opened('claude-agent-acp');
+
+  await stays(hosted, `@play ${ONCE} 0 20\n@unprompted 0 @gate fire;@play ${ONCE} 20 26;@gate end;@play ${ONCE} 26`, false);
+  await stays(hosted, 'Go on', false);
+
+  await writeFile(join(hosted.home, 'fire'), '');
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/start')[2]);
+  await settle();
+  expect(hosted.idles).toHaveLength(2);
+
+  await writeFile(join(hosted.home, 'end'), '');
+  await until(() => hosted.idles[2]);
+  expect(ended(hosted)).toHaveLength(3);
+});
+
+const FIRING = `@play ${ONCE} 20`;
+
+function set(id: string, cron: string, next: number | undefined, recurring = true): string {
+  const _meta = { claudeCode: { toolName: 'CronCreate' } };
+  const answer = { id, recurring, nextFireAt: next, ...(recurring ? { maxAgeMs: 30 * DAY } : {}) };
+  return [
+    emit('session/update', { update: { sessionUpdate: 'tool_call', toolCallId: `call-${id}`, title: 'CronCreate', kind: 'other', status: 'pending', rawInput: { cron, prompt: id, recurring }, _meta } }),
+    emit('_claude/sdkMessage', { message: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `call-${id}`, content: 'Scheduled' }] }, tool_use_result: answer } }),
+    emit('session/update', { update: { sessionUpdate: 'tool_call_update', toolCallId: `call-${id}`, status: 'completed' } }),
+  ].join('\n');
+}
+
+it('stays busy over a daily schedule past its age until it has run for the last time, while one that runs each minute runs for its last beside it', async () => {
+  const { shift, hosting } = await shifting();
+  const hosted = await opened('claude-agent-acp', hosting);
+  const now = Date.now();
+  const daily = new Date(now + 2 * HOUR);
+  daily.setSeconds(0, 0);
+  const first = daily.getTime() - now;
+  const minutely = set('00000001', '* * * * *', now + 60_000 - (now % 60_000));
+
+  await stays(hosted, `${minutely}\n${set('00000002', `${daily.getMinutes()} ${daily.getHours()} * * *`, daily.getTime())}\n@unprompted 0 @gate both;${FIRING};@gate again;${FIRING};@gate last;${FIRING};@gate over;${FIRING}`, false);
+  await shift(29 * DAY + first + 90_000);
+  await fires(hosted, 'both');
+  await fires(hosted, 'again');
+
+  await shift(30 * DAY + HOUR);
+  await fires(hosted, 'last');
+  expect(hosted.idles).toHaveLength(2);
+
+  await shift(30 * DAY + first + 90_000);
+  await fires(hosted, 'over');
+  expect(hosted.idles).toHaveLength(3);
+});
+
+it.each([
+  ['due half a minute later', 30_000],
+  ['whose moment its answer does not name', undefined],
+])('stays busy over a schedule that runs once, %s, while Claude Code tells twice of the last firing of one beside it, until its own turn has ended', async (_when, after) => {
+  const { shift, hosting } = await shifting();
+  const hosted = await opened('claude-agent-acp', hosting);
+  const once = set('once', '* * * * *', after === undefined ? undefined : Date.now() + 31 * DAY + after, false);
+
+  await stays(hosted, `@play ${MONTH} 0 20\n${once}\n@unprompted 0 @gate last;@play ${MONTH} 33;@gate own;${FIRING}`, false);
+  await shift(31 * DAY);
+  await fires(hosted, 'last');
+  expect(hosted.idles).toHaveLength(2);
+
+  await shift(31 * DAY + 60_000);
+  await fires(hosted, 'own');
+  expect(hosted.idles).toHaveLength(3);
+});
+
+it('stays busy over a schedule whose moment its answer does not name while Claude Code tells in one turn of the last firing of one beside it, twice, and of the firing of another', async () => {
+  const { shift, hosting } = await shifting();
+  const hosted = await opened('claude-agent-acp', hosting);
+  const lines = readFileSync(MONTH, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Recorded);
+  const both = await written(hosted, 'both', [...lines.slice(33, 39), lines[38]!, ...lines.slice(39)]);
+  const beside = `${set('once', '* * * * *', Date.now() + DAY, false)}\n${set('unnamed', '* * * * *', undefined, false)}`;
+
+  await stays(hosted, `@play ${MONTH} 0 20\n${beside}\n@unprompted 0 @gate last;@play ${both};@gate own;${FIRING}`, false);
+  await shift(31 * DAY);
+  await fires(hosted, 'last');
+  expect(hosted.idles).toHaveLength(2);
+
+  await fires(hosted, 'own');
+  expect(hosted.idles).toHaveLength(3);
+});
+
+it('stays busy over a schedule whose minutes stand unevenly apart until it has fired at its age, half a minute after the first of them and half an hour after the second', async () => {
+  const { shift, hosting } = await shifting();
+  const start = Date.now();
+  const made = new Date(start + DAY);
+  made.setHours(10, 10, 10, 0);
+  const ahead = made.getTime() - start;
+  await shift(ahead);
+  const hosted = await opened('claude-agent-acp', hosting);
+  const second = new Date(made).setHours(10, 41, 0, 0);
+
+  await stays(hosted, `${set('ccaa2990', '10,11 10 * * *', second)}\n@unprompted 0 @gate second;${FIRING};@gate first;${FIRING}`, false);
+  await shift(ahead + 29 * DAY + 31 * 60_000);
+  await fires(hosted, 'second');
+  expect(hosted.idles).toHaveLength(2);
+
+  await shift(ahead + 30 * DAY + 15_000);
+  await fires(hosted, 'first');
+  expect(hosted.idles).toHaveLength(3);
+});
+
+it('ends a schedule that runs once as it fires between two firings of one of every five minutes, which Claude Code runs 285 seconds after it last did', async () => {
+  const { shift, hosting } = await shifting();
+  const hosted = await opened('claude-agent-acp', hosting);
+  const now = Date.now();
+  const five = set('7ca442a3', '*/5 * * * *', now + 285_000);
+
+  await stays(hosted, `${five}\n${set('once', '* * * * *', now + 600_000, false)}\n@unprompted 0 @gate one;${FIRING};@gate two;${FIRING};@gate once;${FIRING}`, false);
+  for (const [gate, by] of [['one', 287_000], ['two', 575_000], ['once', 602_000]] as const) {
+    await shift(by);
+    await fires(hosted, gate);
+  }
+  expect(hosted.idles).toHaveLength(2);
+
+  await stays(hosted, `@play ${fixture('claude-cron-delete')}`, true);
+});
+
+it.each([
+  ['two of seven days', WEEK, 7, [25, 38], ['age']],
+  ['one of thirty days', MONTH, 30, [20, 33], []],
+] as [string, string, number, [number, number], string[]][])('stays busy over Claude Code’s recorded schedules that repeat until each has fired at the age its answer names, %s', async (_age, path, days, [made, fired], others) => {
+  const { shift, hosting } = await shifting();
+  const hosted = await opened('claude-agent-acp', hosting);
+  const firing = `@play ${path} ${made} ${fired}`;
+
+  const lasts = [...others, 'last'].map((gate) => `@gate ${gate};@play ${path} ${fired}`);
+  await stays(hosted, `@play ${path} 0 ${made}\n@unprompted 0 @gate hour;${firing};@gate before;${firing};${lasts.join(';')}`, false);
+  await shift(HOUR);
+  await fires(hosted, 'hour');
+  await shift(days * DAY - HOUR);
+  await fires(hosted, 'before');
+  await shift(days * DAY + HOUR);
+  await stays(hosted, 'Go on', false);
+  for (const other of others) await fires(hosted, other);
+  expect(hosted.idles).toHaveLength(2);
+
+  await fires(hosted, 'last');
+  expect(hosted.idles).toHaveLength(3);
+});
+
+it('stays busy over a schedule that repeats and whose answer names no age, however old it fires', async () => {
+  const { shift, hosting } = await shifting();
+  const hosted = await opened('claude-agent-acp', hosting);
+  const lines = readFileSync(MONTH, 'utf8').replaceAll('Auto-expires after 30 days. ', '').replace(',"maxAgeMs":2592000000', '').trim().split('\n');
+  const path = await written(hosted, 'ageless', lines.map((line) => JSON.parse(line) as Recorded));
+
+  await stays(hosted, `@play ${path} 0 20`, false);
+  await shift(400 * DAY);
+
+  await stays(hosted, `@play ${path} 33`, false);
+});
+
+const cron = (id: string, fields: Record<string, unknown>) =>
+  emit('session/update', { update: { toolCallId: id, _meta: { claudeCode: { toolName: 'CronCreate', parentToolUseId: 'call-helper' } }, ...fields } });
+
+it('stays busy from a schedule a Claude Code sub-agent sets while the turn that started it ends, until that schedule is deleted', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const helper = emit('session/update', { update: { sessionUpdate: 'tool_call', toolCallId: 'call-helper', title: 'Watch', kind: 'think', status: 'in_progress', _meta: { claudeCode: { toolName: 'Agent' } } } });
+  const sets = cron('cron-1', { sessionUpdate: 'tool_call', title: 'CronCreate', kind: 'other', status: 'pending', rawInput: { cron: '0 3 1 1 *', prompt: 'say hi', recurring: true } });
+  const set = cron('cron-1', { sessionUpdate: 'tool_call_update', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Scheduled recurring job 7ca442a3 (0 3 1 1 *).' } }] });
+
+  await stays(hosted, `${helper}\n${sets}`, true);
+  await stays(hosted, set, false);
+
+  await stays(hosted, `@play ${fixture('claude-cron-delete')}`, true);
+});
+
+it('stays busy over a schedule whose answer names no id when another is deleted', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const sets = cron('cron-1', { sessionUpdate: 'tool_call', title: 'CronCreate', kind: 'other', status: 'pending', rawInput: { cron: '0 3 1 1 *', prompt: 'say hi', recurring: true } });
+
+  await stays(hosted, `${sets}\n${cron('cron-1', { sessionUpdate: 'tool_call_update', status: 'completed', content: [] })}`, false);
+
+  await stays(hosted, `@play ${fixture('claude-cron-delete')}`, false);
+});
+
 async function wakeup(hosted: Hosted, reported: string): Promise<{ path: string; runs: number[] }> {
   const lines = recorded('claude-wakeup').map((line) => JSON.parse(JSON.stringify(line).replace('16:36:00 (in 82s)', reported)) as Recorded);
   const runs = lines.flatMap((line, index) => (raw(line).state === 'running' ? [index] : []));
@@ -164,6 +355,17 @@ it.each([
   await stays(hosted, `@play ${path} 0 ${runs[1]}`, false);
 
   await stays(hosted, `@play ${path} ${runs[1]} ${runs[2]}`, true);
+});
+
+it('stays busy from a ScheduleWakeup whose time it cannot read until a turn Claude Code started by itself has ended', async () => {
+  const hosted = await opened('claude-agent-acp');
+  const { path, runs } = await wakeup(hosted, 'soon');
+
+  await stays(hosted, `@play ${path} 0 ${runs[1]}`, false);
+  await stays(hosted, `@play ${path} ${runs[1]} ${runs[2]}\n@unprompted 0 @gate wake;@play ${ONCE} 20`, false);
+
+  await fires(hosted, 'wake');
+  expect(hosted.idles).toHaveLength(3);
 });
 
 it('stays busy while the working directory holds a durable schedule when a session resumes', async () => {

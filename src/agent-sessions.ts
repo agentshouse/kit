@@ -786,6 +786,7 @@ export class AgentSessions {
     const work = workFor(
       route.harness,
       handed.directory,
+      reader,
       () => this.changed(agentSession),
       (message) => this.tapped(agentSession, reader, message),
       unread,
@@ -1629,6 +1630,7 @@ export class AgentSessions {
     const work = workFor(
       route.harness,
       place.directory,
+      reader,
       () => this.changed(agentSession),
       (message) => this.tapped(agentSession, reader, message),
       unread,

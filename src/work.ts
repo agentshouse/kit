@@ -1,7 +1,6 @@
 import { readFileSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
-import { now } from './clock.ts';
-import { RUNNING_JOB, type Message } from './events.ts';
+import { RUNNING_JOB, type Message, type Reader } from './events.ts';
 import { kitHome } from './home.ts';
 import type { HarnessStream, Unread } from './messages.ts';
 
@@ -11,13 +10,10 @@ const ENDED_TASK = new Set(['completed', 'failed', 'killed']);
 const SHELL_JOB = 'shell';
 const SHELL_TASK = 'local_bash';
 const COMMAND_ITEM = 'commandExecution';
-const SCHEDULING = new Set(['CronCreate', 'CronDelete', 'ScheduleWakeup']);
 const QUEUE_LIST = 'house-kit-queue-';
 const SYNC = 'house-kit-sync-';
 const ENDED_CALL = new Set(['completed', 'failed']);
 const RUNS_WAIT = /^\s*(?:\S*\/)?house\s+agent\s+run(?:\s|$)/;
-const WAKEUP = /Next wakeup scheduled for (\d\d):(\d\d):(\d\d) \(in (\d+)s\)/;
-const HALF_DAY = 12 * 60 * 60 * 1000;
 const SETTINGS = '.claude';
 const SCHEDULE = 'scheduled_tasks.json';
 
@@ -108,6 +104,7 @@ export class Work implements HarnessStream {
 
 class ClaudeWork extends Work {
   private readonly cwd: string;
+  private readonly reader: Reader;
   private level = new Map<string, unknown>();
   private readonly listed = new Set<string>();
   private readonly started = new Map<string, unknown>();
@@ -116,17 +113,15 @@ class ClaudeWork extends Work {
   private idle = false;
   private answering = false;
   private readonly hooks = new Set<string>();
-  private readonly calls = new Map<string, Fields>();
-  private readonly crons = new Map<string, string>();
-  private wakeups: number[] = [];
   private goal = false;
   private folder: FSWatcher | null = null;
   private settings: FSWatcher | null = null;
   private unwatched = false;
 
-  constructor(cwd: string, changed: () => void) {
+  constructor(cwd: string, reader: Reader, changed: () => void) {
     super(changed);
     this.cwd = cwd;
+    this.reader = reader;
     try {
       this.folder = watch(cwd, (_, name) => {
         if (name === null || name === SETTINGS) this.watchSettings();
@@ -150,7 +145,7 @@ class ClaudeWork extends Work {
 
   override shown(): Shown {
     const jobs = super.shown();
-    if (jobs === 'work' || this.running || this.answering || this.hooks.size > 0 || this.crons.size > 0 || this.wakeups.length > 0 || this.goal) return 'work';
+    if (jobs === 'work' || this.running || this.answering || this.hooks.size > 0 || this.goal || this.reader.scheduled()) return 'work';
     const tasks = shown([...this.level, ...this.started].map(([id, type]) => type === SHELL_TASK && this.waits(id)));
     if (tasks === 'work' || this.durable()) return 'work';
     return joined(jobs, tasks);
@@ -197,7 +192,6 @@ class ClaudeWork extends Work {
         if (this.idle) this.answering = true;
         break;
       case 'session_state_changed':
-        if (message.state === 'running' && !this.running) this.wakeups = this.wakeups.filter((due) => due > now());
         this.running = message.state === 'running';
         this.idle = message.state === 'idle';
         if (this.running) this.answering = false;
@@ -216,38 +210,6 @@ class ClaudeWork extends Work {
     if (update.sessionUpdate === 'session_info_update' && air !== undefined && 'goal' in air) {
       this.goal = air.goal?.status === 'active';
     }
-    if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return;
-    const tool = update._meta?.claudeCode?.toolName as string | undefined;
-    if (update.sessionUpdate === 'tool_call' && SCHEDULING.has(tool ?? '')) this.calls.set(update.toolCallId, { tool });
-    const call = this.calls.get(update.toolCallId);
-    if (call === undefined) return;
-    if (update.rawInput !== undefined) call.input = update.rawInput;
-    if (update.content !== undefined) call.content = update.content;
-    if (update.status === 'failed') this.calls.delete(update.toolCallId);
-    if (update.status !== 'completed') return;
-    this.calls.delete(update.toolCallId);
-    if (call.tool === 'CronCreate') this.crons.set(update.toolCallId, JSON.stringify(call.content ?? []));
-    if (call.tool === 'ScheduleWakeup') this.wakeup(call);
-    if (call.tool !== 'CronDelete') return;
-    for (const [id, text] of this.crons) if (text.includes(String(call.input?.id))) this.crons.delete(id);
-  }
-
-  private wakeup(call: Fields): void {
-    if (call.input?.stop === true) {
-      this.wakeups = [];
-      return;
-    }
-    const time = WAKEUP.exec(JSON.stringify(call.content ?? []));
-    if (time === null) {
-      this.wakeups.push(Infinity);
-      return;
-    }
-    const fires = now() + Number(time[4]) * 1000;
-    const due = new Date(fires);
-    due.setHours(Number(time[1]), Number(time[2]), Number(time[3]), 0);
-    if (due.getTime() - fires > HALF_DAY) due.setDate(due.getDate() - 1);
-    if (fires - due.getTime() > HALF_DAY) due.setDate(due.getDate() + 1);
-    this.wakeups.push(due.getTime());
   }
 
   private watchSettings(): void {
@@ -568,8 +530,8 @@ class GrokWork extends Work {
   }
 }
 
-export function workFor(kind: string, cwd: string, changed: () => void, tapped: (message: Message) => void, unread: Unread): Work {
-  if (kind === 'claude-agent-acp') return new ClaudeWork(cwd, changed);
+export function workFor(kind: string, cwd: string, reader: Reader, changed: () => void, tapped: (message: Message) => void, unread: Unread): Work {
+  if (kind === 'claude-agent-acp') return new ClaudeWork(cwd, reader, changed);
   if (kind === 'codex-acp') return new CodexWork(changed, tapped, unread);
   return new GrokWork(changed);
 }
