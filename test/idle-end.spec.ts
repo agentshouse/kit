@@ -207,6 +207,26 @@ it('keeps a process with background work past the window and ends it once that w
   expect(ended(hosted)).toHaveLength(1);
 });
 
+it('ends a process whose schedule that runs once has run, once the window has passed since that turn ended', async () => {
+  const { hosted, shift } = await staged();
+  hosted.idleEnd(WINDOW_SECONDS);
+  const once = fileURLToPath(new URL('./fixtures/events/claude-schedule-once.jsonl', import.meta.url));
+  await said(hosted, `@play ${once} 0 20\n@unprompted 0 @gate fire;@play ${once} 20`);
+  const pid = await processOf(hosted);
+
+  await shift(2 * HOUR);
+  await wakes();
+  expect(alive(pid)).toBe(true);
+
+  await open(hosted, 'fire');
+  await until(() => ended(hosted)[1]);
+  await wakes();
+  expect(alive(pid)).toBe(true);
+
+  await shift(3 * HOUR + MINUTE);
+  await until(() => !alive(pid));
+});
+
 it("ends at its idle end a process whose background house agent run waits only on Runs House says count as no work, and leaves those waits with House", async () => {
   const { hosted, shift } = await staged();
   hosted.idleEnd(WINDOW_SECONDS);
