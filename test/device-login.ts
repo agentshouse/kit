@@ -101,8 +101,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (login.code === null) {
     const pasted = await new Promise<string>((resolve) => createInterface({ input: process.stdin }).once('line', resolve));
     log({ pasted: createHash('sha256').update(pasted).digest('hex') });
+    // An idle tick each minute keeps a login that takes the code and never answers running, until the Kit ends it.
+    if (existsSync(join(home, 'device-login-unanswered'))) await new Promise(() => setInterval(() => undefined, 60_000));
     if (!pasted.includes('#')) {
-      process.stdout.write('Invalid code. Please make sure the full code was copied.\n');
+      process.stdout.write("That doesn't look like the full code. Copy all of it, including the # in the middle.\n");
       // An idle tick each minute keeps the refused login waiting, as the real one does, until the Kit ends it.
       await new Promise(() => setInterval(() => undefined, 60_000));
     }

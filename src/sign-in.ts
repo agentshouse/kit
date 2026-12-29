@@ -14,6 +14,9 @@ const ESCAPE = /\u001b\[[\d;]*m/g;
 const LINK = /https:\/\/\S+/;
 const CODE = /^[A-Z0-9]+-[A-Z0-9]+$/;
 
+// A login trades its code for a credential within seconds, so one that has said nothing a minute after it took the code is ended, and the page asks for another.
+export const CODE_CHECK_MS = 60_000;
+
 function causeOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -86,7 +89,7 @@ export class SignIns {
 
   private async signedIn(call: SignInCall, signal: AbortSignal): Promise<false> {
     if (await (call.api_key === true ? this.keyed(call, signal) : this.login(call, signal))) this.agents.signedInAgain(call.harness);
-    if (!signal.aborted) await this.agents.recheck(call.harness, signal);
+    if (!signal.aborted) await this.agents.reportSignIn(call.harness, signal);
     return false;
   }
 
@@ -131,6 +134,7 @@ export class SignIns {
     let code: string | undefined;
     let last = '';
     let held = false;
+    let unanswered = false;
     const read = (line: string) => {
       const plain = line.replace(ESCAPE, '').trim();
       if (plain === '') return;
@@ -150,14 +154,22 @@ export class SignIns {
       void holdSecretInput(this.house, call.input_id, steps, running).then((content) => {
         if (!running()) return;
         if (content === null) killTree(child);
-        else child.stdin.end(`${content.code}\n`);
+        else {
+          child.stdin.end(`${content.code}\n`);
+          if (login.code === 'collect')
+            AbortSignal.timeout(CODE_CHECK_MS).addEventListener('abort', () => {
+              if (!running()) return;
+              unanswered = true;
+              killTree(child);
+            });
+        }
       });
     };
     for (const output of [child.stdout, child.stderr]) createInterface({ input: output }).on('line', read);
     const failed = await new Promise<string | null>((resolve) => {
       child.on('error', (error) => resolve(error.message));
       child.on('close', (status, killed) =>
-        resolve(status === 0 ? null : `exited with ${status ?? killed}${last ? `: ${last}` : ''}`),
+        resolve(status === 0 ? null : unanswered ? 'no answer to the code' : `exited with ${status ?? killed}${last ? `: ${last}` : ''}`),
       );
     });
     signal.removeEventListener('abort', stop);
