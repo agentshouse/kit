@@ -210,6 +210,32 @@ it.each([
   },
 );
 
+it('shows each note Claude Code marks among its thinking as a message of its own where it was written, and nothing of the thinking it does not mark', async () => {
+  const { turns } = await replayed('claude-notes');
+
+  expect(turns[0]!.content.parts).toEqual([
+    text('The first note.'),
+    counts({ commands: 1 }),
+    text('The second note.'),
+    counts({ commands: 1 }),
+    text('A short remark.'),
+    counts({ commands: 1, other: 1 }),
+    text('done'),
+  ]);
+});
+
+it('keeps a note apart from the text the same answer of the model wrote before it', async () => {
+  const { ended } = await composed('claude-agent-acp', async () => {
+    const lines = linesOf('claude-notes');
+    const note = lines.findIndex((line) => line.params?.message?.narration_block_indexes !== undefined);
+    const thought = lines.slice(0, note).findLast((line) => line.params?.update?.sessionUpdate === 'agent_thought_chunk')!;
+    const remark = { ...thought, params: { ...thought.params, update: { ...thought.params.update, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A remark.' } } } };
+    return [emitted('claude-notes', [remark, thought, lines[note]!]), '@say done'];
+  });
+
+  expect(ended.content.parts).toEqual([text('A remark.'), text('The first note.'), text('done')]);
+});
+
 const ONCE: Record<string, (hosted: Hosted) => Promise<string[]>> = {
   'claude-agent-acp': async (hosted) => {
     const edit = linesOf('claude-retry').slice(17, 25);
