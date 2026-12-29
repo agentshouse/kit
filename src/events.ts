@@ -797,17 +797,20 @@ class ClaudeReader extends Reader {
     return events;
   }
 
-  // Some models return what the Agent writes before a call as a thinking block that holds a summary of it, and Claude Code lists the places of such blocks. Any other thinking stays out: the user's own settings can fill it with the Agent's reasoning. claude-agent-acp sends both as thoughts, and from 0.119.0 on such a note as text itself.
-  private notes(sdk: Fields): Event[] {
+  // Some models return what the Agent or a sub-agent writes before a call as a thinking block that holds a summary of it, and Claude Code lists the places of such blocks. Any other thinking stays as it is and is never shown: the user's own settings can fill it with the Agent's reasoning.
+  private written(sdk: Fields): Fields[] {
     const places = (sdk.narration_block_indexes ?? []) as number[];
-    return places.flatMap((place) => {
-      const note = sdk.message?.content?.[place]?.thinking;
-      return typeof note === 'string' && note !== '' ? [{ kind: 'text' as const, id: `${sdk.uuid}:${place}`, text: note }] : [];
-    });
+    const content = (Array.isArray(sdk.message?.content) ? sdk.message.content : []) as Fields[];
+    return content.map((block, place) => (places.includes(place) ? { type: 'text', text: block.thinking, note: `${sdk.uuid}:${place}` } : block));
+  }
+
+  private notes(content: Fields[]): Event[] {
+    return content.flatMap(({ note, text }) => (note !== undefined && typeof text === 'string' && text !== '' ? [{ kind: 'text' as const, id: note, text }] : []));
   }
 
   private assistant(sdk: Fields): Event[] {
-    const said = typeof sdk.parent_tool_use_id === 'string' ? this.said(this.keyOf(sdk.parent_tool_use_id), sdk.message?.content) : this.notes(sdk);
+    const written = this.written(sdk);
+    const said = typeof sdk.parent_tool_use_id === 'string' ? this.said(this.keyOf(sdk.parent_tool_use_id), written) : this.notes(written);
     const usage = sdk.context_usage as Fields | undefined;
     if (usage === undefined) return said;
     this.breakdown = (usage.categories as Fields[]).map((category) => ({ name: category.name, tokens: category.tokens }));

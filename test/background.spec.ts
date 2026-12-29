@@ -117,6 +117,7 @@ const COUNTS_ALL = {
   label: 'Count files',
   task: 'Run `ls -la` with the Bash tool in the current working directory and report how many regular files there are (exclude directories, ., and ..).',
 };
+const TWO_COMMANDS = { label: 'Run two commands', task: 'Run `echo one`, then `echo two`.' };
 const LISTS = { ...ALONE, label: 'Sleep then list files', task: 'Run `sleep 5; ls` in the current working directory and report what it lists.' };
 
 it.each([
@@ -133,6 +134,13 @@ it.each([
     2,
     [running('toolu_01KqeunMkNmhaKrWCufXqDeq', [], COUNTS_ALL)],
     [over('toolu_01KqeunMkNmhaKrWCufXqDeq', ['There is 1 regular file in the current directory: `notes.txt`.'], COUNTS_ALL)],
+  ],
+  [
+    'claude-notes-helper',
+    CLAUDE,
+    2,
+    [running('toolu_1', ['The first note of the helper.'], TWO_COMMANDS)],
+    [over('toolu_1', ['The first note of the helper.', 'The second note of the helper.', 'helped'], TWO_COMMANDS)],
   ],
   ['codex-tools', CODEX, 1, [over('01a1a788-516f-74c0-ab55-1ae4a5691aa7', ['`ls` returned one file: `notes.txt`.'], { label: 'Count files' })], []],
   [
@@ -189,6 +197,16 @@ it.each(['stopped', 'failed'])("sends no summary Claude Code writes of a sub-age
 
   const [end] = await ends(hosted, 1);
   expect(contentOf(end!).subagents).toEqual([over(HELPER, ['Reading the specs.'], {}, status)]);
+});
+
+it("sends of a Claude Code sub-agent's thinking the block Claude Code marks as a note, and nothing of the one beside it", async () => {
+  const hosted = await opened(CLAUDE);
+  const thoughts = ['Private reasoning.', 'Reading the specs.'].map((thinking) => ({ type: 'thinking', thinking }));
+  const message = raw({ type: 'assistant', parent_tool_use_id: HELPER, agent_id: TASK, narration_block_indexes: [1], message: { role: 'assistant', content: thoughts } });
+  hosted.call({ kind: 'message', text: [...STARTS[CLAUDE]!, message, ending(CLAUDE, 'completed'), '@say done'].join('\n'), first: false });
+
+  const [end] = await ends(hosted, 1);
+  expect(contentOf(end!).subagents).toEqual([over(HELPER, ['Reading the specs.'])]);
 });
 
 it.each([CLAUDE, GROK])("sends the start and the end alone of a %s sub-agent whose harness reports no message of it", async (kind) => {
