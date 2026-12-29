@@ -93,15 +93,20 @@ export function hostVm(version: string): boolean {
   return /docker desktop|microsoft|wsl|linuxkit/i.test(version);
 }
 
-async function models(kind: string, adapter: Adapter, known: Model[]): Promise<Omit<Offer, 'signed_in'>> {
+type Offered = (offer: Offer) => void;
+
+async function models(kind: string, adapter: Adapter, known: Model[], opens: (named: Omit<Offer, 'signed_in'>) => void): Promise<Omit<Offer, 'signed_in'>> {
   const agent = adapter.connection.agent;
   const opened = await agent.request('session/new', { cwd: kitHome(), mcpServers: [] });
   let options = opened.configOptions ?? [];
   const model = select(options, 'model');
   if (model === undefined) return { models: [], ...UNNAMED };
   const started = starting(model, select(options, 'thought_level'));
+  const listed = named(model.options);
+  const heldEfforts = (value: string) => known.find((entry) => entry.model === value)?.efforts ?? [];
+  opens({ models: listed.map(({ value, name }) => ({ model: value, name, efforts: heldEfforts(value) })), ...started });
   const offered: Model[] = [];
-  for (const { value, name } of named(model.options)) {
+  for (const { value, name } of listed) {
     if (select(options, 'model')?.currentValue !== value) {
       try {
         options = (
@@ -109,7 +114,7 @@ async function models(kind: string, adapter: Adapter, known: Model[]): Promise<O
         ).configOptions;
       } catch (error) {
         process.stderr.write(`kit: ${kind} refused its model ${value}: ${causeOf(error)}\n`);
-        offered.push({ model: value, name, efforts: known.find((entry) => entry.model === value)?.efforts ?? [] });
+        offered.push({ model: value, name, efforts: heldEfforts(value) });
         continue;
       }
     }
@@ -149,7 +154,13 @@ export function signInInitialized(kind: string, before: SignIn, adapter: Adapter
   return method === probe.apiKey ? { ...before, api_key: true } : before;
 }
 
-async function offer(kind: string, harness: string, known: Offer, signal = AbortSignal.timeout(MODEL_READ_MS)): Promise<Offer> {
+async function offer(
+  kind: string,
+  harness: string,
+  known: Offer,
+  signal = AbortSignal.timeout(MODEL_READ_MS),
+  opened: Offered = () => undefined,
+): Promise<Offer> {
   let signIn = await signInBefore(kind, harness, signal);
   if (!signIn.signed_in) return { ...SIGNED_OUT, ...keyedOf(signIn) };
   let adapter: Adapter | undefined;
@@ -158,7 +169,8 @@ async function offer(kind: string, harness: string, known: Offer, signal = Abort
     signal.throwIfAborted();
     signIn = signInInitialized(kind, signIn, adapter);
     if (!signIn.signed_in) return { ...SIGNED_OUT, ...keyedOf(signIn) };
-    return { signed_in: true, ...keyedOf(signIn), ...(await models(kind, adapter, known.models)) };
+    const signedIn = { signed_in: true, ...keyedOf(signIn) };
+    return { ...signedIn, ...(await models(kind, adapter, known.models, (named) => opened({ ...signedIn, ...named }))) };
   } catch (error) {
     if (!signal.aborted) process.stderr.write(`kit: ${kind} did not offer its models: ${causeOf(error)}\n`);
     if (signedOut(error)) return { ...SIGNED_OUT, ...keyedOf(signIn) };
@@ -358,24 +370,41 @@ export class Agents {
 
   private askAgain(kind: string): void {
     if (this.leaving || this.asking.has(kind) || this.installs.has(kind) || !this.desired.agents.includes(kind)) return;
-    this.asking.add(kind);
-    this.recheck(kind, AbortSignal.timeout(MODEL_READ_MS))
-      .catch(logged)
-      .finally(() => {
-        this.asking.delete(kind);
-        this.changed();
-      });
-    this.changed();
+    this.asks(kind, this.recheck(kind, AbortSignal.timeout(MODEL_READ_MS))).catch(logged);
   }
 
-  async recheck(kind: string, signal: AbortSignal): Promise<void> {
+  private asks(kind: string, reading: Promise<void>): Promise<void> {
+    this.asking.add(kind);
+    this.changed();
+    return reading.finally(() => {
+      this.asking.delete(kind);
+      this.changed();
+    });
+  }
+
+  reportSignIn(kind: string, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.asks(
+        kind,
+        this.recheck(kind, signal, () => void this.report().then(resolve, reject)),
+      ).then(resolve, (error: unknown) => {
+        logged(error);
+        reject(error);
+      });
+    });
+  }
+
+  private async recheck(kind: string, signal: AbortSignal, opened?: () => void): Promise<void> {
     const known = this.readings.get(kind) ?? SIGNED_OUT;
     const owner = {};
     try {
       await this.examine(
         kind,
         known,
-        (kind, harness) => offer(kind, harness, known, AbortSignal.any([signal, AbortSignal.timeout(MODEL_READ_MS)])),
+        (kind, harness, known, hold) =>
+          offer(kind, harness, known, AbortSignal.any([signal, AbortSignal.timeout(MODEL_READ_MS)]), (named) => {
+            if (opened !== undefined && hold(named)) opened();
+          }),
         signal,
         owner,
       );
@@ -519,20 +548,28 @@ export class Agents {
   private async examine(
     kind: string,
     known: Offer,
-    read: (kind: string, harness: string, known: Offer) => Promise<Offer>,
+    read: (kind: string, harness: string, known: Offer, hold: (offer: Offer) => boolean) => Promise<Offer>,
     signal?: AbortSignal,
     owner?: object,
   ): Promise<void> {
     const current = this.nextRead(kind);
     const resolved = await this.queue(kind, () => this.resolve(kind, signal, owner), signal);
-    const reading =
-      'harness' in resolved ? { release: resolved.release, failure: null, ...(await read(kind, resolved.harness, known)) } : resolved;
-    if (this.reads.get(kind) === current && !signal?.aborted) this.hold(kind, reading);
+    const hold = (reading: Reading) => {
+      const latest = this.reads.get(kind) === current && !signal?.aborted;
+      if (latest) this.hold(kind, reading);
+      return latest;
+    };
+    if (!('harness' in resolved)) {
+      hold(resolved);
+      return;
+    }
+    const found = { release: resolved.release, failure: null };
+    hold({ ...found, ...(await read(kind, resolved.harness, known, (offered) => hold({ ...found, ...offered }))) });
   }
 
   private async load(kind: string): Promise<void> {
     this.refused.delete(kind);
-    await this.examine(kind, SIGNED_OUT, offer);
+    await this.examine(kind, SIGNED_OUT, (kind, harness, known) => offer(kind, harness, known));
     await this.report();
   }
 

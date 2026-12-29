@@ -210,7 +210,7 @@ export const HARNESSES: Record<string, Harness> = {
     unknownSession: (error) => answered(error).code === -32002,
     allowHouse: nothing,
     signedIn: { command: ['auth', 'status'] },
-    login: { args: ['auth', 'login', '--claudeai'], code: 'collect', rejected: 'Invalid code' },
+    login: { args: ['auth', 'login', '--claudeai'], code: 'collect', rejected: 'full code' },
     key: CLAUDE_KEY,
     cancel: {},
     air: ['asyncTasks', ENDS_AT_RESULT, 'sessionFailure'],

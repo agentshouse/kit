@@ -19,6 +19,13 @@ const HELD = { outcome: 'released', release: 'held' };
 
 const FAST_MODEL_READ = fileURLToPath(new URL('./fast-model-read.ts', import.meta.url));
 
+const FAST_CODE_CHECK = fileURLToPath(new URL('./fast-code-check.ts', import.meta.url));
+
+interface Told {
+  default_model?: string;
+  models: { model: string; efforts: string[] }[];
+}
+
 async function signingIn(
   kind: string,
   answer: (hold: number) => unknown = () => HELD,
@@ -139,7 +146,22 @@ it('ends a Claude Code sign-in whose pasted code Claude rejects, names the cause
 
   const [login] = await logins(hosted);
   await until(() => !alive(login!.pid as number));
-  await until(() => hosted.kit.stderr().includes('Invalid code. Please make sure the full code was copied.'));
+  await until(() => hosted.kit.stderr().includes("That doesn't look like the full code."));
+});
+
+it('ends a Claude Code sign-in whose login takes the code and answers nothing for a minute, names the cause in the log and returns its result', async () => {
+  const home = await temporaryHome();
+  await writeFile(join(home, 'device-login-unanswered'), '');
+  const { hosted, call } = await signingIn('claude-agent-acp', () => ({ outcome: 'collected', content: { code: 'pasted-claude-code#4f1c9e2a' } }), 200, {
+    home,
+    environment: { NODE_OPTIONS: `--import=${FAST_CODE_CHECK}` },
+  });
+
+  expect(await hosted.result(call)).toEqual({});
+
+  const [login] = await logins(hosted);
+  await until(() => !alive(login!.pid as number));
+  await until(() => hosted.kit.stderr().includes('the claude-agent-acp sign-in failed: no answer to the code'));
 });
 
 it('returns the result of a sign-in whose login fails and names the cause in the log', async () => {
@@ -212,6 +234,25 @@ it('reads a harness once after its sign-in, reporting what that read found befor
 
   expect(await hosted.result(call)).toEqual({});
   expect(reportBeforeResult(hosted, call)).toMatchObject({ agents: [{ kind: 'codex-acp', signed_in: true, models: expect.arrayContaining([expect.objectContaining({ model: 'gpt-5.5' })]) }] });
+  await settle();
+  expect(await probes(hosted)).toBe(1);
+});
+
+it('returns the result of a sign-in, its harness reported signed in with every model it names and the one it starts on, before it has read the efforts of each, and reports those after', async () => {
+  const home = await temporaryHome();
+  await writeFile(join(home, 'hold-option'), 'gpt-5.5-mini');
+  const { hosted, holds, call } = await signingIn('codex-acp', () => HELD, 200, { home });
+  await until(() => holds[0]);
+
+  await finish(hosted, 'codex-acp');
+
+  expect(await hosted.result(call)).toEqual({});
+  const before = (reportBeforeResult(hosted, call) as { agents: Told[] }).agents[0]!;
+  expect(before).toMatchObject({ kind: 'codex-acp', signed_in: true, default_model: 'gpt-5.5' });
+  expect(before.models.map(({ model }) => model)).toEqual(['gpt-5.5', 'gpt-5.5-mini', 'codex-instant']);
+  await rm(join(home, 'hold-option'));
+  const mini = await until(() => (hosted.reports.at(-1)!.agents as Told[])[0]!.models.find(({ model, efforts }) => model === 'gpt-5.5-mini' && efforts.length > 0));
+  expect(mini.efforts).toEqual(['minimal', 'low', 'medium', 'high']);
   await settle();
   expect(await probes(hosted)).toBe(1);
 });
