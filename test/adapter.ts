@@ -912,6 +912,10 @@ const app = agent({ name: 'adapter-double' })
     if (option.category === 'model' && existsSync(refused) && readFileSync(refused, 'utf8') === params.value) {
       throw new RequestError(-32603, `Model switch blocked by a PreModelSwitch hook: ${params.value} is not allowed`);
     }
+    const unsupported = join(home, 'refuse-effort');
+    if (option.category === 'thought_level' && existsSync(unsupported) && readFileSync(unsupported, 'utf8') === params.value) {
+      throw new RequestError(-32602, `Invalid value for config option ${params.configId}: ${params.value}`);
+    }
     if (option.category === 'model') model = String(params.value);
     if (option.category === 'thought_level') effort = String(params.value);
     if (option.category === 'mode') mode = String(params.value);

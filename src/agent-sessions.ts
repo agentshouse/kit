@@ -148,8 +148,6 @@ const NO_FOLDER = 'the Agent’s server could not copy this chat’s Room; try a
 
 const NO_RESUME = 'the Agent’s AI could not continue this chat';
 
-const NO_SETTINGS = 'the Agent’s AI refused its model or effort';
-
 const UNSTEERED = 'the Agent’s AI did not take the message while it worked';
 
 const TAKEN_OUT = 'the message was taken out before it started';
@@ -189,6 +187,15 @@ const UNSTORED_ANSWERS = 10;
 export const STOPPED_MS = 61_000;
 // House gives up on the stop of one job after twenty seconds, so a harness that says nothing for fifteen is told of while House still listens.
 const JOB_STOP_MS = 15_000;
+
+function valueOf(options: SessionConfigOption[], category: string): string | null {
+  const value = options.find((option) => option.category === category)?.currentValue;
+  return value === undefined ? null : String(value);
+}
+
+function settingsRefused(harness: string): string {
+  return `the Agent’s AI refused its model or effort. Update ${HARNESSES[harness]!.name} on the Agent’s server, or pick another model.`;
+}
 
 class NotStarted extends Error {}
 
@@ -431,7 +438,7 @@ interface Repeating {
   images: Map<string, PendingImage>;
   steering: PromiseWithResolvers<unknown>[];
   sets: string | null;
-  setting: Map<Fields, () => void>;
+  setting: Map<Fields, (error: Fields | undefined) => void>;
 }
 
 type Steered = Pick<Waiting, 'settle'> & { call: Pick<Said, 'input_id' | 'message_id' | 'first' | 'harness_session_id'> };
@@ -942,7 +949,7 @@ export class AgentSessions {
         if (method === 'initialize') running().adapter.initialized = result as InitializeResponse;
         if (method === 'session/new') running().reader.session = result!.sessionId;
         if (method === 'session/set_config_option' && error !== undefined) running().reader.refused(params.configId);
-        repeating.setting.get(params)?.();
+        repeating.setting.get(params)?.(error as Fields | undefined);
         if (method === '_session/steering') repeating.steering.shift()!.resolve(error ?? result?.outcome);
         if (result?.configOptions !== undefined) this.options(agentSession, result.configOptions);
       },
@@ -1001,10 +1008,11 @@ export class AgentSessions {
     const { reader, adapter, setBefore } = agentSession.running!;
     reader.requested(params.configId, params.value);
     if (repeating.sets === null) return;
-    const answered = Promise.withResolvers<void>();
-    setBefore!.set(repeating.sets, answered.promise);
-    repeating.setting.set(params, answered.resolve);
-    adapter.connection.signal.addEventListener('abort', () => answered.resolve(), { once: true });
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    promise.catch(() => undefined);
+    setBefore!.set(repeating.sets, promise);
+    repeating.setting.set(params, (error) => (error === undefined ? resolve() : reject(new RequestError(error.code, error.message))));
+    adapter.connection.signal.addEventListener('abort', () => resolve(), { once: true });
     repeating.sets = null;
   }
 
@@ -1074,7 +1082,7 @@ export class AgentSessions {
         return { result: Promise.resolve({}) };
       }
     }
-    if (call.kind === 'option') await this.option(agentSession, call);
+    if (call.kind === 'option') return { result: Promise.resolve(await this.option(agentSession, call)) };
     if (call.kind === 'answer') {
       const question = this.questions.get(call.interaction_id);
       if (question === undefined) {
@@ -1523,25 +1531,35 @@ export class AgentSessions {
     await running?.adapter.exited;
   }
 
-  private async option(agentSession: AgentSession, chosen: KitCallOf<'option'>): Promise<void> {
+  private async option(agentSession: AgentSession, chosen: KitCallOf<'option'>): Promise<KitCallResult> {
     while (agentSession.running === null && agentSession.sending !== null) await agentSession.sending;
     const running = agentSession.running;
-    if (running === null) return;
+    if (running === null) return {};
+    const before = agentSession.options ?? [];
     for (const [category, value] of [['model', chosen.model], [EFFORT, chosen.effort]] as const) {
       if (value === undefined) continue;
       const sets = `${chosen.input_id} ${category}`;
-      const before = running.setBefore?.get(sets);
-      if (before !== undefined) {
-        await before;
-        continue;
-      }
       try {
-        const options = await this.setOption(running, agentSession.options ?? [], category, value, () => this.note(agentSession, { sets }));
-        if (options === null) continue;
-        this.options(agentSession, options);
+        await (running.setBefore?.get(sets) ?? this.sets(agentSession, running, category, value, () => this.note(agentSession, { sets })));
       } catch (error) {
         logged(error);
+        if (!(error instanceof RequestError)) return {};
+        await this.setsBack(agentSession, running, before).catch(logged);
+        return { refused: settingsRefused(running.route.harness) };
       }
+    }
+    return {};
+  }
+
+  private async sets(agentSession: AgentSession, running: Running, category: string, value: string, writes?: () => void): Promise<void> {
+    const options = await this.setOption(running, agentSession.options ?? [], category, value, writes);
+    if (options !== null) this.options(agentSession, options);
+  }
+
+  private async setsBack(agentSession: AgentSession, running: Running, before: SessionConfigOption[]): Promise<void> {
+    for (const category of ['model', EFFORT]) {
+      const was = valueOf(before, category);
+      if (was !== null && was !== valueOf(agentSession.options ?? [], category)) await this.sets(agentSession, running, category, was);
     }
   }
 
@@ -1672,7 +1690,7 @@ export class AgentSessions {
       }
       if (opened.sessionId !== (agentSession.session ?? sessionId)) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory, holds: holdsAnswers(HARNESSES[route.harness]!.air) };
-      const options = await step(NO_SETTINGS, this.launchSettings(running, route, opened.configOptions ?? []));
+      const options = await step(settingsRefused(route.harness), this.launchSettings(running, route, opened.configOptions ?? []));
       await this.kit.copies.worksIn(agentSession.id, place.directory);
       agentSession.running = running;
       agentSession.session = running.sessionId;
@@ -1847,11 +1865,7 @@ export class AgentSessions {
     if (agentSession.running === null) return;
     agentSession.options = options;
     this.tells(agentSession, { type: 'options', session_id: agentSession.id, options: options.filter((option) => option.category !== 'mode') });
-    const chosen = (category: string) => {
-      const value = options.find((option) => option.category === category)?.currentValue;
-      return value === undefined ? null : String(value);
-    };
-    this.stated(agentSession, { model: chosen('model'), effort: chosen(EFFORT) });
+    this.stated(agentSession, { model: valueOf(options, 'model'), effort: valueOf(options, EFFORT) });
   }
 
   private deliver<Act extends TurnAct>(

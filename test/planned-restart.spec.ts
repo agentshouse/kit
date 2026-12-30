@@ -454,6 +454,28 @@ it.each(['other-model', 'other-effort'])("asks the harness for the model and the
   await killed(hosted);
 });
 
+it('tells House that the harness refused a model where the refusal comes over the restart', async () => {
+  const hosted = await claude();
+  const asked = async () => (await hosted.adapterLog()).filter(({ method, params }) => method === 'session/set_config_option' && (params as { value: string }).value.startsWith('other-'));
+  const chosen = { kind: 'option', model: 'other-model', effort: 'other-effort' } as const;
+  await writeFile(join(hosted.home, 'refuse-model'), 'other-model');
+  await writeFile(join(hosted.home, 'hold-option'), 'other-model');
+  hosted.call(chosen);
+  const call = lastCall();
+  await until(async () => (await asked()).length === 1);
+
+  await next(hosted);
+  hosted.call({ ...chosen, input_id: call });
+  await settle();
+  await rm(join(hosted.home, 'hold-option'));
+
+  expect(await hosted.result(call)).toEqual({
+    refused: 'the Agent’s AI refused its model or effort. Update Claude Code on the Agent’s server, or pick another model.',
+  });
+  expect(await asked()).toHaveLength(1);
+  await killed(hosted);
+});
+
 it.each([CLAUDE, CODEX])('lets a compact %s runs over the restart end by itself, holding a message that waited in the stopped Kit and one that comes to the next, and then sends them in their order', async (kind) => {
   const hosted = await hostedOn(kind);
   await writeFile(join(hosted.home, 'unscripted'), '@compact compacted');

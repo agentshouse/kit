@@ -8,6 +8,7 @@ type Entry = Record<string, unknown>;
 
 interface Kind {
   kind: string;
+  name: string;
   effort: string;
   agent: { model: string; effort: string };
   chosen: { model: string; effort: string };
@@ -16,18 +17,21 @@ interface Kind {
 const KINDS: Kind[] = [
   {
     kind: 'codex-acp',
+    name: 'Codex',
     effort: 'reasoning_effort',
     agent: { model: 'gpt-5.5', effort: 'high' },
     chosen: { model: 'gpt-5.5-mini', effort: 'low' },
   },
   {
     kind: 'claude-agent-acp',
+    name: 'Claude Code',
     effort: 'effort',
     agent: { model: 'opus', effort: 'high' },
     chosen: { model: 'sonnet', effort: 'max' },
   },
   {
     kind: 'grok-build',
+    name: 'Grok Build',
     effort: 'reasoning_effort',
     agent: { model: 'grok-4.6', effort: 'high' },
     chosen: { model: 'grok-4.5', effort: 'low' },
@@ -79,6 +83,15 @@ async function prompted(hosted: Hosted): Promise<string> {
   hosted.call({ kind: 'message', text: '@say first', first: true });
   await turnsEnded(hosted, 1);
   return session;
+}
+
+function refusedSettings({ name }: Kind): { refused: string } {
+  return { refused: `the Agent’s AI refused its model or effort. Update ${name} on the Agent’s server, or pick another model.` };
+}
+
+function runs(hosted: Hosted): { model: unknown; effort: unknown } {
+  const { model, effort } = hosted.connection.oneWayCalls.findLast((oneWayCall) => oneWayCall.type === 'state')!.state as Entry;
+  return { model, effort };
 }
 
 async function optionsRelayed(hosted: Hosted): Promise<void> {
@@ -305,12 +318,62 @@ it('leaves the model and the effort of a running process as they are for a messa
   expect(settings(await hosted.adapterLog(), started)).toEqual([]);
 });
 
-it("refuses an `open` whose model the harness refuses, and logs the harness's words", async () => {
-  const hosted = await host(KINDS[0]!);
+it.each(KINDS)("refuses an `open` whose model $kind refuses with what to do about it, and logs the harness's words", async (case_) => {
+  const hosted = await host(case_);
   await writeFile(join(hosted.home, 'refuse-model'), 'gpt-refused');
 
   hosted.call({ kind: 'open', model: 'gpt-refused' });
 
-  expect(await hosted.result(lastCall())).toEqual({ refused: 'the Agent’s AI refused its model or effort' });
+  expect(await hosted.result(lastCall())).toEqual(refusedSettings(case_));
   expect(hosted.kit.stderr()).toContain('Model switch blocked by a PreModelSwitch hook: gpt-refused is not allowed');
+});
+
+it.each(KINDS)('refuses an `option` whose model the running $kind process refuses with what to do about it, sets nothing else of it, and answers on with the model it runs', async (case_) => {
+  const hosted = await host(case_);
+  await prompted(hosted);
+  await writeFile(join(hosted.home, 'refuse-model'), 'model-refused');
+  const started = (await hosted.adapterLog()).length;
+
+  hosted.call({ kind: 'option', model: 'model-refused', effort: case_.chosen.effort });
+
+  expect(await hosted.result(lastCall())).toEqual(refusedSettings(case_));
+  expect(settings(await hosted.adapterLog(), started)).toEqual(['model=model-refused']);
+  hosted.call({ kind: 'message', text: '@say again', first: false });
+  await turnsEnded(hosted, 2);
+  expect(runs(hosted)).toEqual(case_.agent);
+  hosted.call({ kind: 'option', ...case_.chosen });
+  expect(await hosted.result(lastCall())).toEqual({});
+  await until(() => runs(hosted).model === case_.chosen.model);
+});
+
+it.each(KINDS)('puts the model of a running $kind process back where it refuses the effort of the same `option`', async (case_) => {
+  const hosted = await host(case_);
+  await prompted(hosted);
+  await writeFile(join(hosted.home, 'refuse-effort'), 'effort-refused');
+  const started = (await hosted.adapterLog()).length;
+
+  hosted.call({ kind: 'option', model: case_.chosen.model, effort: 'effort-refused' });
+
+  expect(await hosted.result(lastCall())).toEqual(refusedSettings(case_));
+  expect(settings(await hosted.adapterLog(), started)).toEqual([
+    `model=${case_.chosen.model}`,
+    `${case_.effort}=effort-refused`,
+    `model=${case_.agent.model}`,
+  ]);
+  await until(() => runs(hosted).model === case_.agent.model);
+  expect(runs(hosted)).toEqual(case_.agent);
+});
+
+it('takes an `option` whose process ends before it answers as refused by nobody', async () => {
+  const [case_] = KINDS;
+  const hosted = await host(case_!);
+  await prompted(hosted);
+  await writeFile(join(hosted.home, 'hold-option'), case_!.chosen.model);
+
+  hosted.call({ kind: 'option', model: case_!.chosen.model });
+  const option = lastCall();
+  const asked = await until(async () => (await hosted.adapterLog()).find((entry) => setting(entry).includes(`model=${case_!.chosen.model}`)));
+  process.kill(asked.pid as number, 'SIGKILL');
+
+  expect(await hosted.result(option)).toEqual({});
 });
