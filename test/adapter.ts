@@ -113,6 +113,7 @@ const prompting = new Set<string>();
 const lost = new Map<string, RequestError>();
 const turning = new Set<string>();
 const compacting = new Map<string, (steps: string[]) => void>();
+const reviewing = new Set<string>();
 const woken = new Set<string>();
 const WAKE_PROMPT = 'task-completed-1';
 let spent: Record<string, unknown> = {};
@@ -582,6 +583,12 @@ async function directive(
     while (!existsSync(join(home, argument))) await new Promise((resolve) => setTimeout(resolve, 20));
   }
   if (name === 'compact') return compact(client, sessionId, argument);
+  if (name === 'review') {
+    reviewing.add(sessionId);
+    // Twenty milliseconds ends the review as soon as the spec creates its file.
+    while (!existsSync(join(home, argument))) await new Promise((resolve) => setTimeout(resolve, 20));
+    reviewing.delete(sessionId);
+  }
   if (name === 'ping') {
     await client.request('_kit/ping').catch(() => undefined);
     log({ pinged: true });
@@ -973,7 +980,7 @@ const app = agent({ name: 'adapter-double' })
     if (existsSync(join(home, 'refuse-steering'))) throw new RequestError(-32603, 'the steer was refused');
     const steps = directives(text);
     const cuts = compacting.get(params.sessionId);
-    if (cuts !== undefined && kind === 'codex-acp') return { outcome: 'failed' };
+    if (reviewing.has(params.sessionId) || (cuts !== undefined && kind === 'codex-acp')) return { outcome: 'failed' };
     if (cuts !== undefined) {
       cuts(steps);
       return { outcome: 'injected' };

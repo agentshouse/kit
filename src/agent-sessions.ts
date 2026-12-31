@@ -379,7 +379,7 @@ class Turn {
   questions = 0;
   secrets = 0;
   prompted = false;
-  compacts = false;
+  takesNoMessage = false;
   unheard = false;
   steered = false;
   stopped = false;
@@ -1217,7 +1217,7 @@ export class AgentSessions {
     const running = agentSession.running;
     if (running === null || running.adapter.connection.signal.aborted || !steers(running.adapter)) return null;
     if (agentSession.unsteeredAt === agentSession.moves) return null;
-    return [...agentSession.turns].some((turn) => turn.asking || turn.stopped || turn.compacts) ? null : running;
+    return [...agentSession.turns].some((turn) => turn.asking || turn.stopped || turn.takesNoMessage) ? null : running;
   }
 
   private async composed(agentSession: AgentSession, { call, route, content }: Waiting): Promise<ContentBlock[]> {
@@ -2011,7 +2011,7 @@ export class AgentSessions {
     agentSession.moves++;
     turn.over = false;
     turn.unheard = true;
-    turn.compacts = HARNESSES[running.route.harness]!.compacts?.(prompt.flatMap((block) => (block.type === 'text' ? [block.text] : []))) ?? false;
+    turn.takesNoMessage = HARNESSES[running.route.harness]!.takesNoMessage?.(prompt.flatMap((block) => (block.type === 'text' ? [block.text] : []))) ?? false;
     this.answers(agentSession, running, turn, prompt, running.adapter.connection.agent.request('session/prompt', { sessionId: running.sessionId, prompt }));
   }
 

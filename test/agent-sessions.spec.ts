@@ -1188,6 +1188,30 @@ it.each([
   expect(await steers(hosted)).toEqual(['@say third']);
 });
 
+it.each(['/review', '/review Look at the sign-in', '/review-branch main', '/review-commit 517f3cbf'])('lets the review Codex runs for `%s` end by itself, and then sends the first message that arrived meanwhile as the next turn', async (text) => {
+  const hosted = await opened('codex-acp');
+  const release = gated(hosted, 'reviewed');
+  const second = gated(hosted, 'second');
+  await writeFile(join(hosted.home, 'unscripted'), '@review reviewed\n@say nothing to fix');
+  hosted.call({ kind: 'message', text, first: false });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+
+  hosted.call({ kind: 'message', text: '@gate second\n@say second', first: false });
+  const waited = [lastCall()];
+  hosted.call({ kind: 'message', text: '@say third', first: false });
+  waited.push(lastCall());
+  await settle();
+  expect(await steers(hosted)).toEqual([]);
+  await release();
+
+  expect(await hosted.result(waited[0]!)).toEqual({});
+  expect(await hosted.result(waited[1]!)).toEqual({});
+  await second();
+  expect(await ends(hosted, 2)).toEqual([{ text: 'nothing to fix' }, { text: 'thirdsecond' }]);
+  expect(await prompts(hosted)).toEqual([text, '@gate second\n@say second']);
+  expect(await steers(hosted)).toEqual(['@say third']);
+});
+
 it.each([
   ['holds', 'codex-acp', 'one its owner began with a capital letter', { text: '/Compact' }],
   ['holds', 'codex-acp', 'one its owner began with a space', { text: ' /compact' }],
@@ -1196,7 +1220,10 @@ it.each([
   ['holds', 'claude-agent-acp', 'one that follows what House sent before it', { text: '/compact', recent: 'Anna: hello' }],
   ['steers', 'claude-agent-acp', 'text that only begins as one', { text: '/compact, please' }],
   ['steers', 'claude-agent-acp', 'one in a capital letter, which it does not take for its command', { text: '/Compact' }],
+  ['holds', 'codex-acp', 'a review its owner began with a space and a capital letter', { text: ' /Review' }],
   ['steers', 'codex-acp', 'one that follows what House sent before it, which it reads as text', { text: '/compact', recent: 'Anna: hello' }],
+  ['steers', 'codex-acp', 'text that only begins as a review', { text: '/review-branches' }],
+  ['steers', 'claude-agent-acp', 'a review, which takes messages there', { text: '/review' }],
 ])('%s the message that arrives while %s runs the turn of %s', async (does, kind, _which, call) => {
   const hosted = await opened(kind);
   const release = gated(hosted, 'go');
@@ -1648,7 +1675,7 @@ it("refuses a message in the Kit's words when the harness refuses to take it int
 it.each(['codex-acp', 'claude-agent-acp'])('steers into the turn %s runs what House sent for a message before its text', async (kind) => {
   const hosted = await opened(kind);
   const release = gated(hosted, 'first');
-  hosted.call({ kind: 'message', text: '/review\n@gate first\n@say first', first: true });
+  hosted.call({ kind: 'message', text: '/init\n@gate first\n@say first', first: true });
   await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
 
   hosted.call({ kind: 'message', text: '@say steered', first: false, head: headOf('Writer') });
@@ -1663,7 +1690,7 @@ it.each(['codex-acp', 'claude-agent-acp'])('steers into the turn %s runs what Ho
   ]);
   await release();
   expect(await ends(hosted, 1)).toEqual([{ text: 'steeredfirst' }]);
-  expect(await prompts(hosted)).toEqual(['/review\n@gate first\n@say first']);
+  expect(await prompts(hosted)).toEqual(['/init\n@gate first\n@say first']);
 });
 
 it('sends what House sent for a message once, before its text, where the harness has a steered message sent as the next turn', async () => {

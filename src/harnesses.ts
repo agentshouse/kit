@@ -26,7 +26,7 @@ export interface Harness {
   args: string[];
   reads: 'AGENTS.md' | 'CLAUDE.md' | null;
   compactWords: boolean;
-  compacts: ((texts: string[]) => boolean) | null;
+  takesNoMessage: ((texts: string[]) => boolean) | null;
   promptJoinsOwnTurn: boolean;
   fullAccess: string | null;
   sessionMeta(bridge: string, name: string | null, code: string | null, launch: Launch): Record<string, unknown>;
@@ -154,7 +154,7 @@ export const HARNESSES: Record<string, Harness> = {
     args: [],
     reads: 'AGENTS.md',
     compactWords: false,
-    compacts: ([text = '']) => /^\s*\/\s*compact(?:\s|$)/i.test(text),
+    takesNoMessage: ([text = '']) => /^\s*\/\s*(?:compact|review|review-branch|review-commit)(?:\s|$)/i.test(text),
     promptJoinsOwnTurn: false,
     fullAccess: 'agent-full-access',
     sessionMeta: () => ({}),
@@ -186,7 +186,7 @@ export const HARNESSES: Record<string, Harness> = {
     args: [],
     reads: 'CLAUDE.md',
     compactWords: true,
-    compacts: (texts) => /^\/compact(?:\s|$)/.test(texts.at(-1) ?? ''),
+    takesNoMessage: (texts) => /^\/compact(?:\s|$)/.test(texts.at(-1) ?? ''),
     promptJoinsOwnTurn: true,
     fullAccess: 'bypassPermissions',
     sessionMeta: (bridge, name, code, { unable, autoCompact }) => ({
@@ -226,7 +226,7 @@ export const HARNESSES: Record<string, Harness> = {
     args: ['--sandbox', 'off', 'agent', '--always-approve', '--no-leader', 'stdio'],
     reads: null,
     compactWords: false,
-    compacts: null,
+    takesNoMessage: null,
     promptJoinsOwnTurn: false,
     fullAccess: null,
     sessionMeta: (_bridge, _name, _code, { unable }) => (unable ? { askUserQuestion: false } : {}),
