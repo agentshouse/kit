@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const PACKAGES = ['@agentshouse/skills', '@agentshouse/kit-wire'];
+const PACKAGES = ['@agentshouse/skills', '@agentshouse/kit-wire', '@agentshouse/session-content'];
 
 function pinned(name) {
   return JSON.parse(readFileSync('package.json', 'utf8')).dependencies[name];

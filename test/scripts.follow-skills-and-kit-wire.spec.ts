@@ -15,15 +15,16 @@ const WORKFLOW = new URL('../.github/workflows/follow-skills-and-kit-wire.yml', 
 const MANIFEST = new URL('../package.json', import.meta.url);
 const SKILLS = '@agentshouse/skills';
 const WIRE = '@agentshouse/kit-wire';
+const CONTENT = '@agentshouse/session-content';
 const EARLIER = '0.1.0-c000000000001';
 const LATEST = '0.1.0-c000000000002';
 
-type Pins = Record<typeof SKILLS | typeof WIRE, string>;
+type Pins = Record<typeof SKILLS | typeof WIRE | typeof CONTENT, string>;
 
 async function registry(): Promise<string> {
   const server: Server = createServer((request, response) => {
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const name = [SKILLS, WIRE].find((candidate) => decodeURIComponent(request.url ?? '') === `/${candidate}`);
+    const name = [SKILLS, WIRE, CONTENT].find((candidate) => decodeURIComponent(request.url ?? '') === `/${candidate}`);
     if (name === undefined) {
       response.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not found"}');
       return;
@@ -68,31 +69,32 @@ async function locked(root: string): Promise<unknown> {
   };
   return {
     root: lock.packages['']!.dependencies,
-    installed: { [SKILLS]: lock.packages[`node_modules/${SKILLS}`]!.version, [WIRE]: lock.packages[`node_modules/${WIRE}`]!.version },
+    installed: Object.fromEntries([SKILLS, WIRE, CONTENT].map((name) => [name, lock.packages[`node_modules/${name}`]!.version])),
   };
 }
 
 it.each([
-  ['both packages', { [SKILLS]: EARLIER, [WIRE]: EARLIER }, `The Kit installs ${SKILLS} ${LATEST} and ${WIRE} ${LATEST}\n`],
-  ['the Skills package', { [SKILLS]: EARLIER, [WIRE]: LATEST }, `The Kit installs ${SKILLS} ${LATEST}\n`],
-  ['the Kit wire package', { [SKILLS]: LATEST, [WIRE]: EARLIER }, `The Kit installs ${WIRE} ${LATEST}\n`],
+  ['each package', { [SKILLS]: EARLIER, [WIRE]: EARLIER, [CONTENT]: EARLIER }, `The Kit installs ${SKILLS} ${LATEST} and ${WIRE} ${LATEST} and ${CONTENT} ${LATEST}\n`],
+  ['the Skills package', { [SKILLS]: EARLIER, [WIRE]: LATEST, [CONTENT]: LATEST }, `The Kit installs ${SKILLS} ${LATEST}\n`],
+  ['the Kit wire package', { [SKILLS]: LATEST, [WIRE]: EARLIER, [CONTENT]: LATEST }, `The Kit installs ${WIRE} ${LATEST}\n`],
+  ['the Session content package', { [SKILLS]: LATEST, [WIRE]: LATEST, [CONTENT]: EARLIER }, `The Kit installs ${CONTENT} ${LATEST}\n`],
 ])("moves the Kit's dependency on %s to npm's latest, exactly, in the manifest and the lock, naming what moved", async (_, pins, moved) => {
   const { root, npm } = await kit(pins);
 
   const said = await follow(root, npm);
 
-  const latest = { [SKILLS]: LATEST, [WIRE]: LATEST };
+  const latest = { [SKILLS]: LATEST, [WIRE]: LATEST, [CONTENT]: LATEST };
   expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies).toEqual(latest);
   expect(await locked(root)).toEqual({ root: latest, installed: latest });
   expect(said).toBe(moved);
 });
 
-it("changes nothing when the Kit already depends on npm's latest of both packages", async () => {
-  const { root, npm } = await kit({ [SKILLS]: LATEST, [WIRE]: LATEST });
+it("changes nothing when the Kit already depends on npm's latest of each package", async () => {
+  const { root, npm } = await kit({ [SKILLS]: LATEST, [WIRE]: LATEST, [CONTENT]: LATEST });
   const manifest = await readFile(join(root, 'package.json'), 'utf8');
   const lock = await readFile(join(root, 'package-lock.json'), 'utf8');
 
-  expect(await follow(root, npm)).toBe(`The Kit installs npm's latest ${SKILLS} and ${WIRE}\n`);
+  expect(await follow(root, npm)).toBe(`The Kit installs npm's latest ${SKILLS} and ${WIRE} and ${CONTENT}\n`);
 
   expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(manifest);
   expect(await readFile(join(root, 'package-lock.json'), 'utf8')).toBe(lock);

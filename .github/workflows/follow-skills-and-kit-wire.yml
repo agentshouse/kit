@@ -1,8 +1,8 @@
-name: Follow the Skills and Kit wire packages
+name: Follow the Skills, Kit wire and Session content packages
 
 on:
   schedule:
-    # A daily move keeps every Kit release at most a day behind npm's latest Skills and Kit wire packages for two npm reads a day.
+    # A daily move keeps every Kit release at most a day behind npm's latest Skills, Kit wire and Session content packages for three npm reads a day.
     - cron: '53 5 * * *'
   workflow_dispatch:
 
