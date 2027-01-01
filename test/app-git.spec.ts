@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { access, readFile, writeFile } from 'node:fs/promises';
+import { access, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { startHouse, type House } from './double.ts';
 import { appRemote, directed, hostKit, opened, runs, type Presented } from './environment.ts';
-import { accountOf, filesUnder, placeKit, runKit, temporaryHome } from './kit.ts';
+import { accountOf, placeKit, runKit, temporaryHome, textsUnder } from './kit.ts';
 import { logIn, serveLogin } from './login.ts';
 
 const COMMIT = 'a'.repeat(40);
@@ -56,8 +56,8 @@ async function loggedIn(): Promise<{ house: House; home: string; credentials: Pr
 
 async function holding(home: string, secret: string): Promise<string[]> {
   const holders: string[] = [];
-  for (const file of await filesUnder(accountOf(home))) {
-    if ((await readFile(file)).includes(secret)) holders.push(file);
+  for (const [file, text] of await textsUnder(accountOf(home))) {
+    if (text.includes(secret)) holders.push(file);
   }
   return holders;
 }

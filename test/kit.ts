@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { Writable } from 'node:stream';
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -117,6 +117,21 @@ export function stop(pid: number): void {
 export async function filesUnder(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
   return entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+}
+
+export async function textsUnder(directory: string): Promise<(readonly [file: string, text: string])[]> {
+  for (;;) {
+    const files = await filesUnder(directory);
+    const texts = await Promise.all(
+      files.map((file) =>
+        readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        }),
+      ),
+    );
+    if (!texts.includes(null)) return files.map((file, index) => [file, texts[index]!] as const);
+  }
 }
 
 export async function entriesUnder(directory: string): Promise<string[]> {

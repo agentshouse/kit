@@ -8,7 +8,7 @@ import { DEVICE_LOGINS } from './device-login.ts';
 import { DISK_WRITES, stopAfter } from './disk.ts';
 import { idOf, settle, until, without } from './double.ts';
 import { hostKit, lastCall, signIn, userBin, type Hosted, type Hosting } from './environment.ts';
-import { accountOf, alive, filesUnder, temporaryDirectory, temporaryHome } from './kit.ts';
+import { accountOf, alive, temporaryDirectory, temporaryHome, textsUnder } from './kit.ts';
 import type { Started } from './started.ts';
 
 interface Hold {
@@ -130,8 +130,8 @@ it('signs Claude Code in with the code the page collects and keeps the code nowh
   expect(holds).toEqual([ceremony, ceremony]);
   expect((await logins(hosted)).find((entry) => entry.pasted)!.pasted).toBe(createHash('sha256').update(code).digest('hex'));
   expect(reportBeforeResult(hosted, call)).toMatchObject({ agents: [{ kind: 'claude-agent-acp', signed_in: true }] });
-  for (const file of await filesUnder(hosted.home)) {
-    expect(await readFile(file, 'utf8')).not.toContain(code);
+  for (const [, text] of await textsUnder(hosted.home)) {
+    expect(text).not.toContain(code);
   }
   expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(code);
   expect(JSON.stringify(hosted.connection.oneWayCalls)).not.toContain(code);
@@ -425,8 +425,8 @@ async function placeFile(path: string, text: string): Promise<void> {
 }
 
 async function keptNowhere(hosted: Hosted): Promise<void> {
-  for (const file of await filesUnder(hosted.home)) {
-    expect(await readFile(file, 'utf8')).not.toContain(STAND_IN_KEY);
+  for (const [, text] of await textsUnder(hosted.home)) {
+    expect(text).not.toContain(STAND_IN_KEY);
   }
   expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(STAND_IN_KEY);
   expect(JSON.stringify(hosted.connection.oneWayCalls)).not.toContain(STAND_IN_KEY);
@@ -590,8 +590,8 @@ it('keeps the API key and the endpoint a Grok Build sign-in by key collects in K
   expect(await grokAgentEnvironment(hosted, { api_key: true, provider: 'openrouter.ai' })).toMatchObject({ XAI_API_KEY: STAND_IN_KEY, GROK_MODELS_BASE_URL: ENDPOINT });
   const account = accountOf(hosted.home);
   expect(await grokAndShell(account)).toEqual(placed);
-  for (const file of await filesUnder(account)) {
-    if (file !== kept && file !== join(hosted.home, 'adapter.log')) expect(await readFile(file, 'utf8')).not.toContain(STAND_IN_KEY);
+  for (const [file, text] of await textsUnder(account)) {
+    if (file !== kept && file !== join(hosted.home, 'adapter.log')) expect(text).not.toContain(STAND_IN_KEY);
   }
   expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(STAND_IN_KEY);
   expect(JSON.stringify(hosted.connection.oneWayCalls)).not.toContain(STAND_IN_KEY);

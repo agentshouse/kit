@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { listSkills } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { catalogue, serveCatalogue } from './catalogue.ts';
@@ -67,7 +68,7 @@ async function followed(home: string, workspace: string): Promise<void> {
   expect(record.moves[0]!.worktree).toBe(repository);
   expect(JSON.parse(await readFile(join(home, 'kit.json'), 'utf8'))).toMatchObject({ workspace });
   for (const name of ['agents', 'rooms', 'sessions']) await absent(join(houseOf(home), name));
-  expect(await readdir(join(home, 'local-copies', 'rooms'))).toEqual(['r_notes.json']);
+  await until(async () => isDeepStrictEqual(await readdir(join(home, 'local-copies', 'rooms')), ['r_notes.json']));
 }
 
 async function otherFilesystem(): Promise<string> {

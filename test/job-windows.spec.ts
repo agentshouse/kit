@@ -1,14 +1,14 @@
 import { JOB_COMMAND_BYTES_MAX, JOB_FIRST_BYTES_MAX, JOB_NEXT_BYTES_MAX, KIT_ONE_WAY_CALLS } from '@agentshouse/kit-wire';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, open, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { idOf, settle, until } from './double.ts';
 import { emit, lastCall, type Hosted } from './environment.ts';
 import { CLAUDE, CODEX, GROK, hostedOn, killed, next } from './holders.ts';
 import { ends, everythingSent, jobEnds, jobsAfter, shell, spawned, update } from './jobs.ts';
-import { filesUnder } from './kit.ts';
+import { textsUnder } from './kit.ts';
 
 const JOB = 'job-1';
 const COMMAND = 'npm test -- --watch';
@@ -136,8 +136,8 @@ it.each([CLAUDE, GROK])('sends what a %s command prints only while it is open: i
 
   expect(everythingSent(hosted)).not.toContain(TOLD);
   for (const printed of [MARKER, TOLD]) expect(hosted.kit.stderr()).not.toContain(printed);
-  const kept = (await filesUnder(hosted.home)).filter((file) => file !== output);
-  for (const file of kept) expect((await readFile(file)).includes(MARKER), file).toBe(false);
+  const kept = (await textsUnder(hosted.home)).filter(([file]) => file !== output);
+  for (const [file, text] of kept) expect(text.includes(MARKER), file).toBe(false);
 });
 
 it('says that a job over with nothing more printed is over, and starts over with a new first part for one opened again while it is open', async () => {

@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { idOf, until, without, type Answer } from './double.ts';
 import { hostKit, installHeld, lastCall, outcome, type Hosted } from './environment.ts';
 import { stopped } from './holders.ts';
-import { alive, filesUnder } from './kit.ts';
+import { alive, textsUnder } from './kit.ts';
 
 const ended = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/end');
 const started = (hosted: Hosted) => hosted.turns.filter((turn) => turn.path === '/kit/turns/start');
@@ -347,8 +347,8 @@ it('passes a secret from the held secret-input request to the harness and keeps 
     { subject: question.interaction_id, body: { steps: [{ kind: 'collect', label: 'Token', name: 'token' }] } },
     { subject: question.interaction_id, body: { steps: [{ kind: 'collect', label: 'Token', name: 'token' }] } },
   ]);
-  for (const file of await filesUnder(hosted.home)) {
-    expect(await readFile(file, 'utf8')).not.toContain(secret);
+  for (const [, text] of await textsUnder(hosted.home)) {
+    expect(text).not.toContain(secret);
   }
   expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(secret);
   expect(JSON.stringify(hosted.connection.oneWayCalls)).not.toContain(secret);

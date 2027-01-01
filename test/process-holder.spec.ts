@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { KIT_RELEASE } from '../src/harnesses.ts';
@@ -8,7 +8,7 @@ import { entryOf } from '../src/holder-interface.ts';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, outcome } from './environment.ts';
 import { CLAUDE, claude, CODEX, ended, gate, held, hostedOn, holdersOf, killed, next, noneHeld, record, started, stopped, streamsOf } from './holders.ts';
-import { alive, filesUnder } from './kit.ts';
+import { alive, textsUnder } from './kit.ts';
 
 it('logs both directions of a Claude Code process in the order they came, in a log and at a socket its account alone reaches, and goes with the process, its log and its socket', async () => {
   const hosted = await claude();
@@ -79,7 +79,7 @@ it('keeps the value of a secret question answered before the restart out of its 
   await stopped(hosted);
 
   expect(record(hosted.home)).toHaveLength(1);
-  for (const file of await filesUnder(hosted.home)) expect(await readFile(file, 'utf8')).not.toContain(secret);
+  for (const [, text] of await textsUnder(hosted.home)) expect(text).not.toContain(secret);
   await started(hosted);
   await gate(hosted, 'go');
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'secret matched' });
@@ -101,7 +101,7 @@ it('answers after the restart a secret question raised before it, its value in n
   await stopped(hosted);
 
   expect(record(hosted.home)).toHaveLength(1);
-  for (const file of await filesUnder(hosted.home)) expect(await readFile(file, 'utf8')).not.toContain(secret);
+  for (const [, text] of await textsUnder(hosted.home)) expect(text).not.toContain(secret);
   await started(hosted);
   await gate(hosted, 'go');
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'secret matched' });

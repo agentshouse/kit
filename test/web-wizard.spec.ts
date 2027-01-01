@@ -1,10 +1,10 @@
 import type { HouseOneWayCall, KitCall } from '@agentshouse/kit-wire';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
-import { accountOf, alive, filesUnder } from './kit.ts';
+import { accountOf, alive, textsUnder } from './kit.ts';
 
 const TREE = 'sleep 300 & echo "child $!"; echo "script $$"; wait';
 
@@ -62,7 +62,7 @@ it('runs a script in a terminal in the Kit home and working directory, forwards 
   expect(seen).toContain('signed in as owner-typed-4f1c');
   for (const kept of ['owner-typed-4f1c', 'signed in as', 'in a terminal']) {
     expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(kept);
-    for (const file of await filesUnder(hosted.home)) expect(await readFile(file, 'utf8')).not.toContain(kept);
+    for (const [, text] of await textsUnder(hosted.home)) expect(text).not.toContain(kept);
   }
 });
 

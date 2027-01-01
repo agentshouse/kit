@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { idOf, settle, until, without, type KitConnection, type Received } from './double.ts';
 import { hostKit, lastCall, UNSTORED, type Hosted, type McpCall } from './environment.ts';
-import { accountOf, alive, filesUnder, stop } from './kit.ts';
+import { accountOf, alive, stop, textsUnder } from './kit.ts';
 import { serveRooms } from './rooms.ts';
 
 interface Ran {
@@ -83,16 +83,11 @@ function searched(hosted: Hosted): string[][] {
     .map((received) => [String((received.body as McpCall).params.arguments!.query), received.headers.authorization!]);
 }
 
-function gone(error: NodeJS.ErrnoException): string {
-  if (error.code !== 'ENOENT') throw error;
-  return '';
-}
-
 async function keepsNothing(hosted: Hosted, texts: string[]): Promise<void> {
-  const files = await filesUnder(hosted.home);
+  const files = await textsUnder(hosted.home);
   for (const text of texts) {
     expect(hosted.kit.stdout() + hosted.kit.stderr()).not.toContain(text);
-    for (const file of files) expect(await readFile(file, 'utf8').catch(gone)).not.toContain(text);
+    for (const [, held] of files) expect(held).not.toContain(text);
   }
 }
 

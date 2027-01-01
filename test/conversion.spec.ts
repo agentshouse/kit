@@ -375,7 +375,7 @@ it("converts a copy an earlier Kit kept that records a document at a path House'
   const record = await earlierCopy(hosted, room, { 'settings/schema.yaml': 'kinds: []\n' }, [[`settings/schema.yaml=${schema}`]], before);
 
   await hosted.restart();
-  await until(() => (existsSync(join(room.repository, 'settings', 'schema.md')) ? true : undefined));
+  await until(() => existsSync(join(room.repository, 'settings', 'schema.md')) && !existsSync(join(room.repository, 'settings', 'schema.yaml')));
 
   expect(JSON.parse(await readFile(record, 'utf8'))).not.toHaveProperty('manifests');
   expect(existsSync(join(room.repository, 'settings', 'schema.yaml'))).toBe(false);
