@@ -18,7 +18,7 @@ function background({ work, waits }: Observed, turn: Activity['turn']): Activity
   const shown = work?.shown() ?? 'none';
   if (shown !== 'runs') return shown !== 'none';
   if (work!.runsWaits() <= waits.none) return false;
-  return waits.counts === 0 && waits.unknown > 0 ? true : 'runs';
+  return waits.counts > 0 ? 'runs' : true;
 }
 
 export function activityOf(process: Observed): Activity {

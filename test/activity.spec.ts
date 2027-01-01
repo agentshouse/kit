@@ -133,11 +133,12 @@ it('reports background work while its evidence is uncertain, a schedule file the
 it.each([
   ['by its name', `house agent run '{"refs":["019a0000-0000-7000-8000-000000000a17"]}'`],
   ['by a path', '/usr/local/bin/house agent run -'],
-])('reports waiting on Runs while all its background work is background commands its harness reports running house agent run %s, and background work once anything else runs beside them', async (_form, command) => {
+])('reports waiting on Runs while all its background work is background commands its harness reports running house agent run %s and House says a Run of theirs counts, and background work once anything else runs beside them', async (_form, command) => {
   const hosted = await opened();
   const idles = hosted.idles.length;
 
-  await said(hosted, `@job job-1 ${command}`);
+  const tell = await waitedInBackground(hosted, (text) => said(hosted, text), `@job job-1 ${command}\n@runs`);
+  tell('working', true);
 
   await reporting(hosted, WAITING);
   await said(hosted, '@job job-2 sleep 600');
@@ -163,6 +164,29 @@ it("reports background work while House has not yet said whether a background ho
   await reporting(hosted, IDLE);
   await until(() => hosted.idles[idles]);
   tell('undelivered', true);
+  await reporting(hosted, WAITING);
+});
+
+it('reports background work, never waiting on Runs, from a background house agent run its harness reports before its wait reaches the Kit until House says none of its Runs counts', async () => {
+  const hosted = await opened();
+
+  await said(hosted, '@job job-1 house agent run -');
+  await reporting(hosted, WORKING);
+  const tell = await waitedInBackground(hosted, (text) => said(hosted, text), '@runs');
+  await reporting(hosted, WORKING);
+  tell('waiting', false);
+
+  await reporting(hosted, IDLE);
+  expect(activities(hosted.connection)).not.toContainEqual(WAITING);
+});
+
+it('reports waiting on Runs once a house agent run whose Run counts goes on in the background after it began in the foreground', async () => {
+  const hosted = await opened();
+
+  const tell = await waitedInBackground(hosted, (text) => said(hosted, text), '@runs');
+  tell('working', true);
+  await said(hosted, '@job job-1 house agent run -');
+
   await reporting(hosted, WAITING);
 });
 

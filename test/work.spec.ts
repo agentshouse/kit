@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
-import { clocked as shifting, emit, hostKit, lastCall, type Hosted, type Hosting } from './environment.ts';
+import { clocked as shifting, emit, hostKit, lastCall, waitedInBackground, type Hosted, type Hosting } from './environment.ts';
 
 type Recorded = { method: string; params: Record<string, any> };
 
@@ -416,8 +416,9 @@ it('waits on Runs over Claude Code’s recorded background shell whose command r
   const end = lines.findIndex((line) => line.params?.message?.subtype === 'task_updated');
   const played = await written(hosted, 'claude-background', lines);
 
-  await stays(hosted, `@play ${played} 0 ${end}`, false);
-  expect(lastBackground(hosted)).toBe('runs');
+  const tell = await waitedInBackground(hosted, (text) => stays(hosted, text, false), `@play ${played} 0 ${end}\n@runs`);
+  tell('working', true);
+  await until(() => lastBackground(hosted) === 'runs');
 
   await stays(hosted, `@play ${played} ${end}`, true);
 });
@@ -432,8 +433,9 @@ it('waits on Runs over a Codex background terminal whose command runs house agen
   ];
   const end = recorded('codex-terminal').findLastIndex((line) => line.method === 'item/completed');
 
-  await stays(hosted, [...started, `@stream ${fixture('codex-terminal')} 0 ${end}`].join('\n'), false);
-  expect(lastBackground(hosted)).toBe('runs');
+  const tell = await waitedInBackground(hosted, (text) => stays(hosted, text, false), [...started, `@stream ${fixture('codex-terminal')} 0 ${end}`, '@runs'].join('\n'));
+  tell('working', true);
+  await until(() => lastBackground(hosted) === 'runs');
 
   await stays(hosted, [`@stream ${fixture('codex-terminal')} ${end}`, update({ sessionUpdate: 'async_task_state_update', asyncTaskId: terminal, state: 'completed' })].join('\n'), true);
 });
@@ -559,6 +561,9 @@ it.each([
 it('waits on Runs over Grok Build’s recorded background command whose command runs house agent run, until the turn its end starts has ended', async () => {
   const hosted = await opened('grok-build');
   const lines = recorded('grok-shell').map((line) => JSON.parse(JSON.stringify(line).replaceAll('"command":"sleep 6"', '"command":"house agent run -"')) as Recorded);
+
+  const tell = await waitedInBackground(hosted, (text) => stays(hosted, text, true), '@runs');
+  tell('working', true);
 
   await reportedAfterTurn(hosted, await written(hosted, 'grok-runs', lines), lines, 'runs');
 });

@@ -238,9 +238,10 @@ export class RunWaits {
   told(agentSession: string): Told {
     const told: Told = { none: 0, counts: 0, unknown: this.returning.get(agentSession)?.length ?? 0 };
     for (const wait of this.waits.values()) {
-      if (wait.session !== agentSession || !wait.background || wait.left || wait.documents.size === 0) continue;
+      if (wait.session !== agentSession || wait.left || wait.documents.size === 0) continue;
       const flags = [...wait.documents.keys()].map((run) => wait.work.get(run));
       if (flags.includes(true)) told.counts++;
+      else if (!wait.background) continue;
       else if (flags.every((flag) => flag === false)) told.none++;
       else told.unknown++;
     }
