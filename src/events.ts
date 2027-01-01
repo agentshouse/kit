@@ -140,7 +140,7 @@ const WAKEUP = /Next wakeup scheduled for (\d\d):(\d\d):(\d\d) \(in (\d+)s\)/;
 const FINISHED = new Set(['completed', 'failed', 'stopped']);
 export const RUNNING_JOB = new Set(['running', 'paused']);
 const STATES: Record<Status, Job['state']> = { running: 'running', done: 'ended', failed: 'failed', stopped: 'stopped' };
-const ENDED: Record<string, Status> = { completed: 'done', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped' };
+const ENDED: Record<string, Status> = { completed: 'done', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped', interrupted: 'stopped' };
 const JOB_STOPPED = 'Task stopped by user';
 const NOTICES: Record<string, NoticeKind> = { info: 'info', warning: 'warning', error: 'error' };
 // Claude Code names its limit windows without their length, so the Kit holds the length each name stands for.
@@ -973,10 +973,22 @@ class ClaudeReader extends Reader {
   }
 }
 
+export const STREAM_LOST = 'house-kit/stream-lost';
+
+// The adapter names a sub-agent that goes on after it reported its end by its thread and a count.
+function threadOf(subagent: string): string {
+  return subagent.replace(/:generation:\d+$/, '');
+}
+
 class CodexReader extends Reader {
   protected override readonly watchedOptions: Record<string, NoticeKind> = {};
   private readonly children = new Set<string>();
   private readonly items = new Map<string, Fields>();
+  private readonly working = new Set<string>();
+  private readonly kept = new Map<string, string>();
+  private readonly told = new Map<string, string>();
+  private readonly wrote = new Map<string, Fields[]>();
+  private readonly ended = new Map<string, Status>();
 
   protected override answered(result: Fields | undefined): Event[] {
     return [...counted(quotaReports(result, 'cacheWriteInputTokens')), ...super.answered(result)];
@@ -993,21 +1005,80 @@ class CodexReader extends Reader {
   override tap(message: Message): Event[] {
     const params = (message.params ?? {}) as Fields;
     if (message.method === 'account/rateLimits/updated') return this.limited(params.rateLimits as Fields);
+    if (message.method === STREAM_LOST) return this.untold();
+    if (message.method === 'turn/started') {
+      this.working.add(params.threadId);
+      this.ended.delete(params.threadId);
+    }
+    if (message.method === 'turn/completed') this.working.delete(params.threadId);
     if (params.threadId !== this.session && !this.children.has(params.threadId)) return [];
     switch (message.method) {
       case 'item/started':
       case 'item/completed': {
         this.items.set(params.item.id, params.item);
+        if (message.method === 'item/completed' && params.item.type === 'agentMessage' && params.threadId !== this.session) return this.written(params.threadId, params.item);
         const held = this.calls.get(params.item.id);
         return held === undefined ? [] : this.shown(held);
       }
       case 'turn/completed':
-        return params.threadId === this.session && count(params.turn?.durationMs) !== null ? [{ kind: 'state', state: { duration: params.turn.durationMs } }] : [];
+        if (params.threadId !== this.session) return this.rested(params.threadId, ENDED[params.turn.status] ?? 'failed');
+        return count(params.turn?.durationMs) !== null ? [{ kind: 'state', state: { duration: params.turn.durationMs } }] : [];
       case 'turn/diff/updated':
         return params.threadId === this.session ? [{ kind: 'state', state: { files: turnDiffFiles(params.diff) } }] : [];
       default:
         return [];
     }
+  }
+
+  // An interrupted answer ends its sub-agents for the adapter alone, which says nothing more of them, so one whose turn Codex still runs is read on from Codex's own stream.
+  private reports(key: string, state: Status): Event[] {
+    const thread = threadOf(key);
+    if (this.working.has(thread)) return this.keeps(key);
+    return [...this.unsaid(thread, key), ...this.leaves(thread, key, this.ended.get(thread) ?? state)];
+  }
+
+  private keeps(key: string): Event[] {
+    const thread = threadOf(key);
+    this.kept.set(thread, key);
+    return this.unsaid(thread, key);
+  }
+
+  private unsaid(thread: string, key: string): Event[] {
+    const wrote = this.wrote.get(thread) ?? [];
+    this.wrote.delete(thread);
+    return wrote.flatMap((item) => this.rest(key, item));
+  }
+
+  private written(thread: string, item: Fields): Event[] {
+    const key = this.kept.get(thread);
+    if (key !== undefined) return this.rest(key, item);
+    this.wrote.set(thread, [...(this.wrote.get(thread) ?? []), item]);
+    return [];
+  }
+
+  private rest(key: string, { id, text }: Fields): Event[] {
+    const told = this.told.get(id) ?? '';
+    this.told.delete(id);
+    return text.startsWith(told) && text !== told ? [{ kind: 'said', key, id, text: text.slice(told.length), whole: true }] : [];
+  }
+
+  private rested(thread: string, status: Status): Event[] {
+    const key = this.kept.get(thread);
+    if (key !== undefined) return this.leaves(thread, key, status);
+    this.ended.set(thread, status);
+    return [];
+  }
+
+  private leaves(thread: string, key: string, status: Status): Event[] {
+    this.kept.delete(thread);
+    this.wrote.delete(thread);
+    this.ended.delete(thread);
+    return this.subagent(key, null, status, false, {});
+  }
+
+  private untold(): Event[] {
+    this.working.clear();
+    return [...this.kept].flatMap(([thread, key]) => this.leaves(thread, key, 'stopped'));
   }
 
   private limited(limits: Fields | undefined): Event[] {
@@ -1042,12 +1113,17 @@ class CodexReader extends Reader {
       case 'subagent_spawned': {
         const first = !this.children.has(update.subagentSessionId);
         this.children.add(update.subagentSessionId);
+        const kept = this.kept.get(threadOf(update.subagentSessionId));
+        const before = kept === undefined ? [] : this.leaves(threadOf(kept), kept, 'done');
         const task = update.task === `Delegated task for ${update.name}` ? null : update.task;
-        return this.subagent(update.subagentSessionId, parent, 'running', first, given({ label: update.name, task }));
+        return [...before, ...this.subagent(update.subagentSessionId, parent, 'running', first, given({ label: update.name, task }))];
       }
       case 'subagent_state_update':
         if (!this.children.has(update.subagentSessionId)) return [];
-        return this.subagent(update.subagentSessionId, parent, ENDED[update.state] ?? 'failed', false, {});
+        return this.reports(update.subagentSessionId, ENDED[update.state] ?? 'failed');
+      case 'agent_message_chunk':
+        if (parent !== null && update.content.type === 'text') this.told.set(update.messageId, (this.told.get(update.messageId) ?? '') + update.content.text);
+        return super.update(update, parent);
       default:
         return super.update(update, parent);
     }

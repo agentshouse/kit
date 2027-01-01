@@ -1,6 +1,6 @@
 import { readFileSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
-import { RUNNING_JOB, type Message, type Reader } from './events.ts';
+import { RUNNING_JOB, STREAM_LOST, type Message, type Reader } from './events.ts';
 import { kitHome } from './home.ts';
 import type { HarnessStream, Unread } from './messages.ts';
 
@@ -299,6 +299,7 @@ class CodexWork extends Work {
   }
 
   override streamLost(): void {
+    if (!this.lost) this.tapped({ method: STREAM_LOST });
     this.lost = true;
     this.release();
     this.changed();

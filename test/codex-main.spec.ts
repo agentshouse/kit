@@ -45,6 +45,7 @@ interface Wrapped {
   send(message: Record<string, unknown>): void;
   answered(id: number): Promise<Record<string, any>>;
   heard(): Record<string, any>[];
+  told(): Record<string, any>[];
 }
 
 async function wrapped(afk: boolean, policed = false): Promise<Wrapped> {
@@ -54,7 +55,8 @@ async function wrapped(afk: boolean, policed = false): Promise<Wrapped> {
   if (policed) await writeFile(join(home, '.agents', 'house', 'company-policy'), '');
   const harness = placeUserHarness(join(home, 'bin'), 'codex-acp');
   const socket = join(home, 'stream.sock');
-  const server = createServer(() => undefined).listen(socket);
+  const told: Record<string, any>[] = [];
+  const server = createServer((stream) => createInterface({ input: stream }).on('line', (line) => told.push(JSON.parse(line) as Record<string, any>))).listen(socket);
   onTestFinished(() => void server.close());
   await once(server, 'listening');
   const launcher = spawn(process.execPath, [LAUNCHER, 'app-server'], {
@@ -67,6 +69,7 @@ async function wrapped(afk: boolean, policed = false): Promise<Wrapped> {
     send: (message) => launcher.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`),
     answered: (id) => until(() => heard.find((message) => message.id === id)),
     heard: () => heard,
+    told: () => told,
   };
 }
 
@@ -122,4 +125,79 @@ it('passes a switch into Plan mode while a Codex Session is not AFK', async () =
 
   expect(await codex.answered(1)).toMatchObject({ result: {} });
   expect(settingsUpdated(codex)).toEqual([{ collaborationMode: { mode: 'plan', settings: {} } }]);
+});
+
+const turnSaid = (method: string, threadId: string, status: string) => ({ jsonrpc: '2.0', method, params: { threadId, turn: { id: `turn of ${threadId}`, items: [], status } } });
+const helperStarted = (threadId: string, agentThreadId: string) => ({
+  jsonrpc: '2.0',
+  method: 'item/started',
+  params: { threadId, item: { type: 'subAgentActivity', id: `call of ${agentThreadId}`, kind: 'started', agentThreadId, agentPath: '/root/helper' } },
+});
+
+async function turnsHeard(messages: object[], access: Record<string, unknown> = FULL_ACCESS, policed = false): Promise<{ adapter: unknown[]; kit: unknown[] }> {
+  const codex = await wrapped(false, policed);
+  codex.send({ id: 2, method: 'turn/start', params: { threadId: 'chat', input: [], ...access } });
+  await codex.answered(2);
+  codex.send({ id: 1, method: 'emit', params: { messages } });
+  await codex.answered(1);
+  const turns = (heard: Record<string, any>[]) => heard.flatMap(({ method, params }) => (method === 'turn/completed' ? [[params.threadId, params.turn.id, params.turn.status]] : []));
+  await until(() => codex.told().some(({ id }) => id === 1));
+  return { adapter: turns(codex.heard()), kit: turns(codex.told()) };
+}
+
+it('ends for the adapter, once the answer of the chat has ended, each sub-agent that still works, and tells the Kit what Codex itself said', async () => {
+  const root = turnSaid('turn/completed', 'chat', 'completed');
+  const later = turnSaid('turn/completed', 'helper', 'failed');
+  const { adapter, kit } = await turnsHeard([
+    turnSaid('turn/started', 'chat', 'inProgress'),
+    helperStarted('chat', 'done'),
+    turnSaid('turn/started', 'done', 'inProgress'),
+    helperStarted('chat', 'helper'),
+    turnSaid('turn/started', 'helper', 'inProgress'),
+    helperStarted('helper', 'nested'),
+    turnSaid('turn/started', 'nested', 'inProgress'),
+    turnSaid('turn/started', 'title', 'inProgress'),
+    turnSaid('turn/completed', 'done', 'completed'),
+    root,
+    later,
+  ]);
+
+  expect(adapter).toEqual([
+    ['done', 'turn of done', 'completed'],
+    ['chat', 'turn of chat', 'completed'],
+    ['helper', 'turn of helper', 'completed'],
+    ['nested', 'turn of nested', 'completed'],
+    ['helper', 'turn of helper', 'failed'],
+  ]);
+  expect(kit).toEqual([['done', 'turn of done', 'completed'], ['chat', 'turn of chat', 'completed'], ['helper', 'turn of helper', 'failed']]);
+});
+
+it.each([
+  ['a sub-agent', 'helper', 'completed'],
+  ['a thread of its own', 'title', 'completed'],
+  ['an interrupted answer', 'chat', 'interrupted'],
+])('ends no sub-agent at the end of %s', async (_case, threadId, status) => {
+  const { adapter } = await turnsHeard([
+    turnSaid('turn/started', 'chat', 'inProgress'),
+    helperStarted('chat', 'helper'),
+    turnSaid('turn/started', 'helper', 'inProgress'),
+    helperStarted('helper', 'nested'),
+    turnSaid('turn/started', 'nested', 'inProgress'),
+    turnSaid('turn/completed', threadId, status),
+  ]);
+
+  expect(adapter).toEqual([[threadId, `turn of ${threadId}`, status]]);
+});
+
+it.each([
+  ['its chat asks for leave', { ...FULL_ACCESS, approvalPolicy: 'on-request' }, false],
+  ['a company policy has Codex ask for leave', FULL_ACCESS, true],
+])('ends no sub-agent for the adapter where %s, since the adapter would refuse what that sub-agent asks', async (_case, access, policed) => {
+  const { adapter } = await turnsHeard([
+    helperStarted('chat', 'helper'),
+    turnSaid('turn/started', 'helper', 'inProgress'),
+    turnSaid('turn/completed', 'chat', 'completed'),
+  ], access, policed);
+
+  expect(adapter).toEqual([['chat', 'turn of chat', 'completed']]);
 });

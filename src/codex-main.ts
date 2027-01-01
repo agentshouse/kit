@@ -14,7 +14,7 @@ const NO_PLAN = 'an AFK chat never asks, so it has no Plan mode';
 interface Request {
   id?: unknown;
   method?: unknown;
-  params?: { collaborationMode?: { mode?: unknown } | null };
+  params?: { approvalPolicy?: unknown; collaborationMode?: { mode?: unknown } | null };
 }
 
 interface Answer {
@@ -40,6 +40,7 @@ function answersKit(line: string): boolean {
 
 const turns = new Map<unknown, Request>();
 let limited = false;
+let asksLeave = false;
 
 function asCodexAllows(turn: Request): string {
   return `${JSON.stringify({ ...turn, params: { ...turn.params, approvalPolicy: undefined, approvalsReviewer: undefined, sandboxPolicy: undefined } })}\n`;
@@ -48,6 +49,7 @@ function asCodexAllows(turn: Request): string {
 function toCodex(line: string): string | null {
   if (!line.includes(TURN) && !line.includes(SETTINGS)) return line;
   const request = JSON.parse(line) as Request;
+  if (request.method === TURN) asksLeave = request.params?.approvalPolicy !== 'never';
   if (request.method === TURN && limited) return asCodexAllows(request);
   if (request.method === TURN) turns.set(request.id, request);
   if (!afk || request.method !== SETTINGS || request.params?.collaborationMode?.mode !== 'plan') return line;
@@ -64,6 +66,44 @@ function refusesFullAccess(line: string): boolean {
   limited = true;
   codex.stdin.write(asCodexAllows(turn));
   return true;
+}
+
+interface Said {
+  method?: unknown;
+  params?: {
+    threadId: string;
+    turn?: { status: string };
+    item?: { type: string; agentThreadId?: string; agentPath?: string; receiverThreadIds?: string[] };
+  };
+}
+
+const ROOT = /^\/?root\/?$/;
+const SUBAGENTS = /"(?:turn\/started|turn\/completed|subAgentActivity|collabAgentToolCall)"/;
+
+const chats = new Set<string>();
+const helpers = new Set<string>();
+const working = new Map<string, object>();
+
+function startedIn(thread: string, started: string[]): void {
+  for (const helper of started) helpers.add(helper);
+  if (started.length > 0 && !helpers.has(thread)) chats.add(thread);
+}
+
+// The adapter answers a prompt only once every sub-agent has ended, and holds the next prompt until then. So at the end of a chat's answer it is told that those still at work have ended too, and the Kit reads them on from Codex's own stream. Where Codex asks for leave the adapter is told nothing, since it would refuse what an ended sub-agent asks.
+function endedForAdapter(line: string): string[] {
+  if (!SUBAGENTS.test(line)) return [];
+  const { method, params } = JSON.parse(line) as Said;
+  if (params === undefined) return [];
+  const { threadId, turn, item } = params;
+  if (item?.type === 'subAgentActivity' && !ROOT.test(item.agentPath!)) startedIn(threadId, [item.agentThreadId!]);
+  if (item?.type === 'collabAgentToolCall') startedIn(threadId, item.receiverThreadIds!);
+  if (method === 'turn/started') working.set(threadId, turn!);
+  if (method !== 'turn/completed') return [];
+  working.delete(threadId);
+  if (limited || asksLeave || !chats.has(threadId) || turn!.status !== 'completed') return [];
+  return [...working].flatMap(([helper, held]) =>
+    helpers.has(helper) ? [`${JSON.stringify({ jsonrpc: '2.0', method, params: { threadId: helper, turn: { ...held, status: 'completed' } } })}\n`] : [],
+  );
 }
 
 const args = process.argv.slice(2);
@@ -94,7 +134,7 @@ codex.stdout.setEncoding('utf8').on(
   lines((line) => {
     if (refusesFullAccess(line)) return;
     stream?.write(line);
-    if (answersKit(line) || process.stdout.write(line)) return;
+    if (answersKit(line) || process.stdout.write([line, ...(serving ? endedForAdapter(line) : [])].join(''))) return;
     codex.stdout.pause();
     process.stdout.once('drain', () => codex.stdout.resume());
   }),

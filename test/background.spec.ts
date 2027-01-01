@@ -191,6 +191,78 @@ it.each([
   expect(shown).toEqual(['running', state]);
 });
 
+const STOPPED_ANSWER = ending(CODEX, 'cancelled');
+
+function codexSays(...messages: [method: string, params: Record<string, unknown>][]): string {
+  return `@codex ${JSON.stringify({ messages: messages.map(([method, params]) => ({ jsonrpc: '2.0', method, params })) })}`;
+}
+
+function wrote(threadId: string, id: string, text: string): [string, Record<string, unknown>] {
+  return ['item/completed', { threadId, item: { type: 'agentMessage', id, text } }];
+}
+
+async function stoppedBeside(hosted: Hosted, child: string, later: string[]): Promise<Received> {
+  const begun = codexSays(['turn/started', { threadId: child, turn: { id: 'turn-child', status: 'inProgress' } }]);
+  const text = [...STARTS[CODEX]!, begun, chunk('Reading '), `@unprompted 0 ${later.join('; ')}`, '@wait 500'].join('\n');
+  hosted.call({ kind: 'message', text, first: false });
+  const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
+  await until(async () => (await hosted.adapterLog()).some(({ method }) => method === 'session/prompt'));
+  hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
+  await gate(hosted, 'stopped');
+  return (await ends(hosted, 1))[0]!;
+}
+
+it.each([
+  ['completed', 'ended'],
+  ['interrupted', 'stopped'],
+  ['failed', 'failed'],
+])('shows a Codex sub-agent that works on after a Stop running with what it says, until Codex itself reports its turn %s', async (status, state) => {
+  const hosted = await opened(CODEX);
+  const child = await keyOf(hosted, CODEX);
+  const end = await stoppedBeside(hosted, child, [
+    '@gate stopped',
+    STOPPED_ANSWER,
+    '@gate on',
+    codexSays(wrote(child, 'item-child', 'Reading the specs.'), wrote(child, 'item-last', 'Two specs fail.'), ['turn/completed', { threadId: child, turn: { id: 'turn-child', status } }]),
+  ]);
+
+  expect(contentOf(end).subagents).toEqual([running(child, ['Reading '], NAMED[CODEX])]);
+  expect(contentOf(end).state.running).toEqual([{ kind: 'subagent', count: 1 }]);
+  await settle();
+  expect(hosted.background).toEqual([]);
+  await gate(hosted, 'on');
+  await until(() => hosted.background.some((sent) => after(sent).some((subagent) => subagent.state !== 'running')));
+  expect(hosted.background.map(after).reduce(withSubagents, contentOf(end).subagents!)).toEqual([over(child, ['Reading the specs.', 'Two specs fail.'], NAMED[CODEX], state)]);
+});
+
+it('shows whole a message a Codex sub-agent ended between the Stop and the word of its adapter', async () => {
+  const hosted = await opened(CODEX);
+  const child = await keyOf(hosted, CODEX);
+  const end = await stoppedBeside(hosted, child, ['@gate stopped', codexSays(wrote(child, 'item-child', 'Reading the specs.')), STOPPED_ANSWER]);
+
+  expect(contentOf(end).subagents).toEqual([running(child, ['Reading the specs.'], NAMED[CODEX])]);
+});
+
+it('shows the last words of a Codex sub-agent and the end Codex reports where both come between the Stop and the word of its adapter', async () => {
+  const hosted = await opened(CODEX);
+  const child = await keyOf(hosted, CODEX);
+  const ending = codexSays(wrote(child, 'item-child', 'Reading the specs.'), ['turn/completed', { threadId: child, turn: { id: 'turn-child', status: 'completed' } }]);
+  const end = await stoppedBeside(hosted, child, ['@gate stopped', ending, STOPPED_ANSWER]);
+
+  expect(contentOf(end).subagents).toEqual([over(child, ['Reading the specs.'], NAMED[CODEX])]);
+});
+
+it.each([
+  ['before', ['@gate stopped', '@lose', STOPPED_ANSWER]],
+  ['after', ['@gate stopped', STOPPED_ANSWER, '@lose']],
+])("shows a Codex sub-agent stopped as its adapter reports it where Codex's own stream is lost %s that", async (_when, later) => {
+  const hosted = await opened(CODEX);
+  const child = await keyOf(hosted, CODEX);
+  const end = await stoppedBeside(hosted, child, later);
+
+  expect(contentOf(end).subagents).toEqual([over(child, ['Reading '], NAMED[CODEX], 'stopped')]);
+});
+
 it.each(['stopped', 'failed'])("sends no summary Claude Code writes of a sub-agent that %s as that sub-agent's own words", async (status) => {
   const hosted = await opened(CLAUDE);
   hosted.call({ kind: 'message', text: [...STARTS[CLAUDE]!, words('Reading the specs.'), ending(CLAUDE, status), '@say done'].join('\n'), first: false });
