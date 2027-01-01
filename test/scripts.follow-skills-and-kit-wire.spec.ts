@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -18,6 +18,12 @@ const WIRE = '@agentshouse/kit-wire';
 const CONTENT = '@agentshouse/session-content';
 const EARLIER = '0.1.0-c000000000001';
 const LATEST = '0.1.0-c000000000002';
+const NEWER = '0.1.0-c000000000003';
+const PUBLISHED = {
+  [EARLIER]: '2026-01-01T00:00:00.000Z',
+  [LATEST]: '2026-01-02T00:00:00.000Z',
+  [NEWER]: '2026-01-03T00:00:00.000Z',
+};
 
 type Pins = Record<typeof SKILLS | typeof WIRE | typeof CONTENT, string>;
 
@@ -30,7 +36,7 @@ async function registry(): Promise<string> {
       return;
     }
     const versions = Object.fromEntries(
-      [EARLIER, LATEST].map((version) => [
+      Object.keys(PUBLISHED).map((version) => [
         version,
         {
           name,
@@ -44,7 +50,7 @@ async function registry(): Promise<string> {
     );
     response
       .writeHead(200, { 'content-type': 'application/json' })
-      .end(JSON.stringify({ name, 'dist-tags': { latest: LATEST }, versions }));
+      .end(JSON.stringify({ name, 'dist-tags': { latest: LATEST }, versions, time: PUBLISHED }));
   });
   await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
   onTestFinished(() => new Promise<void>((closed) => server.close(() => closed())));
@@ -98,6 +104,43 @@ it("changes nothing when the Kit already depends on npm's latest of each package
 
   expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(manifest);
   expect(await readFile(join(root, 'package-lock.json'), 'utf8')).toBe(lock);
+});
+
+it("keeps a version published after npm's latest", async () => {
+  const { root, npm } = await kit({ [SKILLS]: NEWER, [WIRE]: EARLIER, [CONTENT]: LATEST });
+
+  expect(await follow(root, npm)).toBe(`The Kit installs ${WIRE} ${LATEST}\n`);
+
+  const moved = { [SKILLS]: NEWER, [WIRE]: LATEST, [CONTENT]: LATEST };
+  expect(await locked(root)).toEqual({ root: moved, installed: moved });
+});
+
+it.each([
+  ['moves main when the Kit compiles with the moved versions', 0, true],
+  ['leaves main where it is when the Kit does not compile with them', 2, false],
+])('%s', async (_, compiled, moved) => {
+  const home = await temporaryHome();
+  const [origin, clone, bin] = [join(home, 'origin'), join(home, 'clone'), join(home, 'bin')];
+  const git = async (...args: string[]) => (await run('git', args, { encoding: 'utf8' })).stdout.trim();
+  await git('init', '--quiet', '--bare', '--initial-branch=main', origin);
+  await git('clone', '--quiet', origin, clone);
+  await writeFile(join(clone, 'package.json'), '{}\n');
+  await writeFile(join(clone, 'package-lock.json'), '{}\n');
+  await git('-C', clone, 'add', '.');
+  await git('-C', clone, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '--message', 'first');
+  await git('-C', clone, 'push', '--quiet', 'origin', 'HEAD:main');
+  const first = await git('-C', origin, 'rev-parse', 'main');
+  await writeFile(join(clone, 'package.json'), '{"moved":true}\n');
+  await mkdir(bin);
+  await writeFile(join(bin, 'docker'), `#!/bin/sh\nexit ${compiled}\n`, { mode: 0o755 });
+  await writeFile(join(bin, 'gh'), '#!/bin/sh\n', { mode: 0o755 });
+  const { jobs } = parse(await readFile(WORKFLOW, 'utf8')) as { jobs: { follow: { steps: { run?: string }[] } } };
+  const land = jobs.follow.steps.find((step) => step.run?.includes('git push'))!;
+
+  const landed = run('bash', ['-c', land.run!], { cwd: clone, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SUBJECT: 'moved' } });
+
+  await (moved ? landed : expect(landed).rejects.toMatchObject({ code: compiled }));
+  expect((await git('-C', origin, 'rev-parse', 'main')) !== first).toBe(moved);
 });
 
 it('runs daily and lands the moved manifest and lock on main under the subject the follower names, only when they changed, then has the publish run', async () => {
