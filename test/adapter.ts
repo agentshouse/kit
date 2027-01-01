@@ -101,6 +101,8 @@ const allowed = (option: SessionConfigOption): SessionConfigOption =>
   option.id === 'mode' && option.type === 'select' ? { ...option, options: (option.options as SessionConfigSelectOption[]).filter(({ value }) => value !== BYPASS) } : option;
 const options = () => SESSION_OPTIONS[kind]!(models, model, effort, mode, collaboration).map((option) => (policed ? allowed(option) : option));
 const cancelled = new Map<string, () => void>();
+// The prompts cancelled before their script came to its wait, as a harness that is still on its way there hears a cancel too.
+const early = new Set<string>();
 type Entered = { with: 'step'; done(): void } | { with: 'next' | 'cancel' };
 interface OwnTurn {
   queued: ((entered: Entered) => void) | null;
@@ -611,7 +613,7 @@ async function directive(
     });
   }
   if (name === 'wait') {
-    await new Promise<void>((resolve) => cancelled.set(sessionId, resolve));
+    if (!early.delete(sessionId)) await new Promise<void>((resolve) => cancelled.set(sessionId, resolve));
     await released('hold-stop');
     // A wait that names milliseconds keeps its turn ending that long after the cancel, the time its spec stages messages in.
     if (argument !== '') await new Promise((resolve) => setTimeout(resolve, Number(argument)));
@@ -933,6 +935,7 @@ const app = agent({ name: 'adapter-double' })
     log({ method: 'session/cancel', params });
     await interrupted(client, params.sessionId, params._meta);
     enters(ownTurns.get(params.sessionId), { with: 'cancel' });
+    if (!cancelled.has(params.sessionId) && prompting.has(params.sessionId)) early.add(params.sessionId);
     cancelled.get(params.sessionId)?.();
     cancelled.delete(params.sessionId);
   })
@@ -999,6 +1002,7 @@ const app = agent({ name: 'adapter-double' })
     const refusal = lost.get(params.sessionId);
     if (refusal !== undefined) throw refusal;
     prompting.add(params.sessionId);
+    early.delete(params.sessionId);
     const [first] = params.prompt;
     const planning = appServer !== null && first?.type === 'text' && first.text.trim() === '/plan';
     if (!planning) turning.add(params.sessionId);

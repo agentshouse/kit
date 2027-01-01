@@ -14,7 +14,7 @@ import {
   type Turn,
   type TurnBackground,
 } from '@agentshouse/session-content';
-import { writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
@@ -191,7 +191,8 @@ it.each([
   expect(shown).toEqual(['running', state]);
 });
 
-const STOPPED_ANSWER = ending(CODEX, 'cancelled');
+// Codex's adapter tells that the chat's thread rests before it reports the chat's sub-agents.
+const STOPPED_ANSWER = [update({ sessionUpdate: 'session_info_update', _meta: { codex: { threadStatus: { type: 'idle' } } } }), ending(CODEX, 'cancelled')].join('; ');
 
 function codexSays(...messages: [method: string, params: Record<string, unknown>][]): string {
   return `@codex ${JSON.stringify({ messages: messages.map(([method, params]) => ({ jsonrpc: '2.0', method, params })) })}`;
@@ -201,14 +202,17 @@ function wrote(threadId: string, id: string, text: string): [string, Record<stri
   return ['item/completed', { threadId, item: { type: 'agentMessage', id, text } }];
 }
 
-async function stoppedBeside(hosted: Hosted, child: string, later: string[]): Promise<Received> {
+async function stoppedBeside(hosted: Hosted, child: string, later: string[], heard: (entry: string) => boolean = (entry) => entry.includes('"state":"cancelled"')): Promise<Received> {
   const begun = codexSays(['turn/started', { threadId: child, turn: { id: 'turn-child', status: 'inProgress' } }]);
-  const text = [...STARTS[CODEX]!, begun, chunk('Reading '), `@unprompted 0 ${later.join('; ')}`, '@wait 500'].join('\n');
+  const text = [...STARTS[CODEX]!, begun, chunk('Reading '), `@unprompted 0 ${later.join('; ')}`, '@wait'].join('\n');
+  await gate(hosted, 'hold-stop');
   hosted.call({ kind: 'message', text, first: false });
   const start = await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/start'));
   await until(async () => (await hosted.adapterLog()).some(({ method }) => method === 'session/prompt'));
   hosted.call({ kind: 'interrupt', turn_id: idOf(start, 'turn') });
   await gate(hosted, 'stopped');
+  await until(async () => (await held(hosted)).entries.some(heard));
+  await rm(join(hosted.home, 'hold-stop'));
   return (await ends(hosted, 1))[0]!;
 }
 
@@ -253,12 +257,12 @@ it('shows the last words of a Codex sub-agent and the end Codex reports where bo
 });
 
 it.each([
-  ['before', ['@gate stopped', '@lose', STOPPED_ANSWER]],
-  ['after', ['@gate stopped', STOPPED_ANSWER, '@lose']],
-])("shows a Codex sub-agent stopped as its adapter reports it where Codex's own stream is lost %s that", async (_when, later) => {
+  ['before', ['@gate stopped', '@lose', STOPPED_ANSWER], undefined],
+  ['after', ['@gate stopped', STOPPED_ANSWER, '@lose'], (entry: string) => entry.startsWith('c')],
+])("shows a Codex sub-agent stopped as its adapter reports it where Codex's own stream is lost %s that", async (_when, later, heard) => {
   const hosted = await opened(CODEX);
   const child = await keyOf(hosted, CODEX);
-  const end = await stoppedBeside(hosted, child, later);
+  const end = await stoppedBeside(hosted, child, later, heard);
 
   expect(contentOf(end).subagents).toEqual([over(child, ['Reading '], NAMED[CODEX], 'stopped')]);
 });
