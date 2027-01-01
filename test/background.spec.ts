@@ -522,6 +522,46 @@ it('sends in one request what a sub-agent said and how it ended while House held
   expect(hosted.background.map(after)).toEqual([[running(HELPER, ['First.'])], [over(HELPER, ['First.', 'Second.', 'Third.'])]]);
 });
 
+const SPAWNS = update({
+  sessionUpdate: 'tool_call',
+  toolCallId: HELPER,
+  kind: 'other',
+  title: 'spawnAgent',
+  status: 'in_progress',
+  rawInput: { prompt: FIND, senderThreadId: '$SESSION', receiverThreadIds: [], agentsStates: {}, model: '', reasoningEffort: 'medium' },
+  _meta: { jetbrains: { air: { version: 1, subagent: true } } },
+});
+
+it.each([
+  ['completed', 'ended'],
+  ['interrupted', 'stopped'],
+  ['failed', 'failed'],
+])('lists a sub-agent Codex tells of by the call that starts it alone, with what it says, until Codex reports its turn %s', async (status, state) => {
+  const hosted = await opened(CODEX);
+  const child = await keyOf(hosted, CODEX);
+  const session = child.slice(0, -'-child'.length);
+  const starts = codexSays(['item/completed', { threadId: session, item: { type: 'collabAgentToolCall', id: HELPER, tool: 'spawnAgent', status: 'completed', senderThreadId: session, receiverThreadIds: [child], prompt: FIND } }]);
+  hosted.call({ kind: 'message', text: [SPAWNS, starts, '@say launched'].join('\n'), first: false });
+  const [first] = await ends(hosted, 1);
+  expect(contentOf(first!).subagents).toEqual([running(HELPER, [], { task: FIND })]);
+
+  const ending = codexSays(wrote(child, 'item-child', 'Two specs fail.'), ['turn/completed', { threadId: child, turn: { id: 'turn-child', status } }]);
+  hosted.call({ kind: 'message', text: [ending, '@say next'].join('\n'), first: false });
+  await until(() => hosted.background.some((sent) => after(sent).some((subagent) => subagent.state !== 'running')));
+  expect(hosted.background.map(after).reduce(withSubagents, contentOf(first!).subagents!)).toEqual([over(HELPER, ['Two specs fail.'], { task: FIND }, state)]);
+});
+
+it.each([
+  ['', []],
+  [" and keeps it so once Codex's own stream is lost", ['@lose']],
+])('lists a sub-agent Codex could not start as failed%s', async (_kept, later) => {
+  const hosted = await opened(CODEX);
+  hosted.call({ kind: 'message', text: [SPAWNS, update({ sessionUpdate: 'tool_call_update', toolCallId: HELPER, status: 'failed' }), ...later, '@say done'].join('\n'), first: false });
+
+  const [end] = await ends(hosted, 1);
+  expect(contentOf(end!).subagents).toEqual([over(HELPER, [], { task: FIND }, 'failed')]);
+});
+
 it('keeps a sub-agent a sub-agent started after the turn closed with the turn of the sub-agent that started it, under that parent', async () => {
   const hosted = await opened(CODEX);
   hosted.call({ kind: 'message', text: [...STARTS[CODEX]!, '@say launched'].join('\n'), first: false });

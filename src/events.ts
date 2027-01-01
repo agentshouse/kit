@@ -989,6 +989,8 @@ class CodexReader extends Reader {
   private readonly told = new Map<string, string>();
   private readonly wrote = new Map<string, Fields[]>();
   private readonly ended = new Map<string, Status>();
+  private readonly finished = new Map<string, Status>();
+  private lost = false;
 
   protected override answered(result: Fields | undefined): Event[] {
     return [...counted(quotaReports(result, 'cacheWriteInputTokens')), ...super.answered(result)];
@@ -1016,6 +1018,7 @@ class CodexReader extends Reader {
       case 'item/started':
       case 'item/completed': {
         this.items.set(params.item.id, params.item);
+        if (message.method === 'item/completed' && params.item.type === 'collabAgentToolCall' && params.item.tool === 'spawnAgent') this.startedBy(params.item);
         if (message.method === 'item/completed' && params.item.type === 'agentMessage' && params.threadId !== this.session) return this.written(params.threadId, params.item);
         const held = this.calls.get(params.item.id);
         return held === undefined ? [] : this.shown(held);
@@ -1028,6 +1031,18 @@ class CodexReader extends Reader {
       default:
         return [];
     }
+  }
+
+  private startedBy({ id, receiverThreadIds: threads }: Fields): void {
+    for (const thread of threads as string[]) {
+      if (this.children.has(thread)) continue;
+      this.children.add(thread);
+      this.kept.set(thread, id);
+    }
+  }
+
+  protected override subagentStatus(held: Call): Status {
+    return this.finished.get(held.id) ?? (held.status === 'failed' ? 'failed' : 'running');
   }
 
   // An interrupted answer ends its sub-agents for the adapter alone, which says nothing more of them, so one whose turn Codex still runs is read on from Codex's own stream.
@@ -1073,12 +1088,17 @@ class CodexReader extends Reader {
     this.kept.delete(thread);
     this.wrote.delete(thread);
     this.ended.delete(thread);
+    this.finished.set(key, status);
     return this.subagent(key, null, status, false, {});
   }
 
   private untold(): Event[] {
+    this.lost = true;
     this.working.clear();
-    return [...this.kept].flatMap(([thread, key]) => this.leaves(thread, key, 'stopped'));
+    return [
+      ...[...this.kept].flatMap(([thread, key]) => this.leaves(thread, key, 'stopped')),
+      ...[...this.calls.values()].flatMap((held) => (held.counted === 'subagent' && this.subagentStatus(held) === 'running' ? this.leaves(held.id, held.id, 'stopped') : [])),
+    ];
   }
 
   private limited(limits: Fields | undefined): Event[] {
@@ -1114,7 +1134,7 @@ class CodexReader extends Reader {
         const first = !this.children.has(update.subagentSessionId);
         this.children.add(update.subagentSessionId);
         const kept = this.kept.get(threadOf(update.subagentSessionId));
-        const before = kept === undefined ? [] : this.leaves(threadOf(kept), kept, 'done');
+        const before = kept === undefined ? [] : this.leaves(threadOf(update.subagentSessionId), kept, 'done');
         const task = update.task === `Delegated task for ${update.name}` ? null : update.task;
         return [...before, ...this.subagent(update.subagentSessionId, parent, 'running', first, given({ label: update.name, task }))];
       }
@@ -1138,6 +1158,7 @@ class CodexReader extends Reader {
 
   protected override kindOf(held: Call): Counting {
     if (held.meta.is_mcp_tool_call === true) return 'other';
+    if (held.meta.jetbrains?.air?.subagent === true && held.rawInput?.receiverThreadIds !== undefined && !this.lost) return 'subagent';
     if (held.kind === 'execute') return 'command';
     return held.kind === 'edit' ? 'edit' : 'other';
   }
