@@ -456,6 +456,7 @@ interface Waiting {
 }
 
 interface Launch {
+  opens: boolean;
   bridge: Promise<Bridge>;
   session: Promise<string>;
 }
@@ -503,6 +504,7 @@ class AgentSession {
   steering: Steering | null = null;
   entering: Entering | null = null;
   launch: Launch | null = null;
+  unopened: Opening | null = null;
   prompted: string | null = null;
   kills = 0;
   killed = new AbortController();
@@ -1169,11 +1171,21 @@ export class AgentSessions {
     });
     bridge.catch(() => undefined);
     const session = this.start(agentSession, route, sessionId, empty, opened, opening);
+    session.then(
+      () => {
+        agentSession.unopened = null;
+      },
+      (error: unknown) => {
+        if (opening === null) return;
+        agentSession.unopened = opening;
+        for (const { call, settle } of agentSession.waiting.splice(0)) settle(unstarted(agentSession, call, error));
+      },
+    );
     session.catch(async (error: unknown) => {
       failed(error);
       if (error instanceof NotStarted && error.message === SIGNED_OUT) this.kit.agents.startedSignedOut((await route).harness);
     });
-    const launch: Launch = { bridge, session };
+    const launch: Launch = { opens: opening !== null, bridge, session };
     agentSession.launch = launch;
     void session
       .catch(() => undefined)
@@ -1393,12 +1405,13 @@ export class AgentSessions {
       if (agentSession.running?.adapter.gone() === true) await this.afterEnd(agentSession, async () => undefined);
       if (agentSession.running === null) {
         this.starts(agentSession, 'harness_session');
-        await this.launched(agentSession);
+        if (agentSession.launch?.opens === true) await agentSession.launch.session;
+        else await this.launched(agentSession);
       }
       if (agentSession.running === null) {
         const stored = agentSession.session ?? call.harness_session_id;
         const empty = call.first === true && agentSession.prompted !== stored;
-        const launch = this.launch(agentSession, Promise.resolve(waiting.route), stored, empty, null);
+        const launch = this.launch(agentSession, Promise.resolve(waiting.route), stored, empty, agentSession.unopened);
         started = (await launch.session) !== stored;
       }
       const session = agentSession.running!.sessionId;
@@ -2047,6 +2060,7 @@ export class AgentSessions {
         const alone = agentSession.turns.size === 1 && agentSession.turns.has(turn) && agentSession.running === running;
         if (alone) {
           running.adapter.retire();
+          this.kit.waits.leave(agentSession.id, !running.killed).catch(logged);
           this.detach(agentSession, running, false);
         }
         this.errored(agentSession, turn, { ...errorOf(error), ...(turn.unheard && lostSession(error) ? { unheard: prompt } : {}) }, alone ? running : null);

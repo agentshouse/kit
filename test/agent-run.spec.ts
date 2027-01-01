@@ -567,6 +567,25 @@ it("in the background of a Session waits on a held Run and a Run another Session
   expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
 });
 
+it.each([
+  ['and ends its turn', '@signedout', 0],
+  ['and the turn goes on in another process', '@say again', 1],
+])("leaves with House the no-work waits of a Session whose AI rejects its next message %s", async (_then, text, left) => {
+  const hosted = await hostKit();
+  holding(hosted, { [WAITED_RUN]: run(9) });
+  await waitingInBackground(hosted);
+  told(hosted, run(9), 'working', { name: 'rev-9', work: false });
+  await settle();
+  expect(hosted.keeps).toEqual([]);
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left, failure: '@fail Overloaded' }));
+
+  hosted.call({ kind: 'message', text, first: false });
+
+  await until(() => hosted.turns.filter((turn) => turn.path === '/kit/turns/end').length === 2);
+  await until(() => hosted.keeps[0]);
+  expect(kept(hosted)).toEqual([{ session: 'agent-session-1', runs: [run(9)] }]);
+});
+
 it('leaves with House the no-work waits of a Session process a workspace move ends, whose Kit hands it to no next one, and reports none of them at its next start', async () => {
   const hosted = await hostKit();
   holding(hosted, { [WAITED_RUN]: run(9) });

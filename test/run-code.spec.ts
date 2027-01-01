@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until, type Received } from './double.ts';
-import { GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides } from './environment.ts';
+import { GIT_IDENTITY, hostKit, lastCall, shelled, type Hosted, type Hosting, type McpCall, type AgentOverrides, type ToolResult } from './environment.ts';
 import { cleared, temporaryDirectory } from './kit.ts';
 import { serveRooms, type Room, type Rooms } from './rooms.ts';
 
@@ -268,6 +268,43 @@ it("leaves a Run not started, naming the cause, where its clone is missing or it
 
   expect(await logged(hosted, 'session/new')).toHaveLength(0);
   expect(worktrees(clone)).toHaveLength(2);
+});
+
+it("refuses with a Run's open the messages that wait on it, and starts a later message where the Run is to work or not at all", async () => {
+  const { hosted, notes } = await staged([CLAUDE]);
+  const app = await origin();
+  const clone = cloned(hosted, app.url);
+  const list = Promise.withResolvers<ToolResult>();
+  let asked = false;
+  hosted.tools.shell = () => {
+    asked = true;
+    return list.promise;
+  };
+  const say = (fields: Record<string, unknown> = {}) => {
+    hosted.call({ kind: 'message', text: '@say done', first: true, ...fields });
+    return lastCall();
+  };
+
+  hosted.call({ kind: 'open', room_ref: notes.ref, name: 'imp-1', run: { name: 'imp-1', repository: { url: app.url, code: { kind: 'new_worktree' } } } });
+  const open = lastCall();
+  await until(() => asked);
+  const [brief, second] = [say(), say({ first: false, message_id: 'message-second' })];
+  await until(async () => {
+    hosted.call({ kind: 'steer', message_id: 'message-second' });
+    return JSON.stringify(await hosted.result(lastCall())) === '{}';
+  });
+  list.resolve(shelled(listing([{ url: 'https://example.com/acme/other' }])));
+
+  const refused = { refused: `the Room's settings/repositories.md lists no repository ${app.url}` };
+  for (const call of [open, brief, second]) expect(await hosted.result(call)).toEqual(refused);
+  listed(hosted, listing([{ url: 'https://example.com/acme/other' }]));
+  expect(await hosted.result(say())).toEqual(refused);
+  expect(await logged(hosted, 'session/new')).toHaveLength(0);
+
+  listed(hosted, listing([{ url: app.url }]));
+  expect(await hosted.result(say())).toHaveProperty('harness_session_id');
+  expect(await cwdOf(hosted, 'session/new', 0)).toBe(notes.repository);
+  expect(await codeOf(hosted, 'session/new', 0)).toEqual([join(`${clone}.worktrees`, 'imp-1')]);
 });
 
 it("takes a listed ref as a branch of origin or a full commit, and leaves a Run whose list names anything else not started, in one line naming the entry where it is no branch name, with the clone as it was", async () => {
