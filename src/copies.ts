@@ -1,5 +1,6 @@
 import type { KitBinaryChange, KitRun, LocalCopyRoom } from '@agentshouse/kit-wire';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -151,14 +152,19 @@ interface Sent {
 
 export const UPDATE_PATH = '/copy/update';
 
+export const BASES_PATH = '/copy/bases';
+
 export const ASIDE_PATH = '/set-aside';
 const UNSET_ASIDE = 'what stands there could not be set aside';
 
 const FILLED = new Set(['write', 'delete']);
 
+export type Bases = (string | null)[];
+
 export interface Updating {
   message: Message;
   cwd: string;
+  bases?: Bases;
 }
 
 function updateChanges({ params }: Message): Sent[] {
@@ -1030,6 +1036,10 @@ export class LocalCopies {
   private readonly first = new Set<string>();
   private readonly owed = new Map<string, Fetching>();
   private checking: string | null = null;
+  // Whether a pass is making new copies, the Rooms whose changes are to be read beside it, and whether they are being read.
+  private copying = false;
+  private readonly beside = new Set<string>();
+  private readsBeside = false;
   private sweeping = false;
   private readonly unread = new Set<string>();
   private readonly ahead = new Set<string>();
@@ -1323,11 +1333,36 @@ export class LocalCopies {
     this.prefixes = 1;
     this.line.heard();
     this.goOn();
+    void this.caughtUpBeside(this.roomCopies().map((copy) => copy.room_ref));
     try {
       await this.selected(null);
     } finally {
       await this.reskilled();
     }
+  }
+
+  // A new Room may take minutes to copy, and a kept one waits for none of it. The pass that is to read a Room's changes still does, and says what this one could not bring.
+  private async caughtUpBeside(rooms: readonly string[]): Promise<void> {
+    if (!this.copying) return;
+    for (const room of rooms) this.beside.add(room);
+    if (this.readsBeside) return;
+    this.readsBeside = true;
+    while (this.copying && this.beside.size > 0) {
+      const copies = [...this.beside].flatMap((room) => this.readableBeside(room));
+      this.beside.clear();
+      for (const group of grouped(copies, this.prefixes)) {
+        const reports = new Map(group.map((copy) => [copy.key, blankReport()]));
+        await this.caughtUp(group, false, this.urgent, reports, this.alone, []).catch(() => undefined);
+      }
+    }
+    this.beside.clear();
+    this.readsBeside = false;
+  }
+
+  private readableBeside(room: string): Copy[] {
+    const copy = this.copies.get(`${ROOMS}${room}`);
+    if (copy === undefined || earlier(copy) || copy.key === this.checking || !this.keeps(copy.key) || this.late.has(room) || !existsSync(copy.repository)) return [];
+    return [copy];
   }
 
   isPrivate(room: string): boolean {
@@ -1339,6 +1374,7 @@ export class LocalCopies {
     this.toldAt.set(room, Date.now());
     this.authorities.delete(room);
     for (const refused of [this.late, this.unheard]) refused.get(room)?.wanted();
+    void this.caughtUpBeside([room]);
     try {
       await this.selected(room, this.urgent);
     } finally {
@@ -1654,6 +1690,9 @@ export class LocalCopies {
         .map(([key, handle]) => ({ key, handle, ref: key.slice(ROOMS.length) }))
         .filter(({ ref }) => !left.has(ref))
         .sort((one, other) => (this.late.get(one.ref)?.last ?? 0) - (this.late.get(other.ref)?.last ?? 0));
+      this.copying = copying.length > 0;
+      const waiting = [...this.asking.keys()].flatMap((room) => (room === null ? this.roomCopies().map((copy) => copy.room_ref) : [room]));
+      void this.caughtUpBeside([...waiting, ...current.map((copy) => copy.room_ref)]);
       await this.each(copying, caller, 1, async ({ key, handle, ref }, { line, patience }) => {
         const authority = this.authorities.get(ref);
         if (authority === undefined) throw new Error('House serves nothing of it to copy');
@@ -1664,6 +1703,8 @@ export class LocalCopies {
         if (error instanceof NotReady) unready.push(...error.rooms);
         else leaves([ref], error);
         if (refreshing || !(error instanceof HeldBack)) said.push(`${rootOf(handle)}: ${causeOf(error)}`);
+      }).finally(() => {
+        this.copying = false;
       });
     }
     if (current.length > 0) {
@@ -1742,8 +1783,21 @@ export class LocalCopies {
     ];
   }
 
-  async based(message: Message): Promise<Message> {
+  // The versions a call starts from, which its command keeps, so that a call sent again through the next Kit starts from the same ones.
+  async bases(message: Message): Promise<Bases> {
+    const given = (message.params.arguments as { changes?: unknown }).changes;
+    if (!Array.isArray(given)) return [];
+    const { changes } = (await this.based(message)).params.arguments as { changes: Sent[] };
+    return changes.map((change, index) => (change === given[index] ? null : String(change.base)));
+  }
+
+  async based(message: Message, bases?: Bases): Promise<Message> {
     const given = message.params.arguments as { changes?: Sent[]; mount?: unknown };
+    if (bases !== undefined) {
+      if (bases.every((base) => base === null)) return message;
+      const changes = given.changes!.map((change, index) => (bases[index] === null ? change : { ...change, base: bases[index] }));
+      return { ...message, params: { ...message.params, arguments: { ...given, changes } } };
+    }
     const unbased = new Set(given.mount === undefined ? updateChanges(message).filter(({ op, base }) => FILLED.has(op) && base === undefined) : []);
     if (unbased.size === 0) return message;
     const recorded = new Map<string, Manifest['files']>();

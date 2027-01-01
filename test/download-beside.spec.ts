@@ -69,6 +69,42 @@ it('lands a write while a download waits for the changes of that Room, and keeps
   expect(await manifestOf(notes)).toMatchObject({ files: { 'a.md': { revision: notes.revision('a.md') } } });
 });
 
+const tells = (hosted: Hosted, room: Room) => hosted.house.connections.at(-1)!.send({ type: 'work_available', subject: 'rooms', room_ref: room.ref });
+
+async function beside(told: 'before' | 'while' | 'missed'): Promise<void> {
+  const { hosted, rooms, notes } = await copied();
+  const large = rooms.room('large');
+  large.put('b.md', 'b\n');
+  rooms.expired.add(large.ref);
+  const release = hosted.store.holdReads();
+  const enumeration = held();
+  if (told === 'before') rooms.beforeEnumerate = enumeration.wait;
+  const downloading = rooms.download([notes, large]);
+  const change = () => notes.put('a.md', 'a, later\n');
+  if (told === 'before') {
+    await until(() => enumeration.reached());
+    change();
+    tells(hosted, notes);
+    await settle();
+    enumeration.release();
+  }
+  await until(() => hosted.store.reading > 0);
+  if (told !== 'before') change();
+  if (told === 'while') tells(hosted, notes);
+  if (told === 'missed') hosted.house.connections.at(-1)!.close(1001, 'shutting_down');
+
+  await until(async () => (await readFile(join(notes.repository, 'a.md'), 'utf8')) === 'a, later\n');
+  expect(hosted.store.reading).toBeGreaterThan(0);
+  release();
+  expect(await downloading).toMatchObject({ status: 0 });
+  expect(await readFile(join(large.repository, 'b.md'), 'utf8')).toBe('b\n');
+  expect(await manifestOf(notes)).toMatchObject({ files: { 'a.md': { revision: notes.revision('a.md') } } });
+}
+
+it.each(['before', 'while'] as const)('brings a change of a kept Room House tells of %s a new Room is copied, before that copy ends', beside);
+
+it('brings a change of a kept Room House told of while the Kit was away, before the copy of a new Room ends', () => beside('missed'));
+
 // Two kept Rooms and one held open, with the lock of the second kept Room held by a compare that waits for House.
 async function lockedBeside() {
   const hosted = await hostKit();
