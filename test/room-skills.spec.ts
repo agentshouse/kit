@@ -24,6 +24,7 @@ const OWNED_FILES = {
 const EDITED_FILES = { ...OWNED_FILES, 'steps/first.md': 'Read the week twice.\n' };
 const MINE = { 'SKILL.md': `---\nname: ${OWNED}\ndescription: My own weekly review.\n---\n# My weekly review\n` };
 const NEWER = 'newer-house-skill';
+const HELD_SKILLS: Hosting = { node: ['--import', fileURLToPath(new URL('./held-skills.ts', import.meta.url))] };
 
 let own: OwnSkills = {};
 
@@ -228,6 +229,26 @@ it("rewrites a Room's folder's skills at the notice naming the Room once the mem
   await recordedWhole(notes);
 
   expect(await recorded(notes)).toEqual(record([OWNED], [OWNED], 2));
+});
+
+it("keeps the skills a Room's folder holds, a changed and a dropped one among them, until the new set is written, and then holds the new set alone", async () => {
+  const { hosted, rooms, notes } = await staged(HELD_SKILLS, [owned(), { name: FIRST, files: {} }]);
+  await rooms.download([notes]);
+  await writeFile(join(hosted.home, 'hold-skills'), '');
+
+  notes.approved = 2;
+  notes.skills = [owned(EDITED_FILES), { name: SECOND, files: {} }];
+  noticed(hosted, notes);
+  await until(() => existsSync(join(hosted.home, 'skills-held')));
+
+  expect(await written(notes.repository, OWNED)).toEqual(OWNED_FILES);
+  expect(await written(notes.repository, FIRST)).toEqual(await packaged(FIRST));
+  await rm(join(hosted.home, 'hold-skills'));
+  await holds(notes.repository, OWNED, EDITED_FILES);
+  await recordedWhole(notes);
+  expect(await written(notes.repository, SECOND)).toEqual(await packaged(SECOND));
+  for (const skills of FOLDERS) await absent(join(notes.repository, skills, FIRST));
+  expect(await recorded(notes)).toEqual(record([OWNED, SECOND], [OWNED, SECOND], 2));
 });
 
 it("rewrites the skills in every Room's folder, the one a Run works in among them, when house settings changes the Environment's skills, a name the Environment now holds going and one it no longer holds coming back", async () => {

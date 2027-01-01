@@ -1,4 +1,4 @@
-import { chmodSync, statSync, type Dirent } from 'node:fs';
+import { chmodSync, renameSync, statSync, type Dirent } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { roomsFolder } from './home.ts';
@@ -133,6 +133,54 @@ export async function dropped(path: string): Promise<void> {
     if (found.isDirectory()) await freed(path);
     await rm(path, { recursive: true, force: true });
   });
+}
+
+export interface Exchange {
+  target: string;
+  source: string | null;
+  aside: string;
+}
+
+// Folders that change places in one run of renames, so whoever looks finds all the earlier ones or all the new ones.
+export async function exchanged(changes: readonly Exchange[]): Promise<void> {
+  const marked = new Set<string>();
+  const standing = new Set<string>();
+  const writable = (path: string) => (asRoot() ? Promise.resolve() : permitted(path, (mode) => mode | OWNER_WRITES, false));
+  for (const { target, source } of changes) {
+    if ((await present(target)) !== null) {
+      standing.add(target);
+      await writable(target);
+    }
+    if (source === null) continue;
+    await folderMade(dirname(target));
+    await lifted(dirname(target), async (under) => {
+      if (!under) return;
+      marked.add(target);
+      await mark(source, true);
+    });
+    await writable(source);
+  }
+  const left = [...changes];
+  const lifts = [...new Set(changes.flatMap(({ target, aside }) => [dirname(target), dirname(aside)]))].filter(lift);
+  try {
+    for (const { target, source, aside } of changes) {
+      if (standing.has(target)) renameSync(target, aside);
+      if (source !== null) renameSync(source, target);
+      left.shift();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+  } finally {
+    lifts.forEach(lower);
+  }
+  for (const { target, source } of left) {
+    await dropped(target);
+    if (source !== null) await put(source, target);
+  }
+  for (const { target, aside } of changes) {
+    if (marked.has(target)) await mark(target, false);
+    await dropped(aside);
+  }
 }
 
 export async function emptyDropped(folder: string): Promise<boolean> {

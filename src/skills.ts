@@ -6,14 +6,16 @@ import type { KitSkills } from '@agentshouse/kit-wire';
 import { HOUSE_SKILLS, listSkills, readSkill } from '@agentshouse/skills';
 import { KIT_RELEASE } from './harnesses.ts';
 import { fetched } from './files.ts';
+import { claudeHome } from './keys.ts';
 import { kitHome, readConfiguration, readEnrolment, readHome, SKILLS_RECORD, writeHome } from './home.ts';
 import { environmentTool, pagesOf, type Page } from './mcp.ts';
-import { dropped, emptyDropped, put } from './read-only.ts';
+import { dropped, emptyDropped, exchanged, type Exchange } from './read-only.ts';
 
 interface Installed {
   version?: string;
   origin?: string;
   digest?: string;
+  claude?: string;
   names: string[];
 }
 
@@ -96,12 +98,18 @@ const ROOM_SKILL_FOLDERS = SKILL_FOLDERS.map((folder) => join(...folder.split('/
 
 export const NO_ROOM_SKILLS: RoomSkillSet = { listed: [], sources: {}, skills: [], digest: 'none' };
 
+const DEFAULT_CLAUDE = join(homedir(), '.claude', 'skills');
+
 function skillsDirectory(): string {
   return join(homedir(), '.agents', 'skills');
 }
 
 function claudeDirectory(): string {
-  return join(homedir(), '.claude', 'skills');
+  return join(claudeHome(), 'skills');
+}
+
+function installedClaude(): Pick<Installed, 'claude'> {
+  return claudeDirectory() === DEFAULT_CLAUDE ? {} : { claude: claudeDirectory() };
 }
 
 async function present(path: string): Promise<boolean> {
@@ -279,6 +287,10 @@ function roomSkillFolders(folder: string, name: string): string[] {
 export async function removeRoomSkills(folder: string, names: readonly string[]): Promise<void> {
   if (names.length === 0) return;
   for (const name of names) for (const path of roomSkillFolders(folder, name)) await dropped(path);
+  await emptiedSkillFolders(folder);
+}
+
+async function emptiedSkillFolders(folder: string): Promise<void> {
   for (const skills of ROOM_SKILL_FOLDERS) {
     for (const path of [join(folder, skills), join(folder, dirname(skills))]) {
       if (!(await emptyDropped(path))) break;
@@ -293,21 +305,26 @@ export async function placeRoomSkills(
   written: readonly string[],
   record: (names: string[]) => Promise<void>,
 ): Promise<string[]> {
-  await removeRoomSkills(folder, written);
   const placed: Skill[] = [];
   for (const skill of skills) {
-    const taken = await Promise.all(roomSkillFolders(folder, skill.name).map(present));
+    const taken = written.includes(skill.name) ? [] : await Promise.all(roomSkillFolders(folder, skill.name).map(present));
     if (!taken.includes(true)) placed.push(skill);
   }
   const names = placed.map(({ name }) => name);
-  await record(names);
+  const changes: Exchange[] = [];
   for (const { name, place } of placed) {
-    for (const path of roomSkillFolders(folder, name)) {
-      const staged = `${staging}${randomUUID()}`;
-      await place(staged);
-      await put(staged, path);
+    for (const target of roomSkillFolders(folder, name)) {
+      const source = `${staging}${randomUUID()}`;
+      await place(source);
+      changes.push({ target, source, aside: `${staging}${randomUUID()}` });
     }
   }
+  for (const name of written.filter((one) => !names.includes(one))) {
+    for (const target of roomSkillFolders(folder, name)) changes.push({ target, source: null, aside: `${staging}${randomUUID()}` });
+  }
+  await record([...new Set([...written, ...names])]);
+  await exchanged(changes);
+  await emptiedSkillFolders(folder);
   return names;
 }
 
@@ -334,7 +351,7 @@ async function install(origin: string, skills: readonly Skill[], digest: string)
     }
   }
   const names = placed.map((skill) => skill.name);
-  await writeHome(SKILLS_RECORD, { names } satisfies Installed);
+  await writeHome(SKILLS_RECORD, { ...installedClaude(), names } satisfies Installed);
   await mkdir(skillsDirectory(), { recursive: true });
   await mkdir(claudeDirectory(), { recursive: true });
   const shared = await realpath(skillsDirectory());
@@ -343,7 +360,7 @@ async function install(origin: string, skills: readonly Skill[], digest: string)
     await place(join(skillsDirectory(), name));
     if (claude !== shared) await symlink(relative(claude, join(shared, name)), join(claudeDirectory(), name));
   }
-  await writeHome(SKILLS_RECORD, { version: KIT_RELEASE, origin, digest, names } satisfies Installed);
+  await writeHome(SKILLS_RECORD, { version: KIT_RELEASE, origin, digest, ...installedClaude(), names } satisfies Installed);
 }
 
 async function replaced(): Promise<void> {
@@ -352,9 +369,9 @@ async function replaced(): Promise<void> {
   const skills = await wanted((await readConfiguration()).skills, enrolment.house);
   const digest = digestOf(enrolment.house, skills);
   const installed = await readHome<Installed>(SKILLS_RECORD);
-  if (installed?.version === KIT_RELEASE && installed.digest === digest) return;
+  if (installed?.version === KIT_RELEASE && installed.digest === digest && installed.claude === installedClaude().claude) return;
   for (const name of installed?.names ?? []) {
-    await rm(join(claudeDirectory(), name), { recursive: true, force: true });
+    await rm(join(installed?.claude ?? DEFAULT_CLAUDE, name), { recursive: true, force: true });
     await rm(join(skillsDirectory(), name), { recursive: true, force: true });
   }
   if (skills.length > 0) await install(enrolment.house, skills, digest);

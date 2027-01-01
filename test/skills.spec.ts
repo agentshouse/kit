@@ -305,6 +305,37 @@ it('links each skill so it resolves when the Claude skill directory is redirecte
   }
 });
 
+it("links each skill in the Claude configuration folder CLAUDE_CONFIG_DIR names, and in no other once it names another or none", async () => {
+  const home = await temporaryHome();
+  const [one, other] = ['claude-one', 'claude-other'].map((name) => join(accountOf(home), name)) as [string, string];
+  const linked = (folder: string) => until(async () => (await readdir(join(folder, 'skills')).catch(() => [])).length === NAMES.length || undefined);
+  const emptied = (folder: string) => until(async () => (await readdir(join(folder, 'skills')).catch(() => [])).length === 0 || undefined);
+  const first = await host({ home, environment: { CLAUDE_CONFIG_DIR: one } });
+  await linked(one);
+
+  for (const name of NAMES) expect(await realpath(join(one, 'skills', name))).toBe(await realpath(skills(home, name)));
+  await absent(claude(home));
+
+  const second = await restart(first, { environment: { CLAUDE_CONFIG_DIR: other } });
+  await linked(other);
+  await emptied(one);
+
+  await restart(second);
+  await linked(join(accountOf(home), '.claude'));
+  await emptied(other);
+});
+
+it("takes the links an earlier Kit made in ~/.claude away where CLAUDE_CONFIG_DIR names another folder", async () => {
+  const hosted = await host();
+  await placed(hosted.home);
+  const folder = join(accountOf(hosted.home), 'claude-one');
+
+  await restart(hosted, { environment: { CLAUDE_CONFIG_DIR: folder } });
+
+  await until(async () => (await readdir(join(folder, 'skills')).catch(() => [])).length === NAMES.length || undefined);
+  expect(await readdir(claude(hosted.home))).toEqual([]);
+});
+
 it('makes no per-skill link when the Claude skill directory already resolves to the shared one', async () => {
   const home = await temporaryHome();
   await mkdir(skills(home), { recursive: true });
