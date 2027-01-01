@@ -6,6 +6,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseRoomPath, writeRoomPath } from '@agentshouse/mdmodel';
 import { unlessAborted } from './abort.ts';
+import { never, Pieces } from './pieces.ts';
 import { HouseRefusal, retryDelay, type House } from './api.ts';
 import { eachAtOnce, isDocument, receivedBinary } from './binaries.ts';
 import { chunkEntries, stagedChunks, type Chunk, type Text } from './chunks.ts';
@@ -1067,6 +1068,7 @@ export class LocalCopies {
   private readonly authorities = new Map<string, Authority>();
   private prefixes = 1;
   private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly pieces = new Pieces();
   // How often each lock was taken and given back.
   private readonly holds = new Map<string, number>();
   // How often and when House last told of each Room, and how often it connected, since this process started.
@@ -1138,6 +1140,10 @@ export class LocalCopies {
       const text = await readFile(join(home, PLACES, name), 'utf8').catch(() => null);
       if (text !== null) this.places.set(name.slice(0, -'.json'.length), JSON.parse(text) as Placed);
     }
+  }
+
+  ended(): Promise<void> {
+    return this.pieces.end();
   }
 
   async swept(): Promise<void> {
@@ -1430,11 +1436,15 @@ export class LocalCopies {
     return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
   }
 
+  private stops(failed: Failures): boolean {
+    return stopped(failed) || this.pieces.signal.aborted;
+  }
+
   private async attachmentsInto(key: string, caller: Caller, lacking: Lacking | null, failed: Failures): Promise<{ placed: number; revised: string[] }> {
     const asked = new Set<string>();
     let placed = 0;
     const revised: string[] = [];
-    for (let passed = true; passed && !stopped(failed); ) {
+    for (let passed = true; passed && !this.stops(failed); ) {
       const brought = await this.listedInto(key, caller, lacking, failed, asked);
       placed += brought.placed;
       revised.push(...brought.revised);
@@ -1457,19 +1467,19 @@ export class LocalCopies {
     let passed = false;
     const revised: string[] = [];
     for (const group of grouped(wanted, PLACED_TOGETHER)) {
-      if (stopped(failed)) break;
+      if (this.stops(failed)) break;
       const work = await staging(copy.repository);
       const files: Fetched[] = [];
       await eachAtOnce(group, async ({ path, revision, asks }) => {
-        if (stopped(failed)) return;
+        if (this.stops(failed)) return;
         const name = `${rootOf(copy.room_handle)}/${path}`;
         try {
           const file = await receivedBinary(work, name, async () => {
-            const held = await shown(caller, copy.room_handle, revision, asks);
+            const held = await this.pieces.answer(shown(caller, copy.room_handle, revision, asks));
             if (held === 'unheld') throw new NotHeld(`House holds no attachment at ${name}`);
             if (held === null) throw new Error(`House holds no attachment at ${name}`);
             return held;
-          });
+          }, this.pieces.signal);
           files.push({ path, revision, file });
           failed.inARow = failed.across.inARow = 0;
         } catch (error) {
@@ -2393,7 +2403,8 @@ export class LocalCopies {
 
   // One call to House, told to the line it is judged with and to that of Kit's own calls.
   private async sent<T>({ line, patience }: Asker, send: () => Promise<T>): Promise<T> {
-    if (line?.held) await line.turn(patience);
+    if (this.pieces.over()) return never();
+    if (line?.held) await this.pieces.answer(line.turn(patience));
     const lines = new Set([this.line, line ?? this.line]);
     try {
       const answer = await send();
@@ -2421,7 +2432,7 @@ export class LocalCopies {
         const next = nextTry(error, asker, tried);
         if (next === null) throw error;
         saysWaiting();
-        await delay(Math.max(0, next - Date.now()), undefined, { ref: false });
+        await this.pieces.answer(delay(Math.max(0, next - Date.now()), undefined, { ref: false }));
       }
     }
   }
@@ -2493,7 +2504,7 @@ export class LocalCopies {
     if (held !== undefined && held.approved === approved && held.digest !== '') return null;
     if (approved === null && skillRecord(manifest) === null) return null;
     try {
-      await this.reskilledIn(folder, key, manifest, approved === null ? NO_ROOM_SKILLS : await reading.of(manifest.room_ref), approved);
+      await this.reskilledIn(folder, key, manifest, approved === null ? NO_ROOM_SKILLS : await this.pieces.answer(reading.of(manifest.room_ref)), approved);
       return null;
     } catch (error) {
       if (unanswered(error)) throw new SkillsUnanswered(skillsKept(root, error), { cause: error });
@@ -2589,7 +2600,7 @@ export class LocalCopies {
     if (copy === undefined || earlier(copy)) return;
     const manifest = await readManifest(manifestOf(key)).catch(() => null);
     if (manifest === null || skillRecord(manifest) === null) return;
-    await this.reskilledIn(copy.repository, key, manifest, await reading.of(manifest.room_ref), manifest.skills?.approved);
+    await this.reskilledIn(copy.repository, key, manifest, await this.pieces.answer(reading.of(manifest.room_ref)), manifest.skills?.approved);
   }
 
   private async forgotten(key: string): Promise<void> {
@@ -2602,14 +2613,16 @@ export class LocalCopies {
   private exclusive<T>(key: string, work: () => Promise<T>): Promise<T> {
     const counted = () => this.holds.set(key, (this.holds.get(key) ?? 0) + 1);
     const queued = (this.queues.get(key) ?? Promise.resolve()).then(() => {
-      counted();
-      return work().finally(counted);
+      return this.pieces.run(() => {
+        counted();
+        return work().finally(counted);
+      });
     });
     this.queues.set(
       key,
       queued.catch(() => undefined),
     );
-    return queued;
+    return this.pieces.unlessEnded(queued);
   }
 
   private readonly alone: Section = (key, since, work) => this.exclusive(key, () => work(this.holds.get(key) === since + 1));
@@ -2623,17 +2636,19 @@ export class LocalCopies {
 
   // Every queue is joined at once, so two moves never each hold what the other waits for.
   private holding<T>(keys: readonly string[], work: () => Promise<T>): Promise<T> {
-    const released = Promise.withResolvers<void>();
-    const taken = keys.map(
-      (key) =>
-        new Promise<void>((took) => {
-          void this.exclusive(key, () => {
-            took();
-            return released.promise;
-          });
-        }),
-    );
-    return Promise.all(taken).then(work).finally(released.resolve);
+    return this.pieces.unlessEnded(this.pieces.run(() => {
+      const released = Promise.withResolvers<void>();
+      const taken = keys.map(
+        (key) =>
+          new Promise<void>((took) => {
+            void this.exclusive(key, () => {
+              took();
+              return released.promise;
+            });
+          }),
+      );
+      return Promise.all(taken).then(work).finally(released.resolve);
+    }));
   }
 
   private async save<T extends Held>(copy: T): Promise<T> {
@@ -2643,7 +2658,7 @@ export class LocalCopies {
   }
 
   private door<T>(act: Parameters<House['door']>[0], body: object, caller: Asker): Promise<T> {
-    return this.asked(caller, () => this.house.door<T>(act, body));
+    return this.asked(caller, () => this.pieces.answer(this.house.door<T>(act, body)));
   }
 
   // Learns what House serves of each Room, a group at a time; a group House refuses is left, and the others go on.
@@ -2669,7 +2684,7 @@ export class LocalCopies {
       if (list === undefined) throw new Error('House serves nothing of it to copy');
       if (!list.ready) throw new NotReady([room]);
       const held = new Set(await readdir(directory));
-      const failure = await stagedChunks(directory, list.chunks.filter(({ hash }) => !held.has(hash)));
+      const failure = await stagedChunks(directory, list.chunks.filter(({ hash }) => !held.has(hash)), this.pieces.signal);
       if (failure === undefined) {
         return { position: list.position, log_epoch: list.log_epoch, entries: chunkEntries(directory, list.chunks, list.models) };
       }
@@ -2692,6 +2707,7 @@ export class LocalCopies {
       return;
     }
     const kept = await keptName(path);
+    await this.unrecorded(kept, own);
     await put(path, kept);
     await this.placesMoved(path, kept);
     for (const copy of [...this.copies.values()]) if (within(copy.repository, path)) await this.save(rerooted(copy, path, kept));
@@ -3061,13 +3077,13 @@ export class LocalCopies {
     const repository = held ?? heldAt(roomFolder(handle));
     if (held === null) await this.moving(busy, () => this.vacated(repository, `${ROOMS}${authority.room_ref}`));
     const placing = (folder: string) => (held === null ? put(folder, repository) : this.placedIn(folder, repository));
-    return this.madeIn(wanted, repository, whole, (folder, record) => this.moving(busy, async () => {
+    return this.pieces.unlessEnded(this.pieces.run(() => this.madeIn(wanted, repository, whole, (folder, record) => this.moving(busy, async () => {
       await placing(folder);
       const copy = await record();
       // The folder's own record goes while the copy's is made, so nobody finds both.
       await this.retired(copy, held !== null);
       return copy;
-    }));
+    }))));
   }
 
   private async retired({ key, room_ref: ref }: Copy, stands: boolean): Promise<void> {
@@ -3169,7 +3185,7 @@ export class LocalCopies {
       work,
       report,
       async (revision) => {
-        const at = await caller.located(copy.room_handle, revision);
+        const at = await this.pieces.answer(caller.located(copy.room_handle, revision));
         return at === null ? null : parseRoomPath(at)!.path;
       },
       async (name) => (await this.asideIn({ ref: copy.room_ref, handle: copy.room_handle }, copy.repository, [name])).length === 0,

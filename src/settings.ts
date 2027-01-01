@@ -187,10 +187,10 @@ export async function moveIntoHouse(copies: LocalCopies): Promise<string | null>
   return `the workspace could not be moved to ${to}: ${failure}; it stays at ${from} and its supervisor starts Kit again`;
 }
 
-async function changeSkills(skills: KitSkills, copies: LocalCopies): Promise<void> {
+async function changeSkills(skills: KitSkills, copies: LocalCopies, moved: boolean): Promise<void> {
   await writeConfiguration({ ...(await storedConfiguration()), skills });
   await placeSkills();
-  await copies.skillsChosen();
+  if (!moved) await copies.skillsChosen();
 }
 
 export async function applySettings(change: SettingsChange, kit: Working, copies: LocalCopies): Promise<Applied> {
@@ -211,12 +211,13 @@ export async function applySettings(change: SettingsChange, kit: Working, copies
   if (move !== null) {
     if (kit.working()) return { refused: WORKING, ended: false };
     kit.end();
+    await copies.ended();
     await writeHome(MOVE, move);
     const failure = await finished(move);
     await copies.guarded();
     if (failure !== null) return { refused: `the workspace could not be moved to ${move.to}: ${failure}`, ended: true };
   }
-  if (change.skills !== undefined) await changeSkills(change.skills, copies);
+  if (change.skills !== undefined) await changeSkills(change.skills, copies, move !== null);
   return { settings: await heldSettings(), moved: move !== null };
 }
 

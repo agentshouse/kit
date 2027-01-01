@@ -35,13 +35,13 @@ function once(chunk: Chunk): () => Promise<{ download: string; sha256: string }>
   };
 }
 
-export async function stagedChunks(directory: string, chunks: readonly Chunk[]): Promise<unknown> {
+export async function stagedChunks(directory: string, chunks: readonly Chunk[], ending: AbortSignal): Promise<unknown> {
   let next = 0;
   let failure: unknown;
   const downloading = async () => {
     while (next < chunks.length && failure === undefined) {
       const chunk = chunks[next++]!;
-      const reading = (url: string) => fetched(url, AbortSignal.timeout(CHUNK_DOWNLOAD_MS));
+      const reading = (url: string) => fetched(url, AbortSignal.any([AbortSignal.timeout(CHUNK_DOWNLOAD_MS), ending]));
       await downloaded(once(chunk), reading, join(directory, chunk.hash), 'A Room chunk').catch((error: unknown) => {
         failure ??= error;
       });

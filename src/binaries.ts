@@ -22,7 +22,7 @@ export async function eachAtOnce<T>(items: readonly T[], work: (item: T) => Prom
   await Promise.all(Array.from({ length: Math.min(atOnce, items.length) }, working));
 }
 
-export async function receivedBinary(staging: string, name: string, address: () => Promise<Address>): Promise<string> {
+export async function receivedBinary(staging: string, name: string, address: () => Promise<Address>, ending: AbortSignal): Promise<string> {
   const file = `${staging}${randomUUID()}`;
   const givenUp = new AbortController();
   let silence: NodeJS.Timeout | undefined;
@@ -32,7 +32,7 @@ export async function receivedBinary(staging: string, name: string, address: () 
   };
   const listened = async (url: string) => {
     heard();
-    const { status, body } = await fetched(url, givenUp.signal);
+    const { status, body } = await fetched(url, AbortSignal.any([givenUp.signal, ending]));
     const passed = async function* () {
       for await (const chunk of body) {
         heard();

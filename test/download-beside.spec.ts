@@ -1,9 +1,11 @@
+import { existsSync } from 'node:fs';
 import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
 import { asides } from './refused-writes.ts';
+import { temporaryDirectory } from './kit.ts';
 import { house, manifestOf, serveRooms, type HouseRun, type Room } from './rooms.ts';
 
 async function copied(): Promise<{ hosted: Hosted; rooms: ReturnType<typeof serveRooms>; notes: Room }> {
@@ -175,4 +177,27 @@ it('keeps one record of a Room raised from open to kept where a Session starts i
 
   expect((await readdir(studio.repository)).filter((name) => name.endsWith('.md')).sort()).toEqual(['AGENTS.md', 'CLAUDE.md', 'plan.md', 'week.md']);
   expect(await asides(hosted.workspace, 'studio')).toEqual([]);
+});
+
+it('moves the workspace while House still holds an answer of a copy being made, and copies that Room at its next start', async () => {
+  const { hosted, rooms, notes } = await copied();
+  const big = rooms.room('archive');
+  for (const name of ['a.md', 'b.md', 'c.md']) big.put(name, `${name}\n`);
+  rooms.carriedDocuments = 1;
+  const chunks = held();
+  rooms.beforeChunks = chunks.wait;
+  const downloading = rooms.download([notes, big]);
+  await until(() => chunks.reached());
+  const workspace = join(await temporaryDirectory(), 'workspace');
+
+  hosted.call({ input_id: 'settings-move', session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', workspace });
+
+  expect(await hosted.kit.exited).toBe(1);
+  await downloading;
+  chunks.release();
+  rooms.beforeChunks = null;
+  expect(existsSync(join(hosted.workspace, 'rooms'))).toBe(false);
+  expect((await readdir(join(workspace, 'rooms'))).filter((name) => !name.startsWith('.'))).toEqual(['notebook']);
+  await hosted.restart();
+  await until(() => existsSync(join(workspace, 'rooms', 'archive', 'c.md')));
 });

@@ -1,15 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+import { DISK_WRITES, stopAfter } from './disk.ts';
 import { until } from './double.ts';
 import { hostKit, lastCall, type Hosted } from './environment.ts';
 import { accountOf, temporaryDirectory, temporaryHome } from './kit.ts';
 import { digest, fileReads, house, manifestOf, manifestPath, serveRooms, type Room, type Rooms } from './rooms.ts';
-
-const DISK_WRITES = fileURLToPath(new URL('./disk-writes.ts', import.meta.url));
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
 
@@ -52,40 +50,6 @@ function stores(hosted: Hosted): number {
 
 async function text(room: Room, path: string): Promise<string> {
   return readFile(join(room.repository, path), 'utf8');
-}
-
-function moved(paths: Set<string>, from: string, to: string): string[] {
-  const arrived = [...paths].filter((held) => held.startsWith(`${from}/`)).map((held) => [held, `${to}${held.slice(from.length)}`] as const);
-  for (const [held, now] of arrived) {
-    paths.delete(held);
-    paths.add(now);
-  }
-  return arrived.map(([, now]) => now);
-}
-
-async function stopAfter(log: string): Promise<{ placed: string[]; emptied: string[] }> {
-  const entries = (await readFile(log, 'utf8')).split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as Record<string, string>);
-  const placed = new Set<string>();
-  const unsynced = new Set<string>();
-  const emptied = new Set<string>();
-  for (const entry of entries) {
-    if (entry.wrote !== undefined) {
-      placed.add(entry.wrote);
-      unsynced.add(entry.wrote);
-    }
-    if (entry.synced !== undefined) unsynced.delete(entry.synced);
-    if (entry.renamed !== undefined && entry.to !== undefined) {
-      moved(placed, entry.renamed, entry.to);
-      for (const now of moved(unsynced, entry.renamed, entry.to)) emptied.add(now);
-      if (placed.delete(entry.renamed)) placed.add(entry.to);
-      unsynced.delete(entry.to);
-      if (unsynced.delete(entry.renamed)) {
-        unsynced.add(entry.to);
-        emptied.add(entry.to);
-      }
-    }
-  }
-  return { placed: [...placed].sort(), emptied: [...emptied].sort() };
 }
 
 function updated(...rooms: Room[]): string {
@@ -368,6 +332,35 @@ it("sets aside the folder of a Room it no longer follows as ' (kept)' where anot
   expect(JSON.parse(await readFile(join(hosted.home, 'local-copies/rooms', `${notes.ref}.json`), 'utf8'))).toMatchObject({ repository: kept });
   expect(await text(lowered, 'a.md')).toBe('a of lowered\n');
   expect((await readdir(join(hosted.workspace, 'rooms'))).filter((name) => !name.startsWith('.')).sort()).toEqual(['lowered', 'notebook', 'notebook (kept)']);
+});
+
+it("forgets a Room whose ' (kept)' folder is gone once another Room's folder takes that name", async () => {
+  const hosted = await hostKit();
+  const rooms = serveRooms(hosted);
+  const [notes, design, plans] = ['notebook', 'design', 'plans'].map((handle) => rooms.room(handle)) as [Room, Room, Room];
+  for (const room of [notes, design, plans]) room.put('a.md', `a of ${room.handle}\n`);
+  await rooms.download([notes, design, plans]);
+  const kept = join(hosted.workspace, 'rooms', 'notebook (kept)');
+  const record = (room: Room) => join(hosted.home, 'local-copies/rooms', `${room.ref}.json`);
+  await rooms.download([design, plans]);
+  notes.rehandle('old-notes');
+  design.rehandle('notebook');
+  await rooms.download([design, plans]);
+  expect(JSON.parse(await readFile(record(notes), 'utf8'))).toMatchObject({ repository: kept });
+  spawnSync('chmod', ['-R', 'u+w', join(hosted.workspace, 'rooms')]);
+  await rm(kept, { recursive: true });
+
+  await rooms.download([plans]);
+  design.rehandle('old-design');
+  plans.rehandle('notebook');
+  expect((await rooms.download([plans])).status).toBe(0);
+
+  expect(await readFile(join(kept, 'a.md'), 'utf8')).toBe('a of design\n');
+  expect(JSON.parse(await readFile(record(design), 'utf8'))).toMatchObject({ repository: kept });
+  expect(existsSync(record(notes))).toBe(false);
+  expect((await rooms.download([notes, plans])).status).toBe(0);
+  expect(await text(notes, 'a.md')).toBe('a of notebook\n');
+  expect(await readFile(join(kept, 'a.md'), 'utf8')).toBe('a of design\n');
 });
 
 async function unfollowed(rooms: Rooms, held: (notes: Room) => Promise<void> = async () => {}): Promise<{ notes: Room; design: Room }> {

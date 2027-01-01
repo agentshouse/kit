@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { listSkills } from '@agentshouse/skills';
 import { expect, it, onTestFinished } from 'vitest';
 import { catalogue, serveCatalogue } from './catalogue.ts';
@@ -9,6 +11,7 @@ import { settle, startHouse, until } from './double.ts';
 import { GIT_IDENTITY, hostKit, lastCall, restartReports, type Hosted } from './environment.ts';
 import { accountOf, alive, cleared, runKit, temporaryDirectory, temporaryHome } from './kit.ts';
 
+const HELD_RECORD = fileURLToPath(new URL('./held-record.ts', import.meta.url));
 const HOUSE = 'https://house.example';
 const NAMES = listSkills()
   .map(({ name }) => name)
@@ -232,6 +235,26 @@ it('moves the workspace for a settings Kit call across filesystems, copying and 
   callSettings(hosted, { workspace }, call);
   expect(await hosted.result(call)).toEqual({ settings: { skills: [], workspace } });
   expect(alive(hosted.kit.pid)).toBe(true);
+});
+
+it('moves the workspace only once the record of a copy it was writing is in place', async () => {
+  const workspace = join(await temporaryDirectory(), 'workspace');
+  const hosted = await hostKit([{}], {
+    node: ['--import', HELD_RECORD],
+    prepare: async (home) => {
+      await filled(home);
+      await writeFile(join(home, 'hold-record'), '');
+    },
+  });
+  await until(() => existsSync(join(hosted.home, 'record-held')));
+
+  callSettings(hosted, { workspace });
+  await until(() => existsSync(join(hosted.home, 'processes-ended')));
+  await Promise.race([hosted.kit.exited, settle()]);
+  await rm(join(hosted.home, 'hold-record'));
+
+  expect(await hosted.kit.exited).toBe(1);
+  await followed(hosted.home, workspace);
 });
 
 it('moves every folder back and answers why when a move across filesystems fails, ending, with the restart recorded planned, so it runs on the root it had', async () => {
