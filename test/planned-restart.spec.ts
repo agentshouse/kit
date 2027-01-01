@@ -28,12 +28,15 @@ import {
   textPart,
   UNSTORED,
   type Hosted,
+  type McpCall,
 } from './environment.ts';
 import { CLAUDE, claude, CODEX, ended, gate, GROK, held, hostedOn, holdersOf, killed, next, noneHeld, record, started, stopped, streamsOf } from './holders.ts';
 import { accountOf, alive, runKit, temporaryDirectory } from './kit.ts';
+import { serveRooms } from './rooms.ts';
 import { callUpdate, deployed, PLACED, released, servedAgain, serveRelease } from './release.ts';
 
 const FAST_PLACEMENTS = ['--import', fileURLToPath(new URL('./fast-placements.ts', import.meta.url))];
+const FAST_STARTS = ['--import', fileURLToPath(new URL('./fast-starts.ts', import.meta.url))];
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 const HOLDS_ANSWERS = ['--import', fileURLToPath(new URL('./held-answers.ts', import.meta.url))];
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
@@ -884,6 +887,25 @@ it('ends for the release an update call placed, though a chat it waited for coul
   await noneHeld(hosted.home);
 });
 
+it.each([
+  ['hold-new', { kind: 'open' }, 'session/new'],
+  ['hold-resume', { kind: 'message', text: '@say hello', first: false, harness_session_id: 'session-earlier' }, 'session/resume'],
+])('ends a start whose harness never answers and that %s holds, refuses its call in words of its own, and ends for the release an update call placed', async (hold, call, method) => {
+  const hosted = await hostKit([{ harness: CLAUDE }], { node: FAST_STARTS });
+  await serveRelease(hosted, await released(PLACED));
+  await gate(hosted, hold);
+  hosted.call(call);
+  const waiting = lastCall();
+  await until(async () => (await asked(hosted)).includes(method));
+
+  callUpdate(hosted, 'update-1', PLACED);
+
+  expect(await hosted.result(waiting)).toEqual({ refused: 'the Agent’s AI did not start' });
+  expect(await hosted.kit.exited).toBe(1);
+  expect(record(hosted.home)).toEqual([]);
+  await noneHeld(hosted.home);
+});
+
 it('ends for the release an update call placed only once the harness of a failed prompt that was starting anew goes on with its turn, and hands that turn over', async () => {
   const hosted = await claude();
   await serveRelease(hosted, await released(PLACED));
@@ -1006,6 +1028,50 @@ it("holds a Session's house call made while a refused Kit placed its release, an
 
   expect((await runs(hosted, 1))[0]).toMatchObject({ status: 0, stdout: 'search answered\n', stderr: '' });
   expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  await killed(hosted);
+});
+
+it.each([
+  ['records_append', '{"body":"hello"}'],
+  ['update', '{"changes":[{"op":"write","path":"rooms/garden/plan.md","content":"# Plan"}]}'],
+])("sends a Session's house %s its Kit had under way as it stopped again through the next Kit, as the same operation", async (tool, args) => {
+  const hosted = await claude();
+  let calls = 0;
+  const answer = { content: [{ type: 'text' as const, text: 'settled' }] };
+  hosted.tools[tool] = () => (++calls === 1 ? new Promise<never>(() => undefined) : answer);
+  await running(hosted, `@house ${tool} ${args}\n@say after`);
+  const sent = () => hosted.mcp.map(({ body }) => body as McpCall).filter(({ params }) => params.name === tool);
+  await until(() => sent().length === 1);
+
+  await next(hosted);
+
+  expect((await runs(hosted, 1))[0]).toMatchObject({ status: 0, stdout: 'settled\n', stderr: '' });
+  const operations = sent().map(({ params }) => params._meta['agents.house/agent-operation']);
+  expect(operations).toEqual([expect.any(String), operations[0]]);
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'after' });
+  await killed(hosted);
+});
+
+it('sends a write its Kit had under way as it stopped again from the version it began with, though another came meanwhile', async () => {
+  const hosted = await claude();
+  const rooms = serveRooms(hosted);
+  const notes = rooms.room('notebook');
+  notes.put('a.md', 'a\n');
+  expect((await rooms.download([notes])).status).toBe(0);
+  const base = notes.revision('a.md');
+  const update = hosted.tools.update!;
+  let calls = 0;
+  hosted.tools.update = (args, request) => (++calls === 1 ? new Promise<never>(() => undefined) : update(args, request));
+  const change = { op: 'write', path: `${notes.root}/a.md`, content: 'a, written here\n' };
+  await running(hosted, `@house update ${JSON.stringify({ changes: [change] })}`);
+  const sent = () => hosted.mcp.map(({ body }) => body as McpCall).filter(({ params }) => params.name === 'update');
+  await until(() => sent().length === 1);
+
+  await next(hosted, () => void notes.put('a.md', 'a, from another\n'));
+  await runs(hosted, 1);
+
+  const bases = sent().map(({ params }) => (params.arguments!.changes as { base?: string }[])[0]!.base);
+  expect(bases).toEqual([base, base]);
   await killed(hosted);
 });
 

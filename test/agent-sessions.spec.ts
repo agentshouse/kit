@@ -2260,7 +2260,7 @@ it.each(KINDS)('keeps a turn whose %s sends nothing past every long wait the Kit
   expect(await ends(hosted, 1)).toEqual([{ text: 'done' }]);
 });
 
-it('opens a session its harness answers only after saying nothing past every long wait the Kit holds', async () => {
+it('opens a session its harness answers only after saying nothing past every long wait the Kit holds but the ten minutes of a start', async () => {
   const hosted = await hostKit([{}], { environment: { NODE_OPTIONS: `--import=${FAST_HOLDS}` } });
   await writeFile(join(hosted.home, 'hold-new'), '');
   hosted.call({ kind: 'open' });

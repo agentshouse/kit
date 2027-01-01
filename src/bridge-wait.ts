@@ -6,6 +6,10 @@ import { plannedRestart } from './planned-restart.ts';
 
 export const BRIDGE_RETURNS = 'HOUSE_BRIDGE_RETURNS';
 
+// A bridge that says so sends a Tool call under the operation its command names, so the command may send a call the bridge was cut in again.
+export const NAMED_OPERATIONS = '2';
+export const OPERATION_HEADER = 'house-operation';
+
 // A quarter second finds the Kit soon after it starts again, and costs only a local connect.
 export const KIT_BACK_MS = 250;
 
@@ -25,7 +29,7 @@ function absent(error: unknown): boolean {
 }
 
 export async function bridgeConnected(path: string): Promise<Socket> {
-  if (process.env[BRIDGE_RETURNS] !== '1') return connected(path);
+  if (process.env[BRIDGE_RETURNS] === undefined) return connected(path);
   const bound = AbortSignal.timeout(PLACEMENT_MS);
   for (;;) {
     try {

@@ -10,7 +10,7 @@ import { FUNCTION_RUN_META_KEY, SESSION_GIT_HEADER, SESSION_META_KEY } from '@ag
 import { parse } from 'yaml';
 import { finalRefusal, HouseRefusal, resendDelay, retrying } from './api.ts';
 import { loginPath } from './harnesses.ts';
-import { ASIDE_PATH, changedPaths, DEFAULT_MAX_SIZE, UPDATE_PATH, withLines, writtenLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
+import { ASIDE_PATH, BASES_PATH, changedPaths, DEFAULT_MAX_SIZE, UPDATE_PATH, withLines, writtenLines, type Caller, type Change, type LocalCopies, type Updating, type Upload } from './copies.ts';
 import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { installedHouse } from './placement.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
@@ -20,7 +20,7 @@ import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
 import type { RunWaits } from './run-waits.ts';
 import { WAIT_PATH } from './agent-run.ts';
-import { BRIDGE_RETURNS } from './bridge-wait.ts';
+import { BRIDGE_RETURNS, NAMED_OPERATIONS, OPERATION_HEADER } from './bridge-wait.ts';
 
 interface BridgePlace {
   socket: string;
@@ -147,17 +147,17 @@ export async function environmentWrite(copies: LocalCopies | null, updating: Upd
   return written(labelled(ENVIRONMENT, enrolment.house, enrolment.credential, null), copies, updating);
 }
 
-async function written({ caller, write }: Labelled, copies: LocalCopies | null, { message }: Updating): Promise<Forwarded> {
+async function written({ caller, write }: Labelled, copies: LocalCopies | null, { message, bases }: Updating, operation = operationId()): Promise<Forwarded> {
   if (copies === null) {
-    const forwarded = await write(message);
+    const forwarded = await write(message, operation);
     return withLines(forwarded, writtenLines(message, forwarded));
   }
   // Two terminals of one person look alike to Kit, so a call outside a Session and a run names no writer.
   const by = caller.key === ENVIRONMENT.key ? null : caller.key;
-  const based = await copies.based(message);
+  const based = await copies.based(message, bases);
   const before = await copies.recorded(based);
   const replaced = await copies.replacing(message, based, by);
-  const forwarded = await write(based);
+  const forwarded = await write(based, operation);
   copies.wrote(based, forwarded, by);
   const answer = await copies.updated(based, forwarded, before);
   return withLines(answer, writtenLines(based, forwarded, replaced));
@@ -165,8 +165,8 @@ async function written({ caller, write }: Labelled, copies: LocalCopies | null, 
 
 interface Labelled {
   caller: Caller;
-  forward(text: string): Promise<Forwarded>;
-  write(message: Message): Promise<Forwarded>;
+  forward(text: string, operation?: string): Promise<Forwarded>;
+  write: Sends;
 }
 
 type Sends = (message: Message, operation: string) => Promise<Forwarded>;
@@ -192,8 +192,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     }
   };
 
-  const write = async (message: Message): Promise<Forwarded> => {
-    const operation = operationId();
+  const write: Sends = async (message, operation) => {
     const { changes, ...rest } = message.params.arguments as { changes?: Change[]; mount?: unknown };
     const inline = holder.agentSession === null || !Array.isArray(changes) || rest.mount !== undefined;
     if (inline || Buffer.byteLength(mcpBody(message, { operation, named })) <= MCP_REQUEST_BYTES) return writing(message, operation);
@@ -259,9 +258,9 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     return { url: held.url, operation: held.operation, bytes: bytes.length, sha256 };
   };
 
-  const forward = (text: string): Promise<Forwarded> => {
+  const forward = (text: string, operation = operationId()): Promise<Forwarded> => {
     const message = JSON.parse(text) as Message;
-    return send(message, message.method === 'tools/call' ? operationId() : null);
+    return send(message, message.method === 'tools/call' ? operation : null);
   };
 
   const info = (args: Record<string, unknown>, until?: number): Promise<string> => readAgainWhileBusy(() => send(ownCall('info', args), operationId(), until), until);
@@ -283,15 +282,16 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, a
   const label = labelled(holder, origin, credential, closed.signal);
   const { caller, forward } = label;
 
-  const local = async (path: string, text: string): Promise<Forwarded> => {
+  const local = async (path: string, text: string, operation?: string): Promise<Forwarded> => {
     if (path === '/copy/download') {
       const { attachments = false, max_size: maxSize = DEFAULT_MAX_SIZE, under } = JSON.parse(text) as { attachments?: boolean; max_size?: number; under?: string };
       return { status: 200, text: JSON.stringify(await copies.download(caller, { attachments, maxSize, under })) };
     }
     if (path === ASIDE_PATH) return { status: 200, text: JSON.stringify({ line: await copies.asideTold(JSON.parse(text)) }) };
-    if (path === UPDATE_PATH) return written(label, copies, JSON.parse(text) as Updating);
+    if (path === BASES_PATH) return { status: 200, text: JSON.stringify(await copies.bases(JSON.parse(text))) };
+    if (path === UPDATE_PATH) return written(label, copies, JSON.parse(text) as Updating, operation);
     if (path !== '/') return { status: 404, text: '' };
-    return forward(text);
+    return forward(text, operation);
   };
 
   const socketPath = again?.socket ?? join(socketDirectory(), `${randomUUID()}.sock`);
@@ -307,7 +307,8 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, a
         return;
       }
       const text = await received(request);
-      const answered = await heardWaiting(response, () => local(path, text));
+      const operation = request.headers[OPERATION_HEADER] as string | undefined;
+      const answered = await heardWaiting(response, () => local(path, text, operation));
       response.writeHead(answered.status, { 'content-type': 'application/json' }).end(answered.text);
     } catch (error) {
       if (error instanceof HouseRefusal) {
@@ -349,7 +350,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, a
   const bridge: Bridge = {
     env: {
       HOUSE_BRIDGE: socketPath,
-      ...(holder.agentSession === null ? {} : { [BRIDGE_RETURNS]: '1' }),
+      ...(holder.agentSession === null ? {} : { [BRIDGE_RETURNS]: NAMED_OPERATIONS }),
       ...(path === null ? {} : { PATH: path }),
       GIT_CONFIG_COUNT: '3',
       GIT_CONFIG_KEY_0: `url.${proxy}/app/.insteadOf`,

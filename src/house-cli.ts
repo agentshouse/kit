@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { resolve } from 'node:path';
 import { text as textOf } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { parseRoomPath } from '@agentshouse/mdmodel';
 import {
@@ -17,11 +18,12 @@ import {
   type UploadParts,
   type Way,
 } from './files.ts';
-import { bridgeConnected, connected } from './bridge-wait.ts';
-import { ASIDE_PATH, DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Updating } from './copies.ts';
+import { BRIDGE_RETURNS, bridgeConnected, connected, KIT_BACK_MS, NAMED_OPERATIONS, OPERATION_HEADER } from './bridge-wait.ts';
+import { ASIDE_PATH, BASES_PATH, DEFAULT_MAX_SIZE, keptCopyNamed, UPDATE_PATH, type Bases, type Updating } from './copies.ts';
 import { ownerSocket } from './home.ts';
 import { fileDigest } from './manifest.ts';
 import { DISCONNECTED, environmentCall, HELP_META_KEY, rpc, tellsWaiting, UNANSWERED, unconfirmed, UNREACHABLE, type ToolResult } from './mcp.ts';
+import { operationId } from './operation.ts';
 import { refusalOf } from './refusals.ts';
 import { throughProxy } from './proxy.ts';
 import { parse } from 'yaml';
@@ -126,12 +128,31 @@ function dropped(path: string, to: string | undefined, code: string | undefined)
   return code === 'ENOENT' || code === 'ECONNREFUSED' ? KIT_STOPPED : UNANSWERED;
 }
 
-async function bridged(path: string, body: unknown, to = socketPath!): Promise<string> {
+class Cut extends Error {}
+
+const sendsAgain = socketPath !== undefined && process.env[BRIDGE_RETURNS] === NAMED_OPERATIONS;
+
+async function bridged(path: string, body: unknown, to = socketPath!, operation = operationId()): Promise<string> {
+  for (;;) {
+    try {
+      return await exchanged(path, body, to, operation);
+    } catch (error) {
+      if (!(error instanceof Cut) || !sendsAgain) throw error;
+    }
+    // A bridge that closed with the call in it is looked for again as one that is away is, and the call goes again as the same operation.
+    await delay(KIT_BACK_MS);
+  }
+}
+
+async function exchanged(path: string, body: unknown, to: string, operation: string): Promise<string> {
   const socket = await (to === socketPath ? bridgeConnected(to) : connected(to)).catch((error: NodeJS.ErrnoException) => {
     throw new Error(dropped(path, to, error.code));
   });
   return new Promise((resolve, reject) => {
-    const sent = request({ createConnection: () => socket, path, method: 'POST', headers: { 'content-type': 'application/json' } }, (answer) => {
+    const cut = (error: NodeJS.ErrnoException) => reject(new Cut(dropped(path, to, error.code)));
+    const headers = { 'content-type': 'application/json', [OPERATION_HEADER]: operation };
+    const sent = request({ createConnection: () => socket, path, method: 'POST', headers }, (answer) => {
+      answer.on('error', cut);
       const chunks: Buffer[] = [];
       answer.on('data', (chunk: Buffer) => chunks.push(chunk));
       answer.on('end', () => {
@@ -141,14 +162,14 @@ async function bridged(path: string, body: unknown, to = socketPath!): Promise<s
       });
     });
     tellsWaiting(sent);
-    sent.on('error', (error: NodeJS.ErrnoException) => reject(new Error(dropped(path, to, error.code))));
+    sent.on('error', cut);
     sent.end(JSON.stringify(body));
   });
 }
 
 async function mcp<T>(method: string, params: Record<string, unknown>, operation?: string): Promise<T> {
   const message = rpc(method, params);
-  const answer = JSON.parse(socketPath === undefined ? await environmentCall(message, operation) : await bridged('/', message)) as {
+  const answer = JSON.parse(socketPath === undefined ? await environmentCall(message, operation) : await bridged('/', message, socketPath, operation)) as {
     result?: T;
     error?: { message: string };
   };
@@ -484,8 +505,16 @@ async function sentDirectly(updating: Updating): Promise<string> {
   return text;
 }
 
+async function basesOf({ name, arguments: given }: { name: string; arguments: Record<string, unknown> }): Promise<Bases> {
+  const { changes, ...rest } = given;
+  if (!Array.isArray(changes)) return [];
+  const bare = (changes as (Record<string, unknown> | null)[]).map((change) => (change === null ? null : { op: change.op, path: change.path, base: change.base }));
+  return JSON.parse(await bridged(BASES_PATH, rpc('tools/call', { name, arguments: { ...rest, changes: bare } }))) as Bases;
+}
+
 async function changed(name: 'update' | 'room_update', args: Record<string, unknown>): Promise<string> {
-  const updating = { message: rpc('tools/call', { name, arguments: args }), cwd: process.cwd() };
+  const updating: Updating = { message: rpc('tools/call', { name, arguments: args }), cwd: process.cwd() };
+  if (sendsAgain) updating.bases = await basesOf({ name, arguments: args });
   const through = socketPath ?? ((await keptCopyNamed(updating)) ? ownerSocket() : undefined);
   return asideAfter(args, async () => {
     const answer = JSON.parse(through === undefined ? await sentDirectly(updating) : await bridged(UPDATE_PATH, updating, through)) as {

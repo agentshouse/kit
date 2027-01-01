@@ -144,6 +144,9 @@ const ENDED: Readonly<Record<string, string>> = {
 
 const NO_START = 'the Agent’s AI did not start';
 
+// A harness that has not opened its session ten minutes after its process started is hung, and while a chat starts the Kit does not restart for an update.
+export const START_MS = 10 * 60_000;
+
 const NO_FOLDER = 'the Agent’s server could not copy this chat’s Room; try again';
 
 const NO_RESUME = 'the Agent’s AI could not continue this chat';
@@ -1654,6 +1657,8 @@ export class AgentSessions {
       unread,
     );
     const processStart = { unable: afk, autoCompact: route.auto_compact };
+    const late = new AbortController();
+    const unanswered = setTimeout(() => late.abort(), START_MS);
     let adapter: Adapter | null = null;
     try {
       bridged(bridge);
@@ -1668,7 +1673,7 @@ export class AgentSessions {
           app,
           (message) => this.heard(agentSession, reader, work, unread, message),
           { ...bridge.env, ...work.environment(harness) },
-          undefined,
+          late.signal,
           processStart,
           work,
         ),
@@ -1691,6 +1696,7 @@ export class AgentSessions {
       if (opened.sessionId !== (agentSession.session ?? sessionId)) agentSession.state = QUIET;
       const running: Running = { adapter, bridge, sessionId: opened.sessionId, killed: false, reader, work, route, directory: place.directory, holds: holdsAnswers(HARNESSES[route.harness]!.air) };
       const options = await step(settingsRefused(route.harness), this.launchSettings(running, route, opened.configOptions ?? []));
+      clearTimeout(unanswered);
       await this.kit.copies.worksIn(agentSession.id, place.directory);
       agentSession.running = running;
       agentSession.session = running.sessionId;
@@ -1709,8 +1715,10 @@ export class AgentSessions {
       adapter?.retire();
       work.close();
       bridge.close();
-      throw agentSession.kills > 0 ? new Error(KILLED) : error;
+      if (agentSession.kills > 0) throw new Error(KILLED);
+      throw late.signal.aborted ? new NotStarted(NO_START, { cause: error }) : error;
     } finally {
+      clearTimeout(unanswered);
       agentSession.opening = null;
     }
   }

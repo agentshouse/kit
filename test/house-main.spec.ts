@@ -463,6 +463,22 @@ it("prints nothing while its Session's bridge is gone as its Kit restarts, befor
   expect(paths.slice(1)).toContain(store);
 });
 
+it("ends a call its Session's bridge had taken where that bridge closes and its Kit does not restart", async () => {
+  const home = await temporaryHome();
+  const socket = join(home, 'closing.sock');
+  await writeFile(join(home, 'credential.json'), '{}');
+  const bridge = createHttpServer(() => {
+    bridge.close();
+    bridge.closeAllConnections();
+  });
+  bridge.listen(socket);
+  await once(bridge, 'listening');
+
+  const ran = await runHouse(home, ['search', '{"query":"invoice"}'], socket, [], { HOUSE_BRIDGE_RETURNS: '2' });
+
+  expect(ran).toEqual({ status: 1, stdout: '', stderr: 'house: this House connection is closed; nothing to do from here\n' });
+});
+
 it("refuses house download where the Session's bridge it names is gone, never sending it to the Environment's own Kit", async () => {
   const home = await temporaryHome();
   vi.stubEnv('HOME', accountOf(home));
