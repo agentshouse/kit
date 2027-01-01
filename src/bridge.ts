@@ -18,6 +18,7 @@ import { readEnrolment, socketDirectory } from './home.ts';
 import { callHouse, heardWaiting, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
+import { listens, listensApart } from './ports.ts';
 import type { RunWaits } from './run-waits.ts';
 import { WAIT_PATH } from './agent-run.ts';
 import { BRIDGE_RETURNS, NAMED_OPERATIONS, OPERATION_HEADER } from './bridge-wait.ts';
@@ -338,8 +339,7 @@ async function bridgeFor(copies: LocalCopies, waits: RunWaits, holder: Holder, a
     }
     relay(request, response, target, { headers: presented, pass: await held() });
   });
-  git.listen(again?.port ?? 0, '127.0.0.1');
-  await once(git, 'listening').catch((error: unknown) => {
+  await (again === undefined ? listensApart(git) : listens(git, again.port)).catch((error: unknown) => {
     calls.close();
     throw error;
   });

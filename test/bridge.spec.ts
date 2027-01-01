@@ -2,7 +2,7 @@ import { SESSION_META_KEY, KIT_WIRE, KIT_WIRE_HEADER } from '@agentshouse/kit-wi
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -407,6 +407,17 @@ it("answers at a bridge's Git port the Session the bridge was opened for, by the
   expect(await refsAt(first!, { authorization: first!.authorization! })).toBe(200);
   expect(await refsAt(second!, { authorization: second!.authorization! })).toBe(200);
   expect(presented).toEqual(['agent-session-1', 'agent-session-2'].map((agentSession) => ({ credential: 'ahk_held', agentSession })));
+});
+
+it("listens for a Session's Git at a port the system gives to no outgoing connection", async () => {
+  const hosted = await hostKit();
+  await opened(hosted);
+  const env = await until(async () => (await hosted.adapterLog()).map((entry) => (entry.env ?? {}) as Record<string, string>).find((entry) => entry.HOUSE_BRIDGE !== undefined));
+  const [low, high] = (await readFile('/proc/sys/net/ipv4/ip_local_port_range', 'utf8')).trim().split(/\s+/u).map(Number) as [number, number];
+
+  const { port } = gitPort(env);
+
+  expect(port < low || port > high, `${port} is between ${low} and ${high}`).toBe(true);
 });
 
 it("runs a Session's Git in a repository found by its .git, and in a bare one only where the call names it", async () => {
