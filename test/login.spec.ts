@@ -220,6 +220,19 @@ it.each(['credential.json', 'disconnected.json'])(
   },
 );
 
+it.each(['credential.json', 'disconnected.json'])('reconnects the Environment %s records where --house names its Building with a slash', async (record) => {
+  const house = await startHouse();
+  const home = await temporaryHome();
+  await writeFile(join(home, record), JSON.stringify({ house: house.origin, environment: 'environment-one', credential: 'ahk_held' }));
+  serveLogin(house, 'environment-one', 'ahk_second');
+
+  const login = runKit(['login', '--house', `${house.origin}/`], { HOME: accountOf(home) });
+
+  expect(await login.exited).toBe(0);
+  expect(house.requests.filter((request) => request.path === '/kit').map((request) => request.body)).toMatchObject([{ act: 'existing_environment', environment_id: 'environment-one' }]);
+  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toEqual({ house: house.origin, environment: 'environment-one', credential: 'ahk_second' });
+});
+
 it('forgets the Environment House no longer holds even when the new login it starts is never confirmed', async () => {
   const house = await startHouse();
   const home = await temporaryHome();

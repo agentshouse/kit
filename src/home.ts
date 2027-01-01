@@ -161,8 +161,18 @@ export async function writeHome(name: string, value: unknown): Promise<void> {
   await rename(temporary, join(home, name));
 }
 
+export function buildingAt(address: string): string {
+  const origin = URL.parse(address)?.origin ?? 'null';
+  return origin === 'null' ? address : origin;
+}
+
+async function readBuildingIn<T extends { house: string }>(name: string): Promise<T | null> {
+  const held = await readHome<T>(name);
+  return held === null ? null : { ...held, house: buildingAt(held.house) };
+}
+
 export function readEnrolment(): Promise<Enrolment | null> {
-  return readHome<Enrolment>(ENROLMENT);
+  return readBuildingIn<Enrolment>(ENROLMENT);
 }
 
 export async function writeEnrolment(enrolment: Enrolment): Promise<void> {
@@ -172,7 +182,7 @@ export async function writeEnrolment(enrolment: Enrolment): Promise<void> {
 }
 
 export async function readBuilding(): Promise<string | null> {
-  return (await readHome<{ house: string }>(BUILDING))?.house ?? null;
+  return (await readBuildingIn(BUILDING))?.house ?? null;
 }
 
 export function writeBuilding(house: string): Promise<void> {
@@ -180,7 +190,7 @@ export function writeBuilding(house: string): Promise<void> {
 }
 
 export function readDisconnected(): Promise<Omit<Enrolment, 'credential'> | null> {
-  return readHome(DISCONNECTED);
+  return readBuildingIn(DISCONNECTED);
 }
 
 export function forgetDisconnected(): Promise<void> {

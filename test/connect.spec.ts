@@ -377,6 +377,36 @@ it('refuses an install naming another Building on an account whose Kit serves on
   expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ house: second.origin, environment: 'environment-two' });
 });
 
+it.each([
+  ['a slash typed', '', '/'],
+  ['a slash stored', '/', ''],
+  ['a slash typed and stored', '/', '/'],
+])('takes the Building an account is connected to for the same one with %s, and keeps its Environment', async (_slash, stored, typed) => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  await writeFile(join(home, 'credential.json'), JSON.stringify({ house: `${house.origin}${stored}`, environment: 'environment-one', credential: 'ahk_held' }));
+  accepts(house, 'ahk_held');
+
+  const ran = await connect(home, tools, ['--house', `${house.origin}${typed}`]);
+
+  expect(ran).toEqual({ status: 0, stdout: 'Kit connected for Environment environment-one.\n', stderr: '' });
+});
+
+it('stores the Building an install names with a slash as house login then stores it, without one', async () => {
+  const house = await servingHouse();
+  const home = await temporaryHome();
+  const tools = await supervision();
+  await tools.systemd();
+  expect(await connect(home, tools, ['--house', `${house.origin}/`])).toEqual({ status: 0, stdout: INSTALLED, stderr: '' });
+  serveLogin(house, 'environment-one', 'ahk_first');
+
+  expect(await houseLogin(home, tools)).toMatchObject({ status: 0, stderr: '' });
+
+  expect(JSON.parse(await readFile(join(home, 'credential.json'), 'utf8'))).toMatchObject({ house: house.origin, environment: 'environment-one' });
+});
+
 it('runs the Kit a restart started before any login once house login connects, and again after the next restart', async () => {
   const house = await servingHouse();
   const home = await temporaryHome();

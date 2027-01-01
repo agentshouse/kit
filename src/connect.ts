@@ -5,7 +5,7 @@ import { HouseRefusal, kitAct } from './api.ts';
 import { Unreached } from './hold.ts';
 import { KIT_RELEASE } from './harnesses.ts';
 import { otherAccountKit, takeOverEarlier } from './earlier.ts';
-import { kitHome, readDisconnected, readEnrolment, storedConfiguration, writeBuilding, writeConfiguration } from './home.ts';
+import { buildingAt, kitHome, readDisconnected, readEnrolment, storedConfiguration, writeBuilding, writeConfiguration } from './home.ts';
 import { DEFAULT_HOUSE, placeConnection } from './login.ts';
 import { kitTurnsLink, runningRelease } from './owner.ts';
 import { turnLink } from './placement.ts';
@@ -56,7 +56,7 @@ export async function connect(argv: string[]): Promise<void> {
   const first = stored === null && (await readDisconnected()) === null;
   const other = first ? otherAccountKit() : null;
   if (other !== null) throw new Error(`this computer's Kit runs as ${other}; run this command as ${other} to update it`);
-  const house = values.house ?? stored?.house ?? DEFAULT_HOUSE;
+  const house = buildingAt(values.house ?? stored?.house ?? DEFAULT_HOUSE);
   if (stored !== null && stored.house !== house) {
     throw new Error(`this account's Kit serves ${stored.house}; house logout disconnects it from there, then this command and house login connect it to ${house}`);
   }

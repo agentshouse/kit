@@ -13,7 +13,7 @@ import type { z } from 'zod';
 import { HouseRefusal, post, retrying } from './api.ts';
 import { placeAppGit } from './app-git.ts';
 import { writeCodexRule } from './harnesses.ts';
-import { forgetDisconnected, readBuilding, readDisconnected, readEnrolment, writeEnrolment } from './home.ts';
+import { buildingAt, forgetDisconnected, readBuilding, readDisconnected, readEnrolment, writeEnrolment } from './home.ts';
 import { refusalOf } from './refusals.ts';
 import { serviceManaged, startService, unsupervisedLine } from './supervisor.ts';
 import { placeSkills } from './skills.ts';
@@ -119,7 +119,7 @@ async function enrol(values: Chosen): Promise<{ house: string; environment: stri
   const held = await readEnrolment();
   const enrolled = held ?? (await readDisconnected());
   const building = await readBuilding();
-  const house = values.house ?? building ?? enrolled?.house ?? DEFAULT_HOUSE;
+  const house = buildingAt(values.house ?? building ?? enrolled?.house ?? DEFAULT_HOUSE);
   if (enrolled !== null && house !== enrolled.house && house !== building) {
     const steps = [...(held === null ? [] : ['house logout']), `house connect --house ${house}`, 'house login'];
     throw new Error(`this account's Kit is set up for ${enrolled.house}; to connect it to ${house}, run ${steps.join(', then ')}`);
