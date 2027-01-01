@@ -97,7 +97,7 @@ export async function allowHouseInCodex(path: string): Promise<void> {
   }
   await mkdir(rules, { recursive: true });
   const temporary = `${file}.${randomUUID()}`;
-  await writeFile(temporary, houseRule(houses));
+  await writeFile(temporary, houseRule(houses), { flush: true });
   await rename(temporary, file);
 }
 

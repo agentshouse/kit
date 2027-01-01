@@ -157,7 +157,7 @@ export async function writeHome(name: string, value: unknown): Promise<void> {
   const home = kitHome();
   await mkdir(home, { recursive: true, mode: 0o700 });
   const temporary = join(home, `${name}.${randomUUID()}`);
-  await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600, flush: true });
   await rename(temporary, join(home, name));
 }
 

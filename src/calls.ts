@@ -115,7 +115,7 @@ export class Calls {
 
   private save(): void {
     const temporary = `${this.path}.${process.pid}`;
-    writeFileSync(temporary, JSON.stringify(Object.fromEntries(this.results)), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify(Object.fromEntries(this.results)), { mode: 0o600, flush: true });
     renameSync(temporary, this.path);
   }
 }

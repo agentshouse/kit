@@ -61,7 +61,7 @@ export async function followRoot(records: string, from: string, to: string, kept
     const text = await readFile(path, 'utf8');
     const next = `${JSON.stringify(rewritten(JSON.parse(text), from, to, kept))}\n`;
     if (next.trim() === text.trim()) continue;
-    await writeFile(`${path}.new`, next, { mode: 0o600 });
+    await writeFile(`${path}.new`, next, { mode: 0o600, flush: true });
     await rename(`${path}.new`, path);
   }
 }

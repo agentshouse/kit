@@ -58,7 +58,7 @@ export async function replaceFile(file: string, text: string): Promise<void> {
   const target = await realpath(file).catch(() => file);
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}`;
-  await writeFile(temporary, text, { mode: 0o600 });
+  await writeFile(temporary, text, { mode: 0o600, flush: true });
   await rename(temporary, target);
 }
 

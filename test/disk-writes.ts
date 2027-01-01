@@ -13,7 +13,12 @@ function noted(entry: Record<string, unknown>): void {
 }
 
 const { open, writeFile, rename } = promises;
-const { createWriteStream } = files;
+const { createWriteStream, writeFileSync, renameSync } = files;
+
+function placed(path: unknown, options: unknown): void {
+  noted({ wrote: path });
+  if ((options as { flush?: boolean } | undefined)?.flush === true) noted({ synced: path });
+}
 
 promises.open = (async (...args: Parameters<typeof open>) => {
   const handle = await open(...args);
@@ -23,13 +28,23 @@ promises.open = (async (...args: Parameters<typeof open>) => {
 
 promises.writeFile = (async (...args: Parameters<typeof writeFile>) => {
   await writeFile(...args);
-  if (typeof args[0] === 'string') noted({ wrote: args[0] });
+  if (typeof args[0] === 'string') placed(args[0], args[2]);
 }) as typeof writeFile;
 
 promises.rename = (async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
   await rename(from, to);
   noted({ renamed: String(from), to: String(to) });
 }) as typeof rename;
+
+files.writeFileSync = ((...args: Parameters<typeof writeFileSync>) => {
+  writeFileSync(...args);
+  if (typeof args[0] === 'string' && args[0] !== log) placed(args[0], args[2]);
+}) as typeof writeFileSync;
+
+files.renameSync = ((from: Parameters<typeof renameSync>[0], to: Parameters<typeof renameSync>[1]) => {
+  renameSync(from, to);
+  noted({ renamed: String(from), to: String(to) });
+}) as typeof renameSync;
 
 files.createWriteStream = ((...args: Parameters<typeof createWriteStream>) => {
   noted({ wrote: String(args[0]) });

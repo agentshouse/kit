@@ -152,7 +152,7 @@ async function relocate(earlier: Earlier): Promise<void> {
     const settings = join(folder, 'kit.json');
     const stored = JSON.parse((await readFile(settings, 'utf8').catch(() => null)) ?? '{}') as Record<string, unknown>;
     if (stored.workspace === undefined) {
-      await writeFile(`${settings}.new`, `${JSON.stringify({ ...stored, workspace })}\n`, { mode: 0o600 });
+      await writeFile(`${settings}.new`, `${JSON.stringify({ ...stored, workspace })}\n`, { mode: 0o600, flush: true });
       await rename(`${settings}.new`, settings);
     }
   }

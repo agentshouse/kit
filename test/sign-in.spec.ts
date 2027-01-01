@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { updatesRun } from './harness.ts';
 import { DEVICE_LOGINS } from './device-login.ts';
+import { DISK_WRITES, stopAfter } from './disk.ts';
 import { idOf, settle, until, without } from './double.ts';
 import { hostKit, lastCall, signIn, userBin, type Hosted, type Hosting } from './environment.ts';
-import { accountOf, alive, filesUnder, temporaryHome } from './kit.ts';
+import { accountOf, alive, filesUnder, temporaryDirectory, temporaryHome } from './kit.ts';
 import type { Started } from './started.ts';
 
 interface Hold {
@@ -407,8 +408,8 @@ function keyCeremony(name: string) {
   };
 }
 
-async function signingInByKey(kind: string, endpoint: string, prepare: (account: string) => Promise<void> = async () => undefined) {
-  const hosted = await hostKit([{ harness: kind }], { prepare: (home) => prepare(accountOf(home)), signedIn: false });
+async function signingInByKey(kind: string, endpoint: string, prepare: (account: string) => Promise<void> = async () => undefined, hosting: Hosting = {}) {
+  const hosted = await hostKit([{ harness: kind }], { ...hosting, prepare: (home) => prepare(accountOf(home)), signedIn: false });
   const holds: Hold[] = [];
   hosted.house.route('POST', '/kit/secret-inputs/await', (request) => {
     holds.push({ subject: idOf(request, 'subject'), body: without(request, 'subject') });
@@ -457,6 +458,21 @@ it('writes the API key a sign-in by key collects as the bearer token for the end
     agents: [{ kind: 'claude-agent-acp', signed_in: true, api_key: true, provider: 'openrouter.ai' }],
   });
   await keptNowhere(hosted);
+});
+
+it("replaces its own records and an AI's settings only with a file whose bytes are on disk", async () => {
+  const writes = join(await temporaryDirectory(), 'writes.jsonl');
+  const { hosted, call } = await signingInByKey('claude-agent-acp', ENDPOINT, undefined, { node: ['--import', DISK_WRITES], environment: { KIT_DISK_WRITES: writes } });
+  expect(await hosted.result(call)).toEqual({});
+  const skills = { input_id: 'settings-1', session_id: null, agent_id: null, harness_session_id: null, kind: 'settings', skills: [] };
+  hosted.call(skills);
+  expect(await hosted.result('settings-1')).toMatchObject({ settings: { skills: [] } });
+  await hosted.restart();
+
+  const account = accountOf(hosted.home);
+  const { placed, emptied } = await stopAfter(writes);
+  expect(placed).toEqual(expect.arrayContaining([join(account, '.claude', 'settings.json'), join(hosted.home, 'kit.json'), join(hosted.home, 'launchers', 'codex')]));
+  expect(emptied.filter((path) => path.startsWith(`${account}/`))).toEqual([]);
 });
 
 it('writes a key with an empty endpoint into Claude Code’s user settings for Claude’s own endpoint, and reports it on a key and no other provider', async () => {

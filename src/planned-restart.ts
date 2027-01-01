@@ -41,7 +41,7 @@ function recordPath(): string {
 
 function written(): void {
   const temporary = `${recordPath()}.${process.pid}`;
-  writeFileSync(temporary, handedOver.length === 0 ? '' : JSON.stringify(handedOver), { mode: 0o600 });
+  writeFileSync(temporary, handedOver.length === 0 ? '' : JSON.stringify(handedOver), { mode: 0o600, flush: true });
   renameSync(temporary, recordPath());
 }
 

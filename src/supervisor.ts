@@ -122,7 +122,7 @@ function plistText(): string {
 async function define(path: string, text: string): Promise<boolean> {
   if ((await readFile(path, 'utf8').catch(() => null)) === text) return false;
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(`${path}.new`, text);
+  await writeFile(`${path}.new`, text, { flush: true });
   await rename(`${path}.new`, path);
   return true;
 }
