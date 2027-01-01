@@ -29,6 +29,7 @@ export interface Answer {
   headers?: Record<string, string>;
   file?: string;
   partial?: Buffer;
+  cut?: boolean;
   drop?: boolean;
 }
 
@@ -301,7 +302,9 @@ export async function startHouse(tls?: Certificate): Promise<House> {
       }
       if (answer.partial !== undefined) {
         response.writeHead(answer.status ?? 200, { 'content-type': 'application/octet-stream', 'content-length': answer.partial.length * 2 });
-        response.write(answer.partial);
+        response.write(answer.partial, () => {
+          if (answer.cut === true) response.destroy();
+        });
         return;
       }
       if (answer.bytes !== undefined) {

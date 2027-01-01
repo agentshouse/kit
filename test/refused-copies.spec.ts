@@ -524,7 +524,9 @@ async function readRefused(hosted: Hosted, room: Room, seconds: number): Promise
 async function readsFailed(hosted: Hosted, before: Room, rooms: readonly Room[], answer: ToolResult | null): Promise<void> {
   const info = hosted.tools.info!;
   const answered = Promise.withResolvers<void>();
-  let failed = 0;
+  const sent = answer === null ? 4 : 1;
+  const asked = new Map<unknown, number>();
+  const failed = () => [...asked.values()].filter((times) => times >= sent).length;
   hosted.tools.info = async (args, request) => {
     if (args.path === before.root) {
       // Half a second is ample for the Kit to write what it was answered.
@@ -532,14 +534,14 @@ async function readsFailed(hosted: Hosted, before: Room, rooms: readonly Room[],
       return info(args, request);
     }
     await answered.promise;
-    failed++;
+    asked.set(args.path, (asked.get(args.path) ?? 0) + 1);
     return answer!;
   };
   hosted.house.connections.at(-1)!.close(1012, 'deploy');
-  await until(() => failed > 2 || undefined, 20_000);
+  await until(() => failed() > 2 || undefined, 20_000);
   // Half a second is ample for the answers to reach the Kit.
   await delay(500);
-  expect(failed).toBeLessThan(rooms.length + 1);
+  expect([...asked.values()].reduce((sum, times) => sum + times, 0)).toBeLessThan(rooms.length * sent + 1);
   hosted.tools.info = info;
 }
 

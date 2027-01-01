@@ -58,14 +58,14 @@ export function unsent(error: unknown): boolean {
 // A request whose connection failed before any answer is sent again after half a second, one second and two seconds, so a connection dropped or refused on the way is outlasted before the step that sent it fails.
 export const UNANSWERED_WAITS_MS = [500, 1_000, 2_000];
 
-export async function resent<T>(unanswered: string, send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function resent<T>(unanswered: string | null, send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await send();
     } catch (error) {
       const wait = UNANSWERED_WAITS_MS[attempt];
       if (wait === undefined || !resendable(error)) throw error;
-      process.stderr.write(`kit: ${unanswered}: ${error.message}; Kit sends it again\n`);
+      if (unanswered !== null) process.stderr.write(`kit: ${unanswered}: ${error.message}; Kit sends it again\n`);
       await delay(wait, undefined, { signal });
     }
   }

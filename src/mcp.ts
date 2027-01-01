@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseDocument } from 'yaml';
 import { retryDelay } from './api.ts';
 import { KIT_RELEASE } from './harnesses.ts';
-import { carried, doubled, retryAt } from './hold.ts';
+import { carried, doubled, resent, retryAt, Unreached } from './hold.ts';
 import { readEnrolment } from './home.ts';
 import { operationId } from './operation.ts';
 import { busyWait, namedWait, refusalOf, retryable, type Refusal } from './refusals.ts';
@@ -114,7 +114,10 @@ export async function callHouse(origin: string, credential: string, message: Mes
     signal: sending.signal,
   });
   const admits = retryAt(answer.headers.get('retry-after'));
-  return { status: answer.status, text: await answer.text(), ...(admits === null ? {} : { admits }) };
+  const text = await answer.text().catch((error: unknown) => {
+    throw error instanceof TypeError ? new Unreached(error) : error;
+  });
+  return { status: answer.status, text, ...(admits === null ? {} : { admits }) };
 }
 
 export function unconfirmed(status: number): string {
@@ -125,7 +128,7 @@ export async function environmentCall(message: Message, operation = message.meth
   const enrolment = await readEnrolment();
   if (enrolment === null) throw new Error(UNCONNECTED);
   throughProxy();
-  const answer = await callHouse(enrolment.house, enrolment.credential, message, { operation }).catch(() => {
+  const answer = await resent(null, () => callHouse(enrolment.house, enrolment.credential, message, { operation })).catch(() => {
     throw new Unsettled(UNREACHABLE);
   });
   if (answer.status === 200) return answer.text;

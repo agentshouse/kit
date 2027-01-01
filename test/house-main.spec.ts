@@ -95,6 +95,21 @@ it("sends a Tool call outside a Session to House's root under the Kit credential
   expect(params._meta).not.toHaveProperty(FUNCTION_RUN_META_KEY);
 });
 
+it.each([
+  ['before its answer', { drop: true }],
+  ['in the middle of its answer', { partial: Buffer.from('{"jsonrpc"'), cut: true }],
+])('sends a Tool call outside a Session again as the same operation where its connection drops %s', async (_when, dropped) => {
+  const house = await startHouse();
+  const home = await connected(house);
+  house.route('POST', '/', ({ body }) => (house.requests.length === 1 ? dropped : { body: { jsonrpc: '2.0', id: (body as { id: string }).id, result: shelled('found') } }));
+
+  const ran = await runHouse(home, ['search', '{"query":"invoice"}']);
+
+  expect(ran).toEqual({ status: 0, stdout: 'found\n', stderr: '' });
+  const operations = house.requests.map(({ body }) => (body as McpCall).params._meta['agents.house/agent-operation']);
+  expect(operations).toEqual([expect.any(String), operations[0]]);
+});
+
 it("reads a Tool's arguments from stdin after -, so an update larger than one Linux argument holds reaches House whole", async () => {
   const house = await startHouse();
   const home = await connected(house);
