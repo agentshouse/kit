@@ -1430,7 +1430,6 @@ export class LocalCopies {
     return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
   }
 
-  // What the Room changed or moved while it was fetched is listed again, and each file is asked for once at one path and revision.
   private async attachmentsInto(key: string, caller: Caller, lacking: Lacking | null, failed: Failures): Promise<{ placed: number; revised: string[] }> {
     const asked = new Set<string>();
     let placed = 0;
@@ -1896,7 +1895,6 @@ export class LocalCopies {
     return withLines(forwarded, lines);
   }
 
-  // A Room's folder takes its new name only once a pass brings it, so the names House gave last come first.
   private recordedRoom(named: string): string | null {
     const given = [...(this.reached ?? [])].find(([, handle]) => handle === named)?.[0];
     if (given !== undefined) return given;

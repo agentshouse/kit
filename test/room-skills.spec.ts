@@ -251,6 +251,20 @@ it("keeps the skills a Room's folder holds, a changed and a dropped one among th
   expect(await recorded(notes)).toEqual(record([OWNED, SECOND], [OWNED, SECOND], 2));
 });
 
+it("holds a skill under its new name alone once only the case of its name changed", async () => {
+  const { hosted, rooms, notes } = await staged({}, [{ name: 'Weekly-Review', own: true, files: OWNED_FILES }]);
+  await rooms.download([notes]);
+
+  notes.approved = 2;
+  notes.skills = [owned(EDITED_FILES)];
+  noticed(hosted, notes);
+  await holds(notes.repository, OWNED, EDITED_FILES);
+  await recordedWhole(notes);
+
+  for (const skills of FOLDERS) expect(await readdir(join(notes.repository, skills))).toEqual([OWNED]);
+  expect(await recorded(notes)).toEqual(record([OWNED], [OWNED], 2));
+});
+
 it("rewrites the skills in every Room's folder, the one a Run works in among them, when house settings changes the Environment's skills, a name the Environment now holds going and one it no longer holds coming back", async () => {
   const { hosted, rooms, notes } = await staged({}, [{ name: SECOND, files: {} }, owned()]);
   await rooms.download([notes]);

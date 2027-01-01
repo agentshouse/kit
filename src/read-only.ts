@@ -1,4 +1,4 @@
-import { chmodSync, renameSync, statSync, type Dirent } from 'node:fs';
+import { chmodSync, lstatSync, renameSync, statSync, type Dirent } from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { roomsFolder } from './home.ts';
@@ -141,16 +141,11 @@ export interface Exchange {
   aside: string;
 }
 
-// Folders that change places in one run of renames, so whoever looks finds all the earlier ones or all the new ones.
 export async function exchanged(changes: readonly Exchange[]): Promise<void> {
   const marked = new Set<string>();
-  const standing = new Set<string>();
   const writable = (path: string) => (asRoot() ? Promise.resolve() : permitted(path, (mode) => mode | OWNER_WRITES, false));
   for (const { target, source } of changes) {
-    if ((await present(target)) !== null) {
-      standing.add(target);
-      await writable(target);
-    }
+    await writable(target);
     if (source === null) continue;
     await folderMade(dirname(target));
     await lifted(dirname(target), async (under) => {
@@ -164,7 +159,7 @@ export async function exchanged(changes: readonly Exchange[]): Promise<void> {
   const lifts = [...new Set(changes.flatMap(({ target, aside }) => [dirname(target), dirname(aside)]))].filter(lift);
   try {
     for (const { target, source, aside } of changes) {
-      if (standing.has(target)) renameSync(target, aside);
+      if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) renameSync(target, aside);
       if (source !== null) renameSync(source, target);
       left.shift();
     }

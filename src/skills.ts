@@ -298,6 +298,10 @@ async function emptiedSkillFolders(folder: string): Promise<void> {
   }
 }
 
+function sameFolder(one: string, other: string): boolean {
+  return one.toLowerCase() === other.toLowerCase();
+}
+
 export async function placeRoomSkills(
   folder: string,
   staging: string,
@@ -307,11 +311,15 @@ export async function placeRoomSkills(
 ): Promise<string[]> {
   const placed: Skill[] = [];
   for (const skill of skills) {
-    const taken = written.includes(skill.name) ? [] : await Promise.all(roomSkillFolders(folder, skill.name).map(present));
+    const taken = written.some((name) => sameFolder(name, skill.name)) ? [] : await Promise.all(roomSkillFolders(folder, skill.name).map(present));
     if (!taken.includes(true)) placed.push(skill);
   }
   const names = placed.map(({ name }) => name);
-  const changes: Exchange[] = [];
+  const dropping = (gone: readonly string[]): Exchange[] =>
+    gone.flatMap((name) => roomSkillFolders(folder, name).map((target) => ({ target, source: null, aside: `${staging}${randomUUID()}` })));
+  const gone = written.filter((name) => !names.includes(name));
+  const renamed = gone.filter((name) => names.some((one) => sameFolder(one, name)));
+  const changes = dropping(renamed);
   for (const { name, place } of placed) {
     for (const target of roomSkillFolders(folder, name)) {
       const source = `${staging}${randomUUID()}`;
@@ -319,9 +327,7 @@ export async function placeRoomSkills(
       changes.push({ target, source, aside: `${staging}${randomUUID()}` });
     }
   }
-  for (const name of written.filter((one) => !names.includes(one))) {
-    for (const target of roomSkillFolders(folder, name)) changes.push({ target, source: null, aside: `${staging}${randomUUID()}` });
-  }
+  changes.push(...dropping(gone.filter((name) => !renamed.includes(name))));
   await record([...new Set([...written, ...names])]);
   await exchanged(changes);
   await emptiedSkillFolders(folder);
