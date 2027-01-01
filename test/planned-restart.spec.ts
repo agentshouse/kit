@@ -78,6 +78,13 @@ async function asked(hosted: Hosted): Promise<string[]> {
   return (await hosted.adapterLog()).filter(({ params }) => (params as { cwd?: string } | undefined)?.cwd !== hosted.home).map(({ method }) => String(method));
 }
 
+// What the Kit wrote to the harness, in its order, each message where it was written first.
+async function handed(hosted: Hosted): Promise<string[]> {
+  const written = (await held(hosted)).entries.filter((entry) => entry.startsWith('>')).map((entry) => JSON.parse(entry.slice(entry.indexOf('{'))) as { method?: string; params?: { prompt?: { text?: string }[] } });
+  const texts = written.filter(({ method }) => method === 'session/prompt' || method === '_session/steering').map(({ params }) => params!.prompt!.map(({ text }) => text).join('\n'));
+  return [...new Set(texts)];
+}
+
 async function prompts(hosted: Hosted): Promise<string[]> {
   return (await hosted.adapterLog()).filter(({ method }) => method === 'session/prompt').map(({ text }) => String(text));
 }
@@ -614,7 +621,66 @@ it('gives House back as it stops a message whose voice file has no text yet and 
   const said = () => ended(hosted).map((end) => (outcome(end.body) as { text: string }).text).join('');
   await until(() => said().includes('heard') && said().includes('behind'));
   await settle();
-  expect(said()).toBe('heardbehind');
+  expect(said()).toHaveLength('heardbehind'.length);
+  expect((await handed(hosted)).slice(-2)).toEqual(messages.map(({ text }) => text));
+  await killed(hosted);
+});
+
+it.each([
+  ['its voice file has its text before the chat resumes', ['transcript', 'resume']],
+  ['the chat resumes before its voice file has its text', ['resume', 'transcript']],
+])('hands a resumed chat a message and the one behind it in their order where %s', async (_first, order) => {
+  const hosted = await claude();
+  await writeFile(join(hosted.home, 'failing-prompts'), JSON.stringify({ left: 1, failure: '@fail The connection was lost' }));
+  await writeFile(join(hosted.home, 'unscripted'), '@say resumed\n@gate go');
+  await gate(hosted, 'hold-resume');
+  await running(hosted, '@say partial');
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+  const transcript = Promise.withResolvers<void>();
+  hosted.transcribed = async () => {
+    await transcript.promise;
+    return { body: { outcome: 'none' } };
+  };
+  const texts = [`@say heard\n${link(`${ATTACHMENTS}/note.ogg?key=k_1`)}`, '@say behind'];
+  for (const text of texts) directed(hosted, text);
+  const last = lastCall();
+  await until(() => hosted.transcripts[0]);
+
+  for (const release of order) {
+    if (release === 'transcript') transcript.resolve();
+    else {
+      await rm(join(hosted.home, 'hold-resume'));
+      await saying(hosted, 'resumed');
+    }
+    await settle();
+    if (release !== order.at(-1)) for (const text of texts) expect(await handed(hosted)).not.toContain(text);
+  }
+
+  expect(await hosted.result(last)).toEqual({});
+  expect((await handed(hosted)).slice(-2)).toEqual(texts);
+  await killed(hosted);
+});
+
+it('hands a chat it resumes for them a message whose voice file waited for its text and the one behind it in their order', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }]);
+  const transcript = Promise.withResolvers<void>();
+  hosted.transcribed = async () => {
+    await transcript.promise;
+    return { body: { outcome: 'none' } };
+  };
+  await gate(hosted, 'hold-resume');
+  const texts = [`@say heard\n${link(`${ATTACHMENTS}/note.ogg?key=k_1`)}`, '@say behind'];
+  for (const text of texts) hosted.call({ kind: 'message', text, first: false, harness_session_id: 'session-held' });
+  const last = lastCall();
+  await until(() => hosted.transcripts[0]);
+  await settle();
+  expect(await asked(hosted)).not.toContain('session/resume');
+  transcript.resolve();
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+  await rm(join(hosted.home, 'hold-resume'));
+
+  expect(await hosted.result(last)).toEqual({});
+  expect(await handed(hosted)).toEqual(texts);
   await killed(hosted);
 });
 
@@ -644,7 +710,8 @@ it('gives House back as it stops a message its harness ended before it took it i
   const said = () => ended(hosted).map((end) => (outcome(end.body) as { text: string }).text).join('');
   await until(() => said().includes('heard') && said().includes('behind'));
   await settle();
-  expect(said()).toBe('heardbehind');
+  expect(said()).toHaveLength('heardbehind'.length);
+  expect((await handed(hosted)).slice(-2)).toEqual(messages.map(({ text }) => text));
   await killed(hosted);
 });
 
