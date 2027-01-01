@@ -1,5 +1,5 @@
 import { KIT_WAITED_RUNS_MAX, type KitRunState } from '@agentshouse/kit-wire';
-import { apply, create, HOUSE_MODEL_DECLARATION, readTypes, serialize, writeRoomPath, type Change } from '@agentshouse/mdmodel';
+import { apply, create, definitionAt, HOUSE_ROOM_TYPES, HOUSE_TYPED_PATHS, serialize, writeRoomPath, type Change } from '@agentshouse/mdmodel';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { createInterface } from 'node:readline';
 import { text as textOf } from 'node:stream/consumers';
@@ -26,12 +26,6 @@ const BRIEF_FIELDS = ['repository', 'code', 'branch', 'worktree_path'] as const;
 const ENTRY_KEYS: ReadonlySet<string> = new Set(['room', 'agent_function_id', 'payload', ...BRIEF_FIELDS]);
 
 const BY_ID = `name its Agent Function by its id in "agent_function_id", which house agent '{"op":"room_agents","room":"<handle>"}' lists`;
-
-const { repository, code, branch, worktree_path } = HOUSE_MODEL_DECLARATION['house-run'].properties;
-
-const STARTED_RUN = readTypes(
-  JSON.stringify({ run: { properties: { agent_function: { title: 'Agent function', type: 'string' }, no_room: { title: 'No Room', type: 'boolean' }, repository, code, branch, worktree_path } } }),
-).types.run;
 
 export const ENDS: ReadonlySet<KitRunState> = new Set(['idle', 'failed', 'stopped', 'not_started', 'declined', 'withdrawn', 'deleted', 'unreadable']);
 
@@ -180,15 +174,16 @@ function written(at: Date): string {
   return at.toISOString().slice(0, 19).replace('T', '-').replaceAll(':', '');
 }
 
-function documentText(entry: Entry): string {
-  const blank = create(undefined, STARTED_RUN);
+function documentText(path: string, entry: Entry): string {
+  const definition = definitionAt(HOUSE_ROOM_TYPES, path, HOUSE_TYPED_PATHS)(undefined);
+  const blank = create(undefined, definition);
   const changes: Change[] = [
     { kind: 'field', name: 'agent_function', value: entry.agent_function_id, prior: undefined },
     ...(entry.room === undefined ? [{ kind: 'field' as const, name: 'no_room', value: true, prior: undefined }] : []),
     ...BRIEF_FIELDS.flatMap((name): Change[] => (entry[name] === undefined ? [] : [{ kind: 'field', name, value: entry[name], prior: blank.fields[name] }])),
     ...(entry.payload === undefined || entry.payload === '' ? [] : [{ kind: 'text' as const, value: entry.payload, prior: '' }]),
   ];
-  const applied = apply(blank, changes, STARTED_RUN);
+  const applied = apply(blank, changes, definition);
   if (applied.outcome === 'refuse') throw new Error(`${applied.refusal.rule}${applied.refusal.location === undefined ? '' : ` at ${applied.refusal.location}`}`);
   return serialize(applied.document);
 }
@@ -219,10 +214,10 @@ async function namesOfAgents(asking: Asking): Promise<Names> {
 
 async function writtenRun(entry: Entry, room: string, folder: string, asking: Asking, tried: Map<string, number>): Promise<string> {
   const name = written(new Date());
-  const content = documentText(entry);
   const stamp = writeRoomPath({ handle: room, path: `house/agent-runs/${folder}/${name}` });
   for (let clash = (tried.get(stamp) ?? 0) + 1; ; clash++) {
     const path = `house/agent-runs/${folder}/${clash === 1 ? name : `${name}-${clash}`}.md`;
+    const content = documentText(path, entry);
     try {
       const answer = answerDocument<{ results: { path: string }[] }>(
         await asking.call('update', { changes: [{ op: 'write', path: writeRoomPath({ handle: room, path }), content }] }),
