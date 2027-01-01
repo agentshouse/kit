@@ -225,7 +225,7 @@ async function download(args: string[]): Promise<string> {
   await downloaded(
     async () => {
       const file = fileInfo(await called('info', selected));
-      if (file === null) throw new Error(`${String(selected.path)} holds no binary file; shell reads its text`);
+      if (file === null) throw new Error(`${String(selected.path)} holds no binary file; ${String(selected.path).includes('?key=') ? 'house info prints' : 'shell reads'} its text`);
       return file;
     },
     async (url) => {

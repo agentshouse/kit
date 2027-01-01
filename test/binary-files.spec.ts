@@ -212,6 +212,18 @@ it('refuses a download of a document whose info answer pages its revisions as on
   expect(existsSync(target)).toBe(false);
 });
 
+it('refuses a download of a linked Markdown document, naming the call that prints it, and writes nothing', async () => {
+  const { hosted } = await copied();
+  const link = 'rooms/r_8k2m/house/attachments/plan.md?key=d_1.a';
+  hosted.tools.info = () => ({ content: [{ type: 'text', text: `kind: document\npath: ${link}\nbytes: 7\nmedia_type: text/markdown\nsha256: ${digest(Buffer.from('# Plan\n'))}\n# Plan\n` }] });
+  const target = join(hosted.workingDirectory, 'plan.copy');
+
+  const text = await house(hosted, hosted.workingDirectory, 'download', JSON.stringify({ path: link, file: target }));
+
+  expect(text).toEqual({ status: 1, stdout: '', stderr: `house: ${link} holds no binary file; house info prints its text\n` });
+  expect(existsSync(target)).toBe(false);
+});
+
 it('copies and downloads a Room holding attachments with no byte read, recording each as skipped, and so does a second Local copy', async () => {
   const hosted = await hostKit();
   const rooms = serveRooms(hosted);
