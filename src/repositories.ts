@@ -81,7 +81,7 @@ export function listedRef(document: string | null, url: string): string | null {
   const fields = (front === null ? null : parse(front, { schema: 'failsafe' })) as { repositories?: unknown } | null;
   const entries = Array.isArray(fields?.repositories) ? (fields.repositories as unknown[]) : [];
   const entry = entries.find((one): one is { url: string; ref?: unknown } => typeof one === 'object' && one !== null && (one as { url?: unknown }).url === url);
-  if (entry === undefined) throw new PlaceRefused(`the Room's ${REPOSITORIES} lists no repository ${url}`);
+  if (entry === undefined) throw new PlaceRefused(`the Room’s ${REPOSITORIES} lists no repository ${url}`);
   const ref = entry.ref ?? '';
   if (typeof ref !== 'string') throw unnamed(url);
   return ref === '' ? null : ref;

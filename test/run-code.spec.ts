@@ -248,10 +248,10 @@ it("leaves a Run not started, naming the cause, where its clone is missing or it
   });
   expect(await opened(hosted, 2, notes, 'imp-2', { url: elsewhere, code: { kind: 'main' } })).toEqual({ refused: `${clone} is not a clone of ${elsewhere}` });
   expect(await opened(hosted, 3, notes, 'imp-3', { url: app.url, code: worktree() })).toEqual({
-    refused: `the Room's settings/repositories.md lists no repository ${app.url}`,
+    refused: `the Room’s settings/repositories.md lists no repository ${app.url}`,
   });
   expect(await opened(hosted, 4, garden, 'imp-4', { url: app.url, code: worktree() })).toEqual({
-    refused: "this Environment does not reach the Run's Room, so Kit has no folder to start it in",
+    refused: 'the Agent’s server does not reach this Run’s Room',
   });
   listed(hosted, listing([{ url: app.url, ref: 'nowhere' }]));
   expect(await opened(hosted, 5, notes, 'imp-5', { url: app.url, code: worktree() })).toEqual({ refused: expect.stringContaining("couldn't find remote ref refs/heads/nowhere") });
@@ -295,7 +295,7 @@ it("refuses with a Run's open the messages that wait on it, and starts a later m
   });
   list.resolve(shelled(listing([{ url: 'https://example.com/acme/other' }])));
 
-  const refused = { refused: `the Room's settings/repositories.md lists no repository ${app.url}` };
+  const refused = { refused: `the Room’s settings/repositories.md lists no repository ${app.url}` };
   for (const call of [open, brief, second]) expect(await hosted.result(call)).toEqual(refused);
   listed(hosted, listing([{ url: 'https://example.com/acme/other' }]));
   expect(await hosted.result(say())).toEqual(refused);

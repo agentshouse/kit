@@ -93,7 +93,7 @@ const UNWRITTEN = 'unwritten';
 const NOTHING_NEW = 'Nothing new from House.';
 const NEXT = 'the next download';
 const RECORDS = 'rooms';
-const unreached = (what: string) => `this Environment does not reach the ${what}'s Room, so Kit has no folder to start it in`;
+const unreached = (what: 'chat' | 'Run') => `the Agent’s server does not reach this ${what}’s Room`;
 // A copy an earlier Kit kept whose conversion failed is tried again no sooner than a minute later, since each try reads its Room whole from House.
 const CONVERSION_WAIT_MS = MINUTE_MS;
 // Each further failure in a row doubles that wait up to an hour, so a conversion House keeps refusing reads its Room at most once an hour.
@@ -2312,7 +2312,7 @@ export class LocalCopies {
 
   private async listed(room: string | null, url: string, read: Reader, readBy: number): Promise<string | null> {
     const reached = room === null ? null : await this.reachedRoom(room, readBy);
-    if (reached === null) throw new PlaceRefused(`this Environment does not reach the Run's Room, so Kit cannot read its ${REPOSITORIES}`);
+    if (reached === null) throw new PlaceRefused(unreached('Run'));
     return listedRef(await read(`${rootOf(reached.room_handle)}/${REPOSITORIES}`), url);
   }
 

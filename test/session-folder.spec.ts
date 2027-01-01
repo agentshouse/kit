@@ -275,7 +275,7 @@ it("starts a chat and a Run of a Room below the Keep level each in a folder of i
   await opened(hosted, 3, notes);
   await opened(hosted, 4, null);
   hosted.call({ kind: 'open', session_id: 'agent-session-5', agent_id: 'agent-5', room_ref: elsewhere.ref, name: 'chat-5' });
-  expect(await hosted.result(lastCall())).toMatchObject({ refused: "this Environment does not reach the chat's Room, so Kit has no folder to start it in" });
+  expect(await hosted.result(lastCall())).toMatchObject({ refused: 'the Agent’s server does not reach this chat’s Room' });
 
   const [chat, run] = [ownFolder(hosted, 'chat-1', 'garden'), ownFolder(hosted, 'digest-1', 'garden')];
   const alone = join(hosted.workspace, 'sessions', 'chat-4');
@@ -608,7 +608,7 @@ it("refuses at once to resume a Session whose Room's folder is gone and whose Ro
 
   hosted.call({ kind: 'message', session_id: 'agent-session-1', agent_id: 'agent-1', text: '@say again', first: false, harness_session_id: session });
 
-  expect(await hosted.result(lastCall())).toMatchObject({ refused: "this Environment does not reach the chat's Room, so Kit has no folder to start it in" });
+  expect(await hosted.result(lastCall())).toMatchObject({ refused: 'the Agent’s server does not reach this chat’s Room' });
   expect(await logged(hosted, 'session/resume')).toEqual([]);
 });
 
