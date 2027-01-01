@@ -501,7 +501,7 @@ class AgentSession {
   readonly background = new Map<string, Background>();
   readonly jobs: Map<string, HeldJob>;
   latest: Turn | null = null;
-  readonly early: JobEvent[] = [];
+  readonly early: Event[] = [];
   opening: Bridge | null = null;
   steering: Steering | null = null;
   entering: Entering | null = null;
@@ -2286,6 +2286,10 @@ export class AgentSessions {
   }
 
   private event(agentSession: AgentSession, event: Event): void {
+    if (this.tooEarly(agentSession, event)) {
+      agentSession.early.push(event);
+      return;
+    }
     switch (event.kind) {
       case 'started':
         this.started(agentSession);
@@ -2332,6 +2336,13 @@ export class AgentSessions {
     this.apply(agentSession, this.started(agentSession), event);
   }
 
+  private tooEarly({ turn, latest, early }: AgentSession, event: Event): boolean {
+    if (turn !== null || latest !== null || (event.kind !== 'call' && event.kind !== 'said')) return false;
+    if (event.kind === 'call' && event.uncalled === true) return true;
+    const of = event.kind === 'said' ? event.key : event.parent;
+    return early.some((held) => held.kind === 'call' && held.key === of);
+  }
+
   private hears(turn: Turn): void {
     const taken = turn.taken;
     turn.taken = null;
@@ -2354,22 +2365,21 @@ export class AgentSessions {
   }
 
   // A sub-agent's calls count only in the turn that holds the call that started it, and a call's later changes only in the turn that counted it.
-  private called(agentSession: AgentSession, { key, parent, first, call }: CallEvent): void {
+  private called(agentSession: AgentSession, { key, parent, first, call, uncalled }: CallEvent): void {
     const turn = agentSession.turn;
-    if (call === null) return;
     if (!first) {
       if (turn?.content.holds(key)) turn.content.call(key, parent, call);
       return;
     }
-    if (parent !== null) {
-      turn?.content.call(key, parent, call);
+    if (parent !== null || uncalled === true) {
+      turn?.content.call(key, parent, call, uncalled);
       return;
     }
     this.started(agentSession).content.call(key, null, call);
   }
 
-  private subagent(agentSession: AgentSession, { key, parent, first, call, subagent }: CallEvent): void {
-    const starting = parent === null ? (agentSession.turn ?? (call === null ? agentSession.latest : null))?.background : agentSession.background.get(parent);
+  private subagent(agentSession: AgentSession, { key, parent, first, subagent, uncalled }: CallEvent): void {
+    const starting = parent === null ? (agentSession.turn ?? (uncalled === true ? agentSession.latest : null))?.background : agentSession.background.get(parent);
     if (first && parent !== null) starting?.worked(parent);
     if (subagent === null) return;
     this.stands(agentSession, key, subagent);

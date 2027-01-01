@@ -41,6 +41,9 @@ const grokSubagent: Start = (id) => [
   update({ sessionUpdate: 'tool_call', toolCallId: id, title: 'Read the specs', status: 'pending', rawInput: { description: id }, _meta: { 'x.ai/tool': { name: 'spawn_subagent', kind: 'task' } } }),
   grokNotified({ sessionUpdate: 'subagent_spawned', subagent_id: `agent-${id}`, child_session_id: `$SESSION-${id}`, description: id, subagent_type: 'general' }),
 ];
+const grokWorkflowSubagent: Start = (id) => [
+  grokNotified({ sessionUpdate: 'subagent_spawned', subagent_id: id, child_session_id: `$SESSION-${id}`, description: 'agent-1', subagent_type: 'general', workflow_run_id: 'wf-1' }),
+];
 
 async function running(hosted: Hosted, lines: string[]): Promise<string> {
   hosted.call({ kind: 'message', text: [...lines, '@say works', '@gate go', '@say on'].join('\n'), first: false });
@@ -82,6 +85,7 @@ it.each([
   ['Grok Build monitor', GROK, grokMonitor, '_x.ai/task/kill', { sessionId, taskId: 'one' }],
   ['Grok Build schedule', GROK, grokSchedule, '_x.ai/scheduler/delete', { sessionId, taskId: 'one' }],
   ['Grok Build sub-agent', GROK, grokSubagent, '_x.ai/subagent/cancel', { sessionId, subagentId: 'agent-one' }],
+  ['sub-agent of a Grok Build workflow', GROK, grokWorkflowSubagent, '_x.ai/subagent/cancel', { sessionId, subagentId: 'one' }],
 ] as [string, string, Start, string, object][])('stops one of two of a %s while the turn runs: that one reads stopped, the other and the turn go on, and no command goes to House', async (_what, kind, start, method, params) => {
   const hosted = await hostedOn(kind);
   hosted.watch(true);

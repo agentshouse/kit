@@ -54,7 +54,8 @@ export interface CallEvent {
   key: string;
   parent: string | null;
   first: boolean;
-  call: Called | null;
+  call: Called;
+  uncalled?: true;
   subagent: ({ readonly state: Subagent['state'] } & Named) | null;
 }
 
@@ -1186,7 +1187,7 @@ class GrokReader extends Reader {
   protected override readonly watchedOptions: Record<string, NoticeKind> = {};
   private readonly children = new Map<string, string | null>();
   private readonly spawnedAs = new Map<string, string>();
-  private readonly fired = new Set<string>();
+  private readonly fired = new Map<string, unknown>();
   private readonly settled = new Map<string, Status>();
   private models: Fields[] = [];
   private model: string | null = null;
@@ -1289,7 +1290,7 @@ class GrokReader extends Reader {
       }
       case '_x.ai/scheduled_task_created':
       case '_x.ai/scheduled_task_fired':
-        if (typeof update!.subagent_id === 'string') this.fired.add(update!.subagent_id);
+        if (typeof update!.subagent_id === 'string') this.fired.set(update!.subagent_id, update!.prompt);
         return this.starts(update!.task_id, null, { kind: 'schedule', next: instant(Date.parse(update!.next_fire_at)), asks: update!.prompt, stop: 'alone' });
       case '_x.ai/scheduled_task_deleted':
         return this.over(update!.task_id, update!.reason === 'deleted' ? 'stopped' : 'done');
@@ -1311,9 +1312,13 @@ class GrokReader extends Reader {
         return [{ kind: 'state', state: { context: { used, window, breakdown: [] } } }];
       }
       case 'subagent_spawned': {
-        if (typeof update.workflow_run_id === 'string' || this.fired.delete(update.subagent_id)) {
-          this.children.set(update.child_session_id, update.subagent_id);
-          return this.uncalled(update.subagent_id, 'running', given({ label: update.description }));
+        if (typeof update.workflow_run_id === 'string' || this.fired.has(update.subagent_id)) {
+          const key = update.subagent_id as string;
+          const task = this.fired.get(key);
+          this.fired.delete(key);
+          this.children.set(update.child_session_id, key);
+          this.spawnedAs.set(key, key);
+          return this.uncalled(key, 'running', true, { ...given({ label: update.description, task }), stop: 'alone' });
         }
         const linked = [...this.children.values()];
         const unlinked = [...this.calls.values()].filter((candidate) => candidate.counted === 'subagent' && !linked.includes(candidate.id));
@@ -1329,7 +1334,7 @@ class GrokReader extends Reader {
         const status = ENDED[update.status] ?? 'failed';
         this.settled.set(key, status);
         const held = this.calls.get(key);
-        return held === undefined ? this.uncalled(key, status, {}) : this.shown(held);
+        return held === undefined ? this.uncalled(key, status, false, {}) : this.shown(held);
       }
       case 'workflow_updated': {
         const ended = GROK_WORKFLOW_ENDED[update.status];
@@ -1347,8 +1352,8 @@ class GrokReader extends Reader {
     }
   }
 
-  private uncalled(key: string, status: Status, named: Named): Event[] {
-    return this.subagent(key, null, status, false, named).map((event) => (event.kind === 'call' ? { ...event, call: null } : event));
+  private uncalled(key: string, status: Status, first: boolean, named: Named): Event[] {
+    return this.subagent(key, null, status, first, named).map((event) => (event.kind === 'call' ? { ...event, uncalled: true } : event));
   }
 
   private xai(held: Call): Fields {

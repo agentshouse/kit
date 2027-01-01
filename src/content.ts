@@ -72,7 +72,7 @@ export class Content {
     this.started(part);
   }
 
-  call(key: string, parent: string | null, called: Called): void {
+  call(key: string, parent: string | null, called: Called, beside = false): void {
     const held = this.calls.get(key);
     if (held !== undefined) {
       held.files = filesOf(called.files);
@@ -81,7 +81,7 @@ export class Content {
       return;
     }
     if (parent !== null && !this.calls.has(parent)) return;
-    if (parent === null) this.writer.close();
+    if (parent === null && !beside) this.writer.close();
     const counting = this.carried(parent === null ? this.stretch : this.calls.get(parent)!.stretch);
     const carrying = counting !== null && this.retrying() ? counting : null;
     const at = counting === null || carrying !== null ? this.parts.length : counting;

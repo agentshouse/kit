@@ -909,7 +909,7 @@ const app = agent({ name: 'adapter-double' })
     if (existsSync(join(home, 'signed-out'))) throw RequestError.authRequired();
     if (unwritten().includes(params.sessionId)) throw neverWritten(params.sessionId);
     const told = join(home, 'resume-tells');
-    if (existsSync(told)) await directive(client, params.sessionId, readFileSync(told, 'utf8'));
+    if (existsSync(told)) for (const line of readFileSync(told, 'utf8').split('\n')) await directive(client, params.sessionId, line);
     return { configOptions: options() };
   })
   .onRequest('session/set_config_option', async ({ params }) => {

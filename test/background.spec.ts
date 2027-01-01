@@ -120,10 +120,10 @@ const COUNTS_ALL = {
 const TWO_COMMANDS = { label: 'Run two commands', task: 'Run `echo one`, then `echo two`.' };
 const LISTS = { ...ALONE, label: 'Sleep then list files', task: 'Run `sleep 5; ls` in the current working directory and report what it lists.' };
 const SCHEDULED = '01a2a8d3-0457-77c2-a01d-9fa0485e5886';
-const SCHEDULED_TOLD = { label: 'loop: say hi (every 10 minutes)' };
+const SCHEDULED_TOLD = { ...ALONE, label: 'loop: say hi (every 10 minutes)', task: 'say hi' };
 const OF_WORKFLOW = '01a2a8d3-1b0d-7260-96d4-ca50d3202292';
 const OF_STOPPED_WORKFLOW = '01a2a8d3-1b6d-7fc2-97f2-846cb60f4a1c';
-const OF_WORKFLOW_TOLD = { label: 'agent-1' };
+const OF_WORKFLOW_TOLD = { ...ALONE, label: 'agent-1' };
 
 it.each([
   [
@@ -178,24 +178,54 @@ it.each([
   },
 );
 
+function schedule(method: string, told: Record<string, unknown> = {}): string {
+  return emit(`_x.ai/${method}`, { update: { sessionUpdate: method, task_id: 'task-1', prompt: 'say hi', next_fire_at: '2200-01-01T00:00:00.563565570+00:00', ...told } });
+}
+
+const FIRED = { ...ALONE, label: 'loop: say hi', task: 'say hi' };
+const FIRING = [
+  schedule('scheduled_task_fired', { subagent_id: 'run-1' }),
+  grokNotified({ sessionUpdate: 'subagent_spawned', subagent_id: 'run-1', child_session_id: CHILD, description: 'loop: say hi', subagent_type: 'general-purpose' }),
+];
+const FIRED_ENDS = grokNotified({ sessionUpdate: 'subagent_finished', subagent_id: 'run-1', child_session_id: CHILD, status: 'completed', output: 'Hi.', will_wake: false });
+const FIRED_RUNS = update({ sessionUpdate: 'tool_call', toolCallId: 'call-run', title: 'List', status: 'completed', rawInput: { command: 'ls' }, _meta: { 'x.ai/tool': { name: 'run_terminal_command', kind: 'execute' } } }, CHILD);
+const FIRED_COUNTS = { type: 'counts', commands: 1, edited: 0, other: 1, added: 0, removed: 0, failed: 0 };
+
+it('counts a sub-agent a Grok Build schedule starts while a message is written, and its work, beside that message and leaves the message whole', async () => {
+  const hosted = await opened(GROK);
+  const says = (text: string) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text }, messageId: 'item-main' });
+  hosted.call({ kind: 'message', text: [says('One '), ...FIRING, FIRED_RUNS, says('message.'), chunk('Hi.'), FIRED_ENDS].join('\n'), first: false });
+
+  const [end] = await ends(hosted, 1);
+  expect(contentOf(end!).parts).toEqual([textPart('One message.'), FIRED_COUNTS]);
+  expect(contentOf(end!).subagents).toEqual([over('run-1', ['Hi.'], FIRED)]);
+});
+
+it('keeps a sub-agent a Grok Build schedule starts as a chat opens again, with its words and its work, with the turn that opens it', async () => {
+  const hosted = await opened(GROK);
+  hosted.call({ kind: 'message', text: '@say made', first: false });
+  await ends(hosted, 1);
+  hosted.call({ kind: 'kill' });
+  await hosted.result(lastCall());
+  await writeFile(join(hosted.home, 'resume-tells'), [...FIRING, FIRED_RUNS, chunk('Hi.'), FIRED_ENDS].join('\n'));
+
+  const { sessionId } = (await hosted.adapterLog()).find(({ method }) => method === 'session/new')!;
+  hosted.call({ kind: 'message', text: '@say on', first: false, harness_session_id: sessionId });
+  const [, on] = await ends(hosted, 2);
+  expect(contentOf(on!).subagents).toEqual([over('run-1', ['Hi.'], FIRED)]);
+  expect(contentOf(on!).parts).toEqual([FIRED_COUNTS, textPart('on')]);
+});
+
 it('keeps a sub-agent a Grok Build schedule starts between turns with the latest turn, starting no turn for it', async () => {
   const hosted = await opened(GROK);
-  const fires = '2200-01-01T00:00:00.563565570+00:00';
-  const schedule = (method: string, told: Record<string, unknown> = {}) => emit(`_x.ai/${method}`, { update: { sessionUpdate: method, task_id: 'task-1', prompt: 'say hi', next_fire_at: fires, ...told } });
-  const run = [
-    '@gate fires',
-    schedule('scheduled_task_fired', { subagent_id: 'run-1' }),
-    grokNotified({ sessionUpdate: 'subagent_spawned', subagent_id: 'run-1', child_session_id: CHILD, description: 'loop: say hi', subagent_type: 'general-purpose' }),
-    chunk('Hi.'),
-    grokNotified({ sessionUpdate: 'subagent_finished', subagent_id: 'run-1', child_session_id: CHILD, status: 'completed', output: 'Hi.', will_wake: false }),
-  ];
+  const run = ['@gate fires', ...FIRING, chunk('Hi.'), FIRED_ENDS];
   hosted.call({ kind: 'message', text: [schedule('scheduled_task_created'), '@say set', `@unprompted 0 ${run.join(';')}`].join('\n'), first: false });
   const [turn] = await ends(hosted, 1);
   await writeFile(join(hosted.home, 'fires'), '');
 
   const late = () => hosted.background.map(after).reduce(withSubagents, []);
   await until(() => late().some(({ state }) => state === 'ended'));
-  expect(late()).toEqual([over('run-1', ['Hi.'], { label: 'loop: say hi' })]);
+  expect(late()).toEqual([over('run-1', ['Hi.'], FIRED)]);
   expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(turn!, 'turn')]));
   await settle();
   expect(hosted.turns.filter(({ path }) => path === '/kit/turns/start')).toHaveLength(1);
