@@ -11,6 +11,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { KIT_RELEASE } from '../src/harnesses.ts';
 import { processNaming } from '../src/kill.ts';
 import type { HandedOver } from '../src/planned-restart.ts';
+import { ATTACHMENTS, link } from './attachments.ts';
 import { idOf, settle, until, without, type Received } from './double.ts';
 import {
   answersEnds,
@@ -37,6 +38,7 @@ import { callUpdate, deployed, PLACED, released, servedAgain, serveRelease } fro
 
 const FAST_PLACEMENTS = ['--import', fileURLToPath(new URL('./fast-placements.ts', import.meta.url))];
 const FAST_STARTS = ['--import', fileURLToPath(new URL('./fast-starts.ts', import.meta.url))];
+const FAST_ANSWERS = ['--import', fileURLToPath(new URL('./fast-answers.ts', import.meta.url))];
 const IDLE_END_CLOCK = ['./moved-clock.ts', './fast-idle-ends.ts'].flatMap((module) => ['--import', fileURLToPath(new URL(module, import.meta.url))]);
 const HOLDS_ANSWERS = ['--import', fileURLToPath(new URL('./held-answers.ts', import.meta.url))];
 const TAKEN = { planned: true, taken_over: ['agent-session-1'] };
@@ -488,7 +490,9 @@ it.each([CLAUDE, CODEX])('lets a compact %s runs over the restart end by itself,
   const waiting = lastCall();
   await settle();
 
-  await next(hosted);
+  await next(hosted, () => {
+    hosted.results.length = 0;
+  });
   hosted.call({ kind: 'message', input_id: waiting, text, first: false });
   directed(hosted, later);
   await settle();
@@ -523,6 +527,122 @@ it('writes a message that waited in the stopped Kit behind the running turn once
   await until(() => ended(hosted)[1]);
   expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'first' }, { text: 'second' }]);
   expect(await prompts(hosted)).toEqual(['@say first\n@gate go', '/review\n@say second']);
+  await killed(hosted);
+});
+
+it.each([
+  ['whose AI rests', true],
+  ['whose AI does not run', false],
+])('gives House back a message that comes as it stops for a chat %s, and carries it once in the next Kit', async (_rests, runs) => {
+  const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }], { node: FAST_ANSWERS });
+  await opened(hosted);
+  if (runs) await opened(hosted, 'agent-session-2', 'agent-2');
+  await running(hosted, '@say first\n@gate go');
+  directed(hosted, '/review\n@say second');
+  const waiting = lastCall();
+  await settle();
+  const heldBack = Promise.withResolvers<void>();
+  const leaving = new Promise<void>((resolve) =>
+    hosted.house.route('POST', '/kit/kit-calls/results/return', async (request) => {
+      if (idOf(request, 'call') === waiting) {
+        resolve();
+        await heldBack.promise;
+      }
+      hosted.results.push(request);
+      return { body: {} };
+    }),
+  );
+  const message = { kind: 'message', session_id: 'agent-session-2', agent_id: 'agent-2', text: '@say heard', first: !runs };
+
+  process.kill(hosted.kit.pid, 'SIGTERM');
+  await leaving;
+  hosted.call(message);
+  const call = lastCall();
+  expect(await hosted.result(call)).toEqual({ untaken: true });
+  heldBack.resolve();
+  await hosted.kit.exited;
+  await started(hosted);
+  hosted.results.length = 0;
+  hosted.call({ ...message, input_id: call });
+
+  expect(await hosted.result(call)).not.toHaveProperty('untaken');
+  const end = await until(() => ended(hosted).find((turn) => idOf(turn, 'session') === 'agent-session-2'));
+  expect(outcome(end.body)).toEqual({ text: 'heard' });
+  expect((await prompts(hosted)).filter((text) => text.endsWith('@say heard'))).toHaveLength(1);
+  await killed(hosted, 'agent-session-1', 'agent-session-2');
+});
+
+it('gives House back the message a chat was still starting for as it stops, and carries it once in the next Kit', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }], { node: FAST_ANSWERS });
+  await gate(hosted, 'hold-resume');
+  const message = { kind: 'message', text: '@say heard', first: false, harness_session_id: 'session-held' };
+  hosted.call(message);
+  const call = lastCall();
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+
+  await next(hosted, async () => {
+    expect(await hosted.result(call)).toEqual({ untaken: true });
+    await rm(join(hosted.home, 'hold-resume'));
+    hosted.results.length = 0;
+  });
+  hosted.call({ ...message, input_id: call });
+
+  expect(await hosted.result(call)).not.toHaveProperty('untaken');
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'heard' });
+  expect(await prompts(hosted)).toEqual(['@say heard']);
+  await killed(hosted);
+});
+
+it('gives House back as it stops a message whose voice file has no text yet and the one behind it, and carries each once in the next Kit', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }], { node: FAST_ANSWERS });
+  await opened(hosted);
+  hosted.transcribed = () => new Promise(() => undefined);
+  const messages = [`@say heard\n${link(`${ATTACHMENTS}/note.ogg?key=k_1`)}`, '@say behind'].map((text) => {
+    directed(hosted, text);
+    return { kind: 'message', text, first: false, input_id: lastCall() };
+  });
+  await until(() => hosted.transcripts[0]);
+
+  await next(hosted, async () => {
+    for (const { input_id } of messages) expect(await hosted.result(input_id)).toEqual({ untaken: true });
+    hosted.transcribed = () => ({ body: { outcome: 'none' } });
+    hosted.results.length = 0;
+  });
+  for (const message of messages) hosted.call(message);
+
+  for (const { input_id } of messages) expect(await hosted.result(input_id)).not.toHaveProperty('untaken');
+  const said = () => ended(hosted).map((end) => (outcome(end.body) as { text: string }).text).join('');
+  await until(() => said().includes('heard') && said().includes('behind'));
+  await settle();
+  expect(said()).toBe('heardbehind');
+  await killed(hosted);
+});
+
+it('carries a message it gave House back unheard as it stopped once House sends it to the next Kit', async () => {
+  const hosted = await claude();
+  await running(hosted, '@say first\n@gate go');
+  directed(hosted, '/review\n@say second');
+  const waiting = lastCall();
+  await settle();
+  const given: unknown[] = [];
+  hosted.house.route('POST', '/kit/kit-calls/results/return', ({ body }) => {
+    given.push(body);
+    return { drop: true };
+  });
+
+  await next(hosted, () => {
+    hosted.house.route('POST', '/kit/kit-calls/results/return', (request) => {
+      hosted.results.push(request);
+      return { body: {} };
+    });
+  });
+  expect(given).toContainEqual({ call: waiting, untaken: true });
+  hosted.call({ kind: 'message', input_id: waiting, text: '/review\n@say second', first: false });
+  await gate(hosted, 'go');
+
+  await until(() => ended(hosted)[1]);
+  expect(ended(hosted).map((end) => outcome(end.body))).toEqual([{ text: 'first' }, { text: 'second' }]);
+  expect(await hosted.result(waiting)).toEqual({});
   await killed(hosted);
 });
 

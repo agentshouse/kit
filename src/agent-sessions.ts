@@ -44,7 +44,7 @@ import { skipping, type Unread } from './messages.ts';
 import { linkedPaths, storeRefusal, uploaded, type Finished, type UploadParts } from './files.ts';
 import { grokQuestionAnswer, grokQuestionForm, type GrokQuestions } from './grok.ts';
 import { asksOwner, leaveGiven, PLAN_APPROVED } from './leave.ts';
-import type { Calls } from './calls.ts';
+import type { Calls, Carried } from './calls.ts';
 import { folderThenHead, shellDocument } from './instructions.ts';
 import { activityOf, IDLE, idle, stoppable, type Activity } from './activity.ts';
 import { commandOf, JobWindows, type HeldJob } from './job-windows.ts';
@@ -152,6 +152,8 @@ const NO_FOLDER = 'the Agent’s server could not copy this chat’s Room; try a
 const NO_RESUME = 'the Agent’s AI could not continue this chat';
 
 const UNSTEERED = 'the Agent’s AI did not take the message while it worked';
+
+const UNTAKEN: KitCallResult = { untaken: true };
 
 const TAKEN_OUT = 'the message was taken out before it started';
 
@@ -573,6 +575,9 @@ export class AgentSessions {
   private readonly agentSessions = new Map<string, AgentSession>();
   private readonly questions = new Map<string, Question>();
   private readonly returns = new Map<string, Promise<void>>();
+  private readonly givenBefore = new Set<string>();
+  private readonly ungiven = new Map<string, () => void>();
+  private readonly givenBack: (Promise<void> | undefined)[] = [];
   private readonly allTakenOver = Promise.withResolvers<void>();
   private readonly windows: JobWindows;
   private watched = false;
@@ -586,7 +591,10 @@ export class AgentSessions {
   }
 
   call(call: AgentSessionCall): void {
-    if (this.leaving || this.stopping) return;
+    if (this.leaving || this.stopping) {
+      if (call.kind === 'message') this.givenBack.push(this.kit.calls.carry(call.input_id, async () => ({ result: UNTAKEN })));
+      return;
+    }
     const agentSession = this.agentSession(call.session_id);
     const returned = this.kit.calls.carry(call.input_id, () => {
       if (call.kind === 'stop_job') return this.afterEnd(agentSession, () => this.stopJob(agentSession, call.job).then((result) => ({ result })));
@@ -612,7 +620,8 @@ export class AgentSessions {
       const carried = () => (this.leaving || this.stopping ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call));
       const handled = agentSession.queue.then(() => (call.kind === 'take_out' ? carried() : this.afterEnd(agentSession, carried)));
       agentSession.queue = handled.catch(() => undefined);
-      return handled.then(async ({ result }) => ({ result: await result }));
+      const answered = handled.then(async ({ result }) => ({ result: await result }));
+      return call.kind === 'message' && !this.givenBefore.has(call.input_id) ? this.unlessGivenBack(call.input_id, answered) : answered;
     }, agentSession.adopted);
     agentSession.returning.add(returned);
     void returned.finally(() => {
@@ -622,6 +631,16 @@ export class AgentSessions {
     if (call.kind !== 'message' || this.returns.has(call.input_id)) return;
     this.returns.set(call.input_id, returned);
     void returned.finally(() => this.returns.delete(call.input_id));
+  }
+
+  private unlessGivenBack(inputId: string, answered: Promise<Carried>): Promise<Carried> {
+    const { promise, resolve } = Promise.withResolvers<Carried>();
+    this.ungiven.set(inputId, () => resolve({ result: UNTAKEN }));
+    return Promise.race([answered, promise]).finally(() => this.ungiven.delete(inputId));
+  }
+
+  messagesReturned(): Promise<unknown> {
+    return Promise.all(this.givenBack).then(() => Promise.all(this.givenBack));
   }
 
   stoppable(): boolean {
@@ -704,6 +723,10 @@ export class AgentSessions {
 
   leaves(): void {
     this.leaving = true;
+    for (const [inputId, giveBack] of this.ungiven) {
+      giveBack();
+      this.givenBack.push(this.returns.get(inputId));
+    }
   }
 
   stopped(): void {
@@ -997,6 +1020,7 @@ export class AgentSessions {
   }
 
   private carriedBefore(agentSession: AgentSession, call: Steered['call']): { taken: () => void; settle: (result: KitCallResult) => void } {
+    this.givenBefore.add(call.input_id);
     let sentAgain: Waiting | undefined;
     const taken = () => {
       const at = agentSession.waiting.findIndex((waiting) => waiting.call.input_id === call.input_id);
@@ -1246,6 +1270,7 @@ export class AgentSessions {
     if (this.leaving) return;
     const { input_id, message_id, first, harness_session_id } = waiting.call;
     const call = { input_id, message_id, first, harness_session_id };
+    this.ungiven.delete(input_id);
     this.note(agentSession, { steers: call });
     const asked = () => this.injected(running, prompt);
     const putBack = () => this.putBack(agentSession, waiting);
@@ -1432,6 +1457,7 @@ export class AgentSessions {
     }
     this.starts(agentSession, null);
     if (this.leaving) return;
+    this.ungiven.delete(call.input_id);
     const turn = this.prompt(agentSession, prompt, call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );

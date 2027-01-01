@@ -64,7 +64,7 @@ const TERMINAL = 'xterm-256color';
 const FIRST_SIZE: Size = { cols: 80, rows: 24 };
 const SIGNALLED = 128;
 const KILLED = SIGNALLED + constants.signals.SIGKILL;
-// A second lets House take the answers a stopping Kit gives of its scripts, and keeps no stop waiting on a House out of reach.
+// A second lets House take the answers a stopping Kit gives of its scripts and the messages it gives back, and keeps no stop waiting on a House out of reach.
 export const ANSWERING_MS = 1_000;
 const NEWLINE = 0x0a;
 const NO_BASH = "bash is not on the login shell's PATH";

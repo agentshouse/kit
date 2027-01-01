@@ -45,8 +45,9 @@ export class Calls {
   }
 
   keepUnreturned(): void {
-    for (const [callId, result] of this.returning) this.results.set(callId, result);
-    if (this.returning.size > 0) this.save();
+    const kept = [...this.returning].filter(([, result]) => !('untaken' in result));
+    for (const [callId, result] of kept) this.results.set(callId, result);
+    if (kept.length > 0) this.save();
   }
 
   carries(callId: string): boolean {

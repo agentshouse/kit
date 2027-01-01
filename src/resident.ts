@@ -50,6 +50,10 @@ function logged(work: Promise<unknown>): void {
   work.catch(report);
 }
 
+function whileAnswering(answered: Promise<unknown> | undefined): Promise<unknown> {
+  return Promise.race([answered, new Promise((resolve) => setTimeout(resolve, ANSWERING_MS).unref())]);
+}
+
 interface Settling {
   settle(change: SettingsChange): Promise<Applied>;
   answered(applied: Applied): void;
@@ -220,8 +224,9 @@ export async function resident(): Promise<void> {
     const answered = close === handOver ? scripts.cut() : undefined;
     await Promise.all([
       Promise.race([waits.leaveAll(agentSessions.runningOn()).catch(report), delay(LEAVING_MS, undefined, { ref: false })]),
-      Promise.race([answered, new Promise((resolve) => setTimeout(resolve, ANSWERING_MS).unref())]),
+      whileAnswering(answered),
     ]);
+    await whileAnswering(agentSessions.messagesReturned());
     waits.stop();
     agentSessions.stopped();
     close();

@@ -730,7 +730,7 @@ it.each([
   await noneHeld(hosted.home);
 });
 
-it('takes no message for a Session while the Kit a workspace move ends still leaves another its waits', async () => {
+it('gives House back a message for a Session while the Kit a workspace move ends still leaves another its waits', async () => {
   const hosted = await hostKit([{}, {}]);
   holding(hosted, { [WAITED_RUN]: run(9) });
   await waitingInBackground(hosted);
@@ -758,10 +758,10 @@ it('takes no message for a Session while the Kit a workspace move ends still lea
   });
 
   expect(turns('/kit/turns/start')).toBe(2);
-  expect(hosted.results.filter(({ body }) => (body as { call: string }).call === lastCall())).toEqual([]);
+  expect(await hosted.result(lastCall())).toEqual({ untaken: true });
 });
 
-it('takes no message for a Session while a workspace is moved, its processes ended and its Kit not yet leaving', async () => {
+it('gives House back a message for a Session while a workspace is moved, its processes ended and its Kit not yet leaving', async () => {
   const hosted = await hostKit([{}], { node: ['--import', fileURLToPath(new URL('./held-move.ts', import.meta.url))] });
   await opened(hosted);
   hosted.call({ kind: 'message', text: '@say idle', first: true });
@@ -777,7 +777,7 @@ it('takes no message for a Session while a workspace is moved, its processes end
   });
 
   expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start')).toHaveLength(1);
-  expect(hosted.results.filter(({ body }) => (body as { call: string }).call === lastCall())).toEqual([]);
+  expect(await hosted.result(lastCall())).toEqual({ untaken: true });
 });
 
 it('leaves nothing with House for a killed process', async () => {
