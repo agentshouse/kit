@@ -575,8 +575,8 @@ export class AgentSessions {
   private readonly agentSessions = new Map<string, AgentSession>();
   private readonly questions = new Map<string, Question>();
   private readonly returns = new Map<string, Promise<void>>();
-  private readonly givenBefore = new Set<string>();
-  private readonly ungiven = new Map<string, () => void>();
+  private readonly given = new Set<string>();
+  private readonly unanswered = new Map<string, () => void>();
   private readonly givenBack: (Promise<void> | undefined)[] = [];
   private readonly allTakenOver = Promise.withResolvers<void>();
   private readonly windows: JobWindows;
@@ -592,7 +592,7 @@ export class AgentSessions {
 
   call(call: AgentSessionCall): void {
     if (this.leaving || this.stopping) {
-      if (call.kind === 'message') this.givenBack.push(this.kit.calls.carry(call.input_id, async () => ({ result: UNTAKEN })));
+      if (call.kind === 'message' && !this.given.has(call.input_id)) this.givenBack.push(this.kit.calls.carry(call.input_id, async () => ({ result: UNTAKEN })));
       return;
     }
     const agentSession = this.agentSession(call.session_id);
@@ -621,7 +621,7 @@ export class AgentSessions {
       const handled = agentSession.queue.then(() => (call.kind === 'take_out' ? carried() : this.afterEnd(agentSession, carried)));
       agentSession.queue = handled.catch(() => undefined);
       const answered = handled.then(async ({ result }) => ({ result: await result }));
-      return call.kind === 'message' && !this.givenBefore.has(call.input_id) ? this.unlessGivenBack(call.input_id, answered) : answered;
+      return call.kind === 'message' ? this.unlessGivenBack(call.input_id, answered) : answered;
     }, agentSession.adopted);
     agentSession.returning.add(returned);
     void returned.finally(() => {
@@ -635,8 +635,24 @@ export class AgentSessions {
 
   private unlessGivenBack(inputId: string, answered: Promise<Carried>): Promise<Carried> {
     const { promise, resolve } = Promise.withResolvers<Carried>();
-    this.ungiven.set(inputId, () => resolve({ result: UNTAKEN }));
-    return Promise.race([answered, promise]).finally(() => this.ungiven.delete(inputId));
+    this.unanswered.set(inputId, () => resolve({ result: UNTAKEN }));
+    return Promise.race([answered, promise]).finally(() => {
+      this.unanswered.delete(inputId);
+      this.given.delete(inputId);
+    });
+  }
+
+  private givesBack(inputId: string): void {
+    const giveBack = this.unanswered.get(inputId);
+    if (giveBack === undefined || this.given.has(inputId)) return;
+    giveBack();
+    this.givenBack.push(this.returns.get(inputId));
+  }
+
+  private notGiven(inputId: string, { adapter }: Running): void {
+    if (this.leaving && adapter.connection.signal.aborted) return;
+    this.given.delete(inputId);
+    if (this.leaving) this.givesBack(inputId);
   }
 
   messagesReturned(): Promise<unknown> {
@@ -723,10 +739,7 @@ export class AgentSessions {
 
   leaves(): void {
     this.leaving = true;
-    for (const [inputId, giveBack] of this.ungiven) {
-      giveBack();
-      this.givenBack.push(this.returns.get(inputId));
-    }
+    for (const inputId of this.unanswered.keys()) this.givesBack(inputId);
   }
 
   stopped(): void {
@@ -1010,17 +1023,18 @@ export class AgentSessions {
       if (outcome !== 'promptRequired') taken();
       return outcome;
     };
-    this.sends(agentSession, this.steered(agentSession, running, { call, settle }, asked, () => undefined));
+    this.sends(agentSession, this.steered(agentSession, running, { call, settle }, asked, () => this.notGiven(call.input_id, running)));
   }
 
   private enteredBefore(agentSession: AgentSession, repeating: Repeating, prompt: ContentBlock[]): void {
     const { enters: call } = noted(repeating, 'enters') as { enters: Steered['call'] };
     const { taken, settle } = this.carriedBefore(agentSession, call);
-    this.sends(agentSession, this.enters(agentSession, agentSession.running!, { call, settle }, prompt, taken, () => undefined));
+    const running = agentSession.running!;
+    this.sends(agentSession, this.enters(agentSession, running, { call, settle }, prompt, taken, () => this.notGiven(call.input_id, running)));
   }
 
   private carriedBefore(agentSession: AgentSession, call: Steered['call']): { taken: () => void; settle: (result: KitCallResult) => void } {
-    this.givenBefore.add(call.input_id);
+    this.given.add(call.input_id);
     let sentAgain: Waiting | undefined;
     const taken = () => {
       const at = agentSession.waiting.findIndex((waiting) => waiting.call.input_id === call.input_id);
@@ -1270,10 +1284,13 @@ export class AgentSessions {
     if (this.leaving) return;
     const { input_id, message_id, first, harness_session_id } = waiting.call;
     const call = { input_id, message_id, first, harness_session_id };
-    this.ungiven.delete(input_id);
+    this.given.add(input_id);
     this.note(agentSession, { steers: call });
     const asked = () => this.injected(running, prompt);
-    const putBack = () => this.putBack(agentSession, waiting);
+    const putBack = () => {
+      this.putBack(agentSession, waiting);
+      this.notGiven(input_id, running);
+    };
     await this.steered(agentSession, running, waiting, asked, () => {
       if (!this.runsOwnTurn(agentSession, running)) return putBack();
       this.note(agentSession, { enters: call });
@@ -1457,7 +1474,7 @@ export class AgentSessions {
     }
     this.starts(agentSession, null);
     if (this.leaving) return;
-    this.ungiven.delete(call.input_id);
+    this.given.add(call.input_id);
     const turn = this.prompt(agentSession, prompt, call.message_id, () =>
       this.kit.calls.keepResult(call.input_id, result),
     );

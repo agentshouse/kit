@@ -618,6 +618,82 @@ it('gives House back as it stops a message whose voice file has no text yet and 
   await killed(hosted);
 });
 
+it('gives House back as it stops a message its harness ended before it took it in and the one behind it, and carries each once in the next Kit', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }], { node: FAST_ANSWERS });
+  await opened(hosted);
+  await running(hosted, '@gate never');
+  await gate(hosted, 'hold-steering');
+  const messages = ['@say heard', '@say behind'].map((text) => {
+    directed(hosted, text);
+    return { kind: 'message', text, first: false, input_id: lastCall() };
+  });
+  await until(async () => (await steers(hosted))[0]);
+  await gate(hosted, 'hold-resume');
+  process.kill((await hosted.adapterLog()).findLast(({ method }) => method === '_session/steering')!.pid as number, 'SIGKILL');
+  await until(async () => (await asked(hosted)).includes('session/resume'));
+
+  await next(hosted, async () => {
+    for (const { input_id } of messages) expect(await hosted.result(input_id)).toEqual({ untaken: true });
+    await rm(join(hosted.home, 'hold-steering'));
+    await rm(join(hosted.home, 'hold-resume'));
+    hosted.results.length = 0;
+    hosted.turns.length = 0;
+  });
+  for (const message of messages) hosted.call(message);
+
+  const said = () => ended(hosted).map((end) => (outcome(end.body) as { text: string }).text).join('');
+  await until(() => said().includes('heard') && said().includes('behind'));
+  await settle();
+  expect(said()).toBe('heardbehind');
+  await killed(hosted);
+});
+
+it('leaves unanswered a message the Kit before it wrote into the running turn, which House sends again as it stops too', async () => {
+  const hosted = await hostKit([{ harness: CLAUDE }, { harness: CLAUDE }], { node: FAST_ANSWERS });
+  await opened(hosted);
+  await opened(hosted, 'agent-session-2', 'agent-2');
+  await running(hosted, '@gate go\n@say first');
+  await running(hosted, '@gate never', 'agent-session-2', 'agent-2');
+  await gate(hosted, 'hold-steering');
+  directed(hosted, '@say steered');
+  const message = { kind: 'message', text: '@say steered', first: false, input_id: lastCall() };
+  await until(async () => (await steers(hosted))[0]);
+  await next(hosted);
+  directed(hosted, '/review', 'agent-session-2', 'agent-2');
+  const waiting = lastCall();
+  await settle();
+  const heldBack = Promise.withResolvers<void>();
+  const leaving = new Promise<void>((resolve) =>
+    hosted.house.route('POST', '/kit/kit-calls/results/return', async (request) => {
+      if (idOf(request, 'call') === waiting) {
+        resolve();
+        await heldBack.promise;
+      }
+      hosted.results.push(request);
+      return { body: {} };
+    }),
+  );
+
+  await Promise.all([
+    next(hosted),
+    leaving.then(async () => {
+      hosted.call(message);
+      directed(hosted, '@say late', 'agent-session-2', 'agent-2');
+      expect(await hosted.result(lastCall())).toEqual({ untaken: true });
+      heldBack.resolve();
+    }),
+  ]);
+  expect(hosted.results.map((result) => idOf(result, 'call'))).not.toContain(message.input_id);
+  hosted.call(message);
+  await rm(join(hosted.home, 'hold-steering'));
+
+  expect(await hosted.result(message.input_id)).toEqual({});
+  await gate(hosted, 'go');
+  expect(outcome((await until(() => ended(hosted)[0])).body)).toEqual({ text: 'steeredfirst' });
+  expect(await steers(hosted)).toEqual(['@say steered']);
+  await killed(hosted, 'agent-session-1', 'agent-session-2');
+});
+
 it('carries a message it gave House back unheard as it stopped once House sends it to the next Kit', async () => {
   const hosted = await claude();
   await running(hosted, '@say first\n@gate go');
