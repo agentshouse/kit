@@ -2,7 +2,7 @@ import { isTurn, type Operation, type SessionState, type Turn } from '@agentshou
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1998,6 +1998,17 @@ function notedEarlier(line: string): string {
   }
   return `${line.slice(0, at)}${JSON.stringify(note)}`.padEnd(line.length);
 }
+
+it("reads each whole line of a harness double's log while the double writes the next one", async () => {
+  const hosted = await claude();
+  await running(hosted, '@wait');
+  const written = await hosted.adapterLog();
+
+  await appendFile(join(hosted.home, 'adapter.log'), '{"kind":"claude-agent-acp","method":"session/pro');
+
+  expect(written.length).toBeGreaterThan(0);
+  expect(await hosted.adapterLog()).toEqual(written);
+});
 
 it('takes over a turn an earlier Kit noted with a mode, and reports none', async () => {
   const hosted = await claude();

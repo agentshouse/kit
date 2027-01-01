@@ -221,14 +221,21 @@ function restsOf(home: string, house: House, kinds: readonly string[], sent: rea
   return rests;
 }
 
+async function wholeEntries(log: string): Promise<Record<string, unknown>[]> {
+  const text = await readFile(log, 'utf8').catch(() => '');
+  return text
+    .split('\n')
+    .slice(0, -1)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
 export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting = {}): Promise<Hosted> {
   const house = await startHouse(hosting.tls ? certificate() : undefined);
   const home = hosting.home ?? (await temporaryHome());
   onTestFinished(async () => {
     for (const log of ['adapter.log', 'login.log']) {
-      const lines = (await readFile(join(home, log), 'utf8').catch(() => '')).split('\n').filter((line) => line !== '');
-      for (const line of lines) {
-        const { pid, spawned, clean, server, background, held, appServer, lingering } = JSON.parse(line) as Record<string, number | undefined>;
+      for (const entry of await wholeEntries(join(home, log))) {
+        const { pid, spawned, clean, server, background, held, appServer, lingering } = entry as Record<string, number | undefined>;
         for (const target of [pid, spawned, clean, server, background, held, appServer, lingering]) if (target !== undefined) stop(target);
       }
     }
@@ -427,17 +434,7 @@ export async function hostKit(agents: AgentOverrides[] = [{}], hosting: Hosting 
         ),
         'call',
       ),
-    adapterLog: async () => {
-      try {
-        const log = await readFile(join(home, 'adapter.log'), 'utf8');
-        return log
-          .trim()
-          .split('\n')
-          .map((line) => JSON.parse(line) as Record<string, unknown>);
-      } catch {
-        return [];
-      }
-    },
+    adapterLog: () => wholeEntries(join(home, 'adapter.log')),
   };
   if (hosting.untilIdle !== false) await until(() => idles[0]);
   if (hosting.signedIn !== false) await signIn(home, ...Object.keys(BINS));
