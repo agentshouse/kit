@@ -119,6 +119,11 @@ const COUNTS_ALL = {
 };
 const TWO_COMMANDS = { label: 'Run two commands', task: 'Run `echo one`, then `echo two`.' };
 const LISTS = { ...ALONE, label: 'Sleep then list files', task: 'Run `sleep 5; ls` in the current working directory and report what it lists.' };
+const SCHEDULED = '01a2a8d3-0457-77c2-a01d-9fa0485e5886';
+const SCHEDULED_TOLD = { label: 'loop: say hi (every 10 minutes)' };
+const OF_WORKFLOW = '01a2a8d3-1b0d-7260-96d4-ca50d3202292';
+const OF_STOPPED_WORKFLOW = '01a2a8d3-1b6d-7fc2-97f2-846cb60f4a1c';
+const OF_WORKFLOW_TOLD = { label: 'agent-1' };
 
 it.each([
   [
@@ -150,6 +155,9 @@ it.each([
     [running('call-d6f91b2e-1e7e-4db1-a335-6fb65c2b55f6-0', [], LISTS)],
     [over('call-d6f91b2e-1e7e-4db1-a335-6fb65c2b55f6-0', ['`sleep 5; ls` finished successfully in the current working directory and listed one entry: **notes.txt**.'], LISTS)],
   ],
+  ['grok-schedule-changed', GROK, 2, [running(SCHEDULED, [], SCHEDULED_TOLD)], [over(SCHEDULED, ['ok'], SCHEDULED_TOLD)]],
+  ['grok-workflow', GROK, 2, [running(OF_WORKFLOW, ['ok'], OF_WORKFLOW_TOLD)], [over(OF_WORKFLOW, ['ok'], OF_WORKFLOW_TOLD)]],
+  ['grok-workflow-stopped', GROK, 1, [over(OF_STOPPED_WORKFLOW, [], OF_WORKFLOW_TOLD, 'stopped')], []],
 ] as [string, string, number, unknown[], unknown[]][])(
   "sends each sub-agent recorded in %s under its key with the turn that started it, its label and the task it was given where its harness words them, what it said and how it stands, and what it says and its end after that turn closed under the same key and turn",
   async (fixture, kind, count, inTurn, afterTurn) => {
@@ -163,11 +171,35 @@ it.each([
     expect(contentOf(started).subagents).toEqual(inTurn);
     for (const other of turns.filter((turn) => turn !== started)) expect(contentOf(other)).not.toHaveProperty('subagents');
     expect(folded(hosted, first).subagents).toEqual(contentOf(started).subagents);
-    await until(() => afterTurn.length === 0 || hosted.background.some((sent) => after(sent).every(({ state }) => state !== 'running')));
+    const late = () => hosted.background.map(after).reduce(withSubagents, []);
+    await until(() => late().length === afterTurn.length && late().every(({ state }) => state !== 'running'));
     expect(hosted.background.map((sent) => idOf(sent, 'turn'))).toEqual(hosted.background.map(() => first));
-    expect(hosted.background.map(after).reduce(withSubagents, [])).toEqual(afterTurn);
+    expect(late()).toEqual(afterTurn);
   },
 );
+
+it('keeps a sub-agent a Grok Build schedule starts between turns with the latest turn, starting no turn for it', async () => {
+  const hosted = await opened(GROK);
+  const fires = '2200-01-01T00:00:00.563565570+00:00';
+  const schedule = (method: string, told: Record<string, unknown> = {}) => emit(`_x.ai/${method}`, { update: { sessionUpdate: method, task_id: 'task-1', prompt: 'say hi', next_fire_at: fires, ...told } });
+  const run = [
+    '@gate fires',
+    schedule('scheduled_task_fired', { subagent_id: 'run-1' }),
+    grokNotified({ sessionUpdate: 'subagent_spawned', subagent_id: 'run-1', child_session_id: CHILD, description: 'loop: say hi', subagent_type: 'general-purpose' }),
+    chunk('Hi.'),
+    grokNotified({ sessionUpdate: 'subagent_finished', subagent_id: 'run-1', child_session_id: CHILD, status: 'completed', output: 'Hi.', will_wake: false }),
+  ];
+  hosted.call({ kind: 'message', text: [schedule('scheduled_task_created'), '@say set', `@unprompted 0 ${run.join(';')}`].join('\n'), first: false });
+  const [turn] = await ends(hosted, 1);
+  await writeFile(join(hosted.home, 'fires'), '');
+
+  const late = () => hosted.background.map(after).reduce(withSubagents, []);
+  await until(() => late().some(({ state }) => state === 'ended'));
+  expect(late()).toEqual([over('run-1', ['Hi.'], { label: 'loop: say hi' })]);
+  expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set([idOf(turn!, 'turn')]));
+  await settle();
+  expect(hosted.turns.filter(({ path }) => path === '/kit/turns/start')).toHaveLength(1);
+});
 
 it.each([
   [CLAUDE, 'completed', 'ended'],
@@ -724,10 +756,11 @@ it.each([
     const started = contentOf(ended(hosted).find((turn) => idOf(turn, 'turn') === first)!);
     expect(started.jobs).toEqual(inTurn);
     expect(folded(hosted, first).jobs).toEqual(started.jobs);
-    expect(started.state.running).toEqual(countsOf(inTurn));
+    const helpers = (started.subagents ?? []).filter(({ state }) => state === 'running').length;
+    expect(started.state.running).toEqual([...countsOf(inTurn), ...(helpers === 0 ? [] : [{ kind: 'subagent', count: helpers }])]);
     await settle();
     expect(byKey(late())).toEqual(byKey(afterTurn));
-    expect(new Set(hosted.background.map((sent) => idOf(sent, 'turn')))).toEqual(new Set(afterTurn.length === 0 ? [] : [first]));
+    expect(new Set(hosted.background.filter((sent) => jobsAfter(sent).length > 0).map((sent) => idOf(sent, 'turn')))).toEqual(new Set(afterTurn.length === 0 ? [] : [first]));
     for (const other of ended(hosted).filter((turn) => idOf(turn, 'turn') !== first)) expect(contentOf(other)).not.toHaveProperty('jobs');
     if (command !== null) expect(everythingSent(hosted)).not.toContain(command);
   },

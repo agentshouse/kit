@@ -2354,21 +2354,22 @@ export class AgentSessions {
   }
 
   // A sub-agent's calls count only in the turn that holds the call that started it, and a call's later changes only in the turn that counted it.
-  private called(agentSession: AgentSession, event: CallEvent): void {
+  private called(agentSession: AgentSession, { key, parent, first, call }: CallEvent): void {
     const turn = agentSession.turn;
-    if (!event.first) {
-      if (turn?.content.holds(event.key)) turn.content.call(event.key, event.parent, event.call);
+    if (call === null) return;
+    if (!first) {
+      if (turn?.content.holds(key)) turn.content.call(key, parent, call);
       return;
     }
-    if (event.parent !== null) {
-      turn?.content.call(event.key, event.parent, event.call);
+    if (parent !== null) {
+      turn?.content.call(key, parent, call);
       return;
     }
-    this.started(agentSession).content.call(event.key, null, event.call);
+    this.started(agentSession).content.call(key, null, call);
   }
 
-  private subagent(agentSession: AgentSession, { key, parent, first, subagent }: CallEvent): void {
-    const starting = parent === null ? agentSession.turn?.background : agentSession.background.get(parent);
+  private subagent(agentSession: AgentSession, { key, parent, first, call, subagent }: CallEvent): void {
+    const starting = parent === null ? (agentSession.turn ?? (call === null ? agentSession.latest : null))?.background : agentSession.background.get(parent);
     if (first && parent !== null) starting?.worked(parent);
     if (subagent === null) return;
     this.stands(agentSession, key, subagent);
