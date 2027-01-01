@@ -584,7 +584,7 @@ export class AgentSessions {
   }
 
   call(call: AgentSessionCall): void {
-    if (this.leaving) return;
+    if (this.leaving || this.stopping) return;
     const agentSession = this.agentSession(call.session_id);
     const returned = this.kit.calls.carry(call.input_id, () => {
       if (call.kind === 'stop_job') return this.afterEnd(agentSession, () => this.stopJob(agentSession, call.job).then((result) => ({ result })));
@@ -607,7 +607,7 @@ export class AgentSessions {
           this.note(agentSession, { stopped: turn.id });
         }
       }
-      const carried = () => (this.leaving ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call));
+      const carried = () => (this.leaving || this.stopping ? never<{ result: Promise<KitCallResult> }>() : this.carry(agentSession, call));
       const handled = agentSession.queue.then(() => (call.kind === 'take_out' ? carried() : this.afterEnd(agentSession, carried)));
       agentSession.queue = handled.catch(() => undefined);
       return handled.then(async ({ result }) => ({ result: await result }));

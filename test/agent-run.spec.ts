@@ -2,7 +2,7 @@ import { SESSION_META_KEY, type KitRunState } from '@agentshouse/kit-wire';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { once } from 'node:events';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
@@ -739,6 +739,25 @@ it('takes no message for a Session while the Kit a workspace move ends still lea
   });
 
   expect(turns('/kit/turns/start')).toBe(2);
+  expect(hosted.results.filter(({ body }) => (body as { call: string }).call === lastCall())).toEqual([]);
+});
+
+it('takes no message for a Session while a workspace is moved, its processes ended and its Kit not yet leaving', async () => {
+  const hosted = await hostKit([{}], { node: ['--import', fileURLToPath(new URL('./held-move.ts', import.meta.url))] });
+  await opened(hosted);
+  hosted.call({ kind: 'message', text: '@say idle', first: true });
+  await until(() => hosted.turns.find((turn) => turn.path === '/kit/turns/end'));
+  await settle();
+  await writeFile(join(hosted.home, 'hold-move'), '');
+
+  await workspaceMoved(hosted, async () => {
+    await until(() => existsSync(join(hosted.home, 'workspace-move.json')));
+    hosted.call({ kind: 'message', text: '@say lost', first: false });
+    await settle();
+    await rm(join(hosted.home, 'hold-move'));
+  });
+
+  expect(hosted.turns.filter((turn) => turn.path === '/kit/turns/start')).toHaveLength(1);
   expect(hosted.results.filter(({ body }) => (body as { call: string }).call === lastCall())).toEqual([]);
 });
 
