@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { settle, until } from './double.ts';
-import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted } from './environment.ts';
+import { clocked, hostKit, lastCall, ProtocolRefusal, type Hosted, type McpCall } from './environment.ts';
 import { unmarked } from './kit.ts';
 import { roomRootReads, serveRooms, type Room } from './rooms.ts';
 
@@ -65,6 +65,19 @@ it("reads every Room's instructions again at a download a person asks for, so it
 
   expect(readSince(hosted, before)).toEqual([garden.root, notes.root]);
   expect(await text(notes)).toContain(SECOND);
+});
+
+it('names each read of instructions it makes for a folder as its own', async () => {
+  const { hosted, rooms, garden, notes } = await staged();
+  await rooms.download([garden, notes]);
+  notes.instructions = SECOND;
+  told(hosted, notes);
+  await shows(notes, SECOND);
+
+  const reads = hosted.mcp.map(({ body }) => (body as McpCall).params).filter(({ name }) => name === 'info');
+
+  expect(reads.length).toBeGreaterThan(2);
+  expect(reads.filter(({ _meta }) => _meta['agents.house/kit-read'] !== true)).toEqual([]);
 });
 
 it('reads only the Room a notice names while the private Room is kept and nothing in it changed for another', async () => {

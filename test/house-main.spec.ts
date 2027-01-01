@@ -93,6 +93,7 @@ it("sends a Tool call outside a Session to House's root under the Kit credential
   expect(params._meta['agents.house/agent-operation']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(params._meta).not.toHaveProperty(SESSION_META_KEY);
   expect(params._meta).not.toHaveProperty(FUNCTION_RUN_META_KEY);
+  expect(params._meta).not.toHaveProperty(['agents.house/kit-read']);
 });
 
 it.each([

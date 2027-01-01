@@ -15,7 +15,7 @@ import { roomInstructions, revisionInfo, versionPath } from './files.ts';
 import { installedHouse } from './placement.ts';
 import { answered, carried, held, judgement, UNANSWERED_WAITS_MS, unsent, type Answer, type Pass } from './hold.ts';
 import { readEnrolment, socketDirectory } from './home.ts';
-import { callHouse, heardWaiting, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
+import { callHouse, heardWaiting, kitRead, mcpBody, ownCall, readAgainWhileBusy, refusalIn, toolAnswer, UNANSWERED, UNCONNECTED, UNREACHABLE, UNSENT, Unsettled, type Forwarded, type Message, type ToolResult } from './mcp.ts';
 import { operationId } from './operation.ts';
 import { namedWait, REFUSAL_HEADER, refusalOf, retryable, type Refusal } from './refusals.ts';
 import { listens, listensApart } from './ports.ts';
@@ -264,7 +264,7 @@ function labelled(holder: Holder, origin: string, credential: string, closed: Ab
     return send(message, message.method === 'tools/call' ? operation : null);
   };
 
-  const info = (args: Record<string, unknown>, until?: number): Promise<string> => readAgainWhileBusy(() => send(ownCall('info', args), operationId(), until), until);
+  const info = (args: Record<string, unknown>, until?: number): Promise<string> => readAgainWhileBusy(() => send(kitRead('info', args), operationId(), until), until);
 
   const caller: Caller = {
     key: holder.key,

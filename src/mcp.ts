@@ -33,6 +33,8 @@ export interface ToolResult {
 const MCP_PROTOCOL_VERSION = '2026-07-28';
 
 export const HELP_META_KEY = 'agents.house/help';
+// A read the Kit makes for itself carries this, so House can tell it from a call someone made.
+const KIT_READ_META_KEY = 'agents.house/kit-read';
 
 export const UNREACHABLE = 'House is unreachable; call again in a minute';
 export const UNCONNECTED = 'this computer has no House connection; run house login';
@@ -79,8 +81,14 @@ export function ownCall(name: string, args: Record<string, unknown>): Message {
   return rpc('tools/call', { name, arguments: { ...args, long: true } });
 }
 
+export function kitRead(name: string, args: Record<string, unknown>): Message {
+  const { params, ...message } = ownCall(name, args);
+  return { ...message, params: { ...params, _meta: { [KIT_READ_META_KEY]: true } } };
+}
+
 export function mcpBody(message: Message, { operation = null, named = {} }: Sending = {}): string {
-  const help = (message.params._meta as Record<string, unknown> | undefined)?.[HELP_META_KEY];
+  const meta = message.params._meta as Record<string, unknown> | undefined;
+  const help = meta?.[HELP_META_KEY];
   return JSON.stringify({
     ...message,
     params: {
@@ -90,6 +98,7 @@ export function mcpBody(message: Message, { operation = null, named = {} }: Send
         'io.modelcontextprotocol/clientInfo': { name: '@agentshouse/kit', version: KIT_RELEASE },
         'io.modelcontextprotocol/clientCapabilities': {},
         ...(help === undefined ? {} : { [HELP_META_KEY]: help }),
+        ...(meta?.[KIT_READ_META_KEY] === true ? { [KIT_READ_META_KEY]: true } : {}),
         ...named,
         ...(operation === null ? {} : { 'agents.house/agent-operation': operation }),
       },
@@ -184,7 +193,7 @@ export async function readAgainWhileBusy(sent: () => Promise<Forwarded>, until =
 }
 
 export async function environmentTool(name: string, args: Record<string, unknown>, until?: number): Promise<string> {
-  return readAgainWhileBusy(async () => ({ status: 200, text: await environmentCall(ownCall(name, args)) }), until);
+  return readAgainWhileBusy(async () => ({ status: 200, text: await environmentCall(kitRead(name, args)) }), until);
 }
 
 export function answerDocument<T>(answer: string): T {
