@@ -91,6 +91,25 @@ it('brings every other attachment where one is refused, and names the one that w
   expect(all.filter((found) => !found)).toHaveLength(1);
 });
 
+it('brings an attachment that is changed, and one that is moved, while they are fetched, as they are once it ends', async () => {
+  const { hosted, rooms, notes, design } = await staged();
+  const release = holding(hosted);
+  const downloading = house(hosted, '/', 'download', '--with-attachments', 'rooms/notebook/photos');
+  await until(() => hosted.store.reading === 2 || undefined);
+  const redrawn = Buffer.concat([JPEG, Buffer.from('redrawn')]);
+  notes.upload('photos/one.jpg', redrawn);
+  notes.move('photos/two.jpg', 'photos/moved.jpg');
+  expect(await rooms.download([notes, design])).toMatchObject({ status: 0 });
+
+  release();
+
+  expect(await downloading).toMatchObject({ status: 0, stdout: `${notes.root}: 2 files updated from House\n` });
+  expect(await readFile(join(notes.repository, 'photos/one.jpg'))).toEqual(redrawn);
+  expect(here(notes, 'photos/two.jpg', 'photos/moved.jpg', 'scans/three.jpg')).toEqual([false, true, false]);
+  const { files } = await manifestOf(notes);
+  for (const path of ['photos/one.jpg', 'photos/moved.jpg']) expect(files[path]).toEqual({ revision: notes.revision(path), sha256: expect.any(String), bytes: expect.any(Number) });
+});
+
 it('gives up an attachment the store sends nothing of, and names it', async () => {
   const { hosted, design } = await staged({ node: ['--import', FAST_ATTACHMENTS] });
   holding(hosted);

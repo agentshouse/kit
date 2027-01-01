@@ -510,6 +510,51 @@ it('writes into the Room that has a name now, though an earlier Room of that nam
   ]);
 });
 
+it("reads a write against the Room that has a name now, and writes nothing into the folder of the Room that had it, while that folder is still to be renamed", async () => {
+  const stage = await staged();
+  const { hosted, rooms, notes, design, drafts } = stage;
+  const old = notes.archive('old.md');
+  const earlier = notes.repository;
+  expect(await rooms.download([design, notes])).toMatchObject({ status: 0 });
+  const released = Promise.withResolvers<void>();
+  let held = false;
+  rooms.beforeEnumerate = () => {
+    held = true;
+    return released.promise;
+  };
+  const restoring = house(hosted, '/', 'room_update', JSON.stringify({ op: 'restore', room: 'notebook', ref: old }));
+  await until(() => held);
+  rooms.beforeEnumerate = null;
+  notes.handle = 'notebook-before';
+  design.handle = 'drawings';
+  const next = rooms.room('notebook');
+  const downloading = rooms.download([design, notes, next]);
+  const record = join(hosted.home, 'local-copies', 'rooms', `${design.ref}.json`);
+  await until(async () => (JSON.parse(await readFile(record, 'utf8')) as { room_handle: string }).room_handle === 'drawings');
+  await drafted(stage, 'plan.md', 'newest\n');
+  await drafted(stage, 'new.md', 'New\n');
+
+  const plan = house(hosted, drafts, 'write', 'rooms/notebook/plan.md', 'plan.md');
+  await until(() => rooms.edits().length === 1);
+  const added = house(hosted, drafts, 'write', 'rooms/notebook/new.md', 'new.md');
+  await until(() => rooms.edits().length === 2);
+  expect(sent(rooms)).toEqual([
+    [{ op: 'write', path: 'rooms/notebook/plan.md', content: 'newest\n' }],
+    [{ op: 'write', path: 'rooms/notebook/new.md', content: 'New\n' }],
+  ]);
+  expect(await readdir(earlier)).toContain('plan.md');
+  released.resolve();
+
+  expect(await plan).toMatchObject({ status: 0, stderr: '' });
+  expect(await added).toMatchObject({ status: 0, stderr: '' });
+  await restoring;
+  expect(await downloading).toMatchObject({ status: 0 });
+  expect(await text(next.repository, 'plan.md')).toBe('newest\n');
+  expect(await text(next.repository, 'new.md')).toBe('New\n');
+  expect(await text(notes.repository, 'plan.md')).toBe('one\ntwo\nthree\n');
+  expect(await readdir(notes.repository)).not.toContain('new.md');
+});
+
 it("holds a document in the Room's folder when the room_update whose restore brings it back returns", async () => {
   const stage = await staged();
   const { hosted, rooms, notes } = stage;

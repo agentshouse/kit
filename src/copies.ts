@@ -1430,15 +1430,32 @@ export class LocalCopies {
     return { refused: passed.refused || failed.length > 0, text: lines.length === 0 ? NOTHING_NEW : lines.join('\n') };
   }
 
+  // What the Room changed or moved while it was fetched is listed again, and each file is asked for once at one path and revision.
   private async attachmentsInto(key: string, caller: Caller, lacking: Lacking | null, failed: Failures): Promise<{ placed: number; revised: string[] }> {
+    const asked = new Set<string>();
+    let placed = 0;
+    const revised: string[] = [];
+    for (let passed = true; passed && !stopped(failed); ) {
+      const brought = await this.listedInto(key, caller, lacking, failed, asked);
+      placed += brought.placed;
+      revised.push(...brought.revised);
+      passed = brought.passed;
+    }
+    return { placed, revised };
+  }
+
+  private async listedInto(key: string, caller: Caller, lacking: Lacking | null, failed: Failures, asked: Set<string>): Promise<{ placed: number; revised: string[]; passed: boolean }> {
     const { copy, wanted } = await this.exclusive(key, async () => {
       const copy = this.copies.get(key) as Copy;
       const skipped = lacking === null ? [] : await this.attached(copy, lacking.most, lacking.under);
       const { files } = await readManifest(manifestOf(key));
       const owed = Object.entries(files).flatMap(([path, { due }]) => (due === undefined ? [] : [{ path, revision: due.revision, asks: LATE_ASKS }]));
-      return { copy, wanted: [...owed, ...skipped.map(([path, { revision }]) => ({ path, revision, asks: 0 }))] };
+      const listed = [...owed, ...skipped.map(([path, { revision }]) => ({ path, revision, asks: 0 }))];
+      return { copy, wanted: listed.filter(({ path, revision }) => !asked.has(`${revision} ${path}`)) };
     });
+    for (const { path, revision } of wanted) asked.add(`${revision} ${path}`);
     let count = 0;
+    let passed = false;
     const revised: string[] = [];
     for (const group of grouped(wanted, PLACED_TOGETHER)) {
       if (stopped(failed)) break;
@@ -1469,15 +1486,17 @@ export class LocalCopies {
       const placed = await this.exclusive(key, () => this.fetchedInto(key, files, failed));
       count += placed.count;
       revised.push(...placed.revised);
+      passed ||= placed.passed;
     }
-    return { placed: count, revised };
+    return { placed: count, revised, passed };
   }
 
   // The Room went on while its files were fetched, so only a file it still waits for at the same revision is put in place.
-  private async fetchedInto(key: string, files: readonly Fetched[], failed: Failures): Promise<{ count: number; revised: string[] }> {
+  private async fetchedInto(key: string, files: readonly Fetched[], failed: Failures): Promise<{ count: number; revised: string[]; passed: boolean }> {
     const copy = this.copies.get(key);
     const manifest = copy !== undefined && this.keeps(key) ? await readManifest(manifestOf(key)) : null;
     let count = 0;
+    let passed = false;
     const revised: string[] = [];
     for (const { path, revision, file } of files) {
       const entry = manifest?.files[path];
@@ -1500,11 +1519,11 @@ export class LocalCopies {
         manifest!.files[path] = held;
         count++;
         continue;
-      }
+      } else if (manifest !== null && entry?.revision !== revision) passed = true;
       await rm(file, { force: true });
     }
     if (count > 0) await writeManifest(manifestOf(key), manifest!);
-    return { count, revised };
+    return { count, revised, passed };
   }
 
   private selected(notice: string | null, asker = this.owner): Promise<Answered> {
@@ -1877,7 +1896,10 @@ export class LocalCopies {
     return withLines(forwarded, lines);
   }
 
+  // A Room's folder takes its new name only once a pass brings it, so the names House gave last come first.
   private recordedRoom(named: string): string | null {
+    const given = [...(this.reached ?? [])].find(([, handle]) => handle === named)?.[0];
+    if (given !== undefined) return given;
     const recordedIn = (copies: readonly Held[]) => copies.find((copy) => copy.unfollowed === undefined && (copy.room_handle === named || copy.room_ref === named))?.room_ref;
     const unkept = [...this.folders].find(([ref, folder]) => folder.lost !== true && (folder.name === named || ref === named))?.[0];
     return recordedIn(this.roomCopies()) ?? unkept ?? recordedIn([...this.copies.values()]) ?? null;
